@@ -1102,14 +1102,15 @@ between two runs is not told.
 4. After owner approval: same command with `--apply`. Refusals are never
    retried automatically; `closure_effect_settling` and other retryable reasons
    can be rerun later.
-5. A `date_preparation_unverified` note is released with
+5. A `date_preparation_unverified` note is released by the next text or
+   frontmatter patch plan after one quiet minute, or with
    `obsidian_operation_close` and `datePreparationPaths`; offline fallback:
    `scripts/release-date-preparation-lock.mjs` with Obsidian and the backend
    stopped. See [Administrative closure](docs/administrative-closure.md).
 6. `date_preparation_unverified` names its failed check in `preparationCheck`
    (closed list, no path or value), also logged as a warning. Notes locked
    before Bridge 0.9.2 when FDM wrote their real, earlier creation date stay
-   locked after the update: follow
+   locked until that next plan; to review them first, follow
    [Notes locked by a date preparation](docs/administrative-closure.md#notes-locked-by-a-date-preparation).
 
 ### Orphan operation journals

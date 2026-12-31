@@ -57,9 +57,10 @@ rebuilding the replacement. Both refusals leave the note untouched.
 
 If a previous date preparation still holds a lock, strict planning returns
 `note_replace_date_preparation_locked` and `mutationMayHaveApplied: false` for
-the current request. The owner resolves the previous preparation with
-`obsidian_operation_close` and `datePreparationPaths`, then the caller reads
-the note again before rebuilding the replacement.
+the current request. After one quiet minute, a text or frontmatter patch plan on
+the note releases that lock; so do `obsidian_operation_close` and
+`datePreparationPaths` in the `operational` and `full` profiles. The caller then
+reads the note again before rebuilding the replacement.
 
 When `expectedBeforeSha256` is omitted, the Bridge's planning read supplies
 the base, and FDM may first date an undated note as described in the text-patch
@@ -67,13 +68,13 @@ contract. The server validates the replacement and protected frontmatter,
 seals the target, backend binding, before/after hashes, request digest, key and
 private recovery content, then returns an opaque `planRef`.
 
-The caller's frontmatter must already match Obsidian's native canonical form.
-The Bridge's read-only `frontmatter/format` capability is mandatory and bound
-to its vault identity. A noncanonical input is refused with the closed reason
-`frontmatter_not_obsidian_canonical` and a dedicated `expectedFrontmatter`
-field derived only from the caller's own frontmatter; no body or parser error
-is returned. The caller can resend that form. Type discrepancies are warnings,
-not admission failures. The capability and sealed form are checked again before CAS.
+The caller's frontmatter is written exactly as sent, comments, quotes and lists
+included. Invalid or ambiguous YAML, such as a duplicate key, is refused. The Bridge's
+read-only `frontmatter/format` capability is mandatory and bound to its vault identity.
+With an active date plugin, the plan names in
+[`frontmatterChanges`](governed-frontmatter-p1.md#when-something-else-must-change) what
+the plugin will rewrite, and the sealed form is checked again before CAS. Type
+discrepancies are warnings, not admission failures.
 
 The same key and canonical request return the same plan. Changing the expected
 hash or the replacement requires a new key once a plan exists. Planning creates
@@ -143,10 +144,12 @@ Update Time and Update time on edit. Its protection contract reports their
 actual creation, modification and last-viewed property names. The MCP adds
 those names to its structural protection automatically;
 `MCP_PROTECTED_FRONTMATTER_KEYS` remains additive for custom fields and older
-Bridges. A configured creation property must already exist in the target note,
-otherwise planning fails closed because the plugin could insert a second line
-after the CAS. Last-viewed is protected but never settled: opening a note is a
-separate user event, not an expected consequence of the write.
+Bridges. It never makes a date mandatory: a vault without an active date plugin
+edits notes that have no date. For an active plugin, the configured
+creation property must already exist in the target note, otherwise planning
+fails closed because the plugin could insert a second line after the CAS.
+Last-viewed is protected but never settled: opening a note is a separate user
+event, not an expected consequence of the write.
 
 Only a compatible modification property enters the settlement contract. The
 Bridge also reports the bounded observation delay implied by each plugin's
@@ -188,7 +191,8 @@ all of these facts are proven:
 - the observed timestamp falls inside the real, at-most-five-minute apply and
   settlement window recorded by the durable attempt;
 - replacing that one observed line with its sealed value makes the whole note
-  byte-identical to the sealed after content.
+  byte-identical to the sealed after content, or to that content with the frontmatter
+  form Obsidian gives it, sealed with the plan and announced in `frontmatterChanges`.
 
 The receipt records both the sealed target SHA-256 and the actual settled
 SHA-256. Any body, YAML, second-line, non-monotonic, out-of-window, unprotected,

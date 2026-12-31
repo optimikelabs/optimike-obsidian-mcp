@@ -12,6 +12,16 @@ export const MISSING_CREATION_MESSAGE =
 export class DatePreparationError extends Error {}
 /** Refused before the effect point: FDM still owes this note a pass. */
 export class DatePreparationDeferred extends Error {}
+/** Obsidian Sync just brought the note: FDM 1.7.0 writes nothing into it yet. */
+export class DatePreparationArriving extends Error {
+  readonly retryAtMs: number;
+  constructor(retryAtMs: number) {
+    super("Obsidian Sync just brought this note.");
+    this.retryAtMs = retryAtMs;
+  }
+}
+/** Failed after the effect point, but the note kept its exact bytes and FDM is idle. */
+export class DatePreparationUnchanged extends DatePreparationError {}
 const POLL_MS = 100;
 /** FDM 1.6.0 per-path work queues (new-file window, debounce/retry, manual, running pass). */
 const FDM_PENDING_QUEUES = ["recentlyCreated", "newFileTimers", "newFileModified", "modifyTimers", "manualPending", "processingFiles"];
@@ -25,6 +35,18 @@ export function fdmHasPendingWork(plugin: any, path: string): boolean {
     return (queue instanceof Map || queue instanceof Set) && queue.has(path);
   });
 }
+/** Only a build that keeps every queue in its known shape, by path, can prove that it is idle. */
+const fdmShowsItsWork = (plugin: any) =>
+  FDM_PENDING_QUEUES.every((name) => {
+    const queue = plugin?.[name];
+    return (queue instanceof Map || queue instanceof Set) && [...queue.keys()].every((key) => typeof key === "string");
+  });
+/** FDM leaves a note alone for one minute after Obsidian Sync brought it. */
+const SYNC_SETTLE_MS = 60_000;
+const ARRIVAL_WAIT_MS = 5_000;
+/** FDM 1.7.0 and later; older builds have no such rule and no such method. */
+const fdmSeesArrival = (plugin: any, file: unknown): boolean =>
+  typeof plugin?.isArriving === "function" && plugin.isArriving(file) === true;
 const STABLE_MS = 1_000;
 const COMMAND_SETTLEMENT_BUDGET_MS = STABLE_MS + 2 * POLL_MS;
 const COMMAND = "frontmatter-date-manager:update-timestamps-current-file";
@@ -76,6 +98,12 @@ export function createDatePreparation(
   const sleep =
     options.sleep ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  /** Whole second at which FDM is expected to accept the note again. */
+  const arrivalRefusal = (plugin: any, file: unknown) => {
+    const left = typeof plugin.settlesIn === "function" ? plugin.settlesIn(file) : 0;
+    const wait = typeof left === "number" && left > 0 && left <= SYNC_SETTLE_MS ? left : SYNC_SETTLE_MS;
+    return new DatePreparationArriving(Math.ceil((wallClock() + wait) / 1_000) * 1_000);
+  };
   function envelope(content: string) {
     const opening = /^\uFEFF?---\r?\n/u.exec(content);
     if (!opening) return { properties: {}, body: content };
@@ -176,9 +204,14 @@ export function createDatePreparation(
       // A note still in FDM's new-file window (or with a pending debounce, retry
       // or running pass) would be dated twice: by this command and by FDM's own
       // deferred pass, after this preparation has already returned. Wait, before
-      // any effect, until FDM has nothing pending for this path.
-      if (fdmHasPendingWork(plugin, file.path)) {
-        while (fdmHasPendingWork(plugin, file.path)) {
+      // any effect, until FDM has nothing pending for this path. A note that
+      // Obsidian Sync just brought would not be dated at all: wait briefly, then
+      // refuse with the time to retry.
+      const arrivalDeadline = now() + ARRIVAL_WAIT_MS;
+      const busy = () => fdmSeesArrival(plugin, file) || fdmHasPendingWork(plugin, file.path);
+      if (busy()) {
+        while (busy()) {
+          if (fdmSeesArrival(plugin, file) && now() >= arrivalDeadline) throw arrivalRefusal(plugin, file);
           if (disposed || !options.enabled() || deadline - now() < COMMAND_SETTLEMENT_BUDGET_MS + POLL_MS)
             throw new DatePreparationDeferred();
           await sleep(POLL_MS);
@@ -206,6 +239,20 @@ export function createDatePreparation(
           app.workspace.setActiveLeaf(previous, { focus: false });
         leaf.detach();
       };
+      // FDM may ignore the command (a revision arriving meanwhile, one of its own
+      // rules). Same bytes and nothing pending once the leaf is released: this
+      // attempt changed nothing and never will.
+      const provenUnchanged = async () => {
+        const idle = () => !disposed && fdmShowsItsWork(plugin) && !fdmHasPendingWork(plugin, file.path) &&
+          app.plugins.getPlugin("frontmatter-date-manager") === plugin;
+        try {
+          releaseLeaf();
+          await sleep(STABLE_MS);
+          if (!idle()) return false;
+          const content = await readNoteUtf8(app.vault, file);
+          return idle() && sha256(content) === request.expectedSha256;
+        } catch { return false; }
+      };
       try {
         await leaf.openFile(file, { state: { mode: "source" }, active: true });
         app.workspace.setActiveLeaf(leaf, { focus: false });
@@ -223,6 +270,8 @@ export function createDatePreparation(
           app.workspace.getActiveFile() !== file
         )
           return fail();
+        // A revision announced meanwhile: FDM would keep this pass for later.
+        if (fdmSeesArrival(plugin, file)) throw arrivalRefusal(plugin, file);
         // (b) File stat observed just before the command, after the hash recheck.
         // FDM reads the stat itself a few milliseconds later; an identical-content
         // write in between can still move mtime, so this is the stat observed just
@@ -300,6 +349,13 @@ export function createDatePreparation(
           await sleep(POLL_MS);
         }
         return fail();
+      } catch (error) {
+        const refusal = error instanceof DatePreparationArriving ? error
+          : fdmSeesArrival(plugin, file) ? arrivalRefusal(plugin, file)
+            : new DatePreparationUnchanged(MISSING_CREATION_MESSAGE);
+        if (await provenUnchanged()) throw refusal;
+        // DatePreparationArriving promises that nothing happened: never without the proof.
+        throw error === refusal ? new DatePreparationError(MISSING_CREATION_MESSAGE) : error;
       } finally {
         // Never steal focus back from a user who moved to another note.
         releaseLeaf();

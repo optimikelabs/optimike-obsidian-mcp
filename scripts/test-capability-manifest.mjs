@@ -286,6 +286,20 @@ for (const id of ["governed-note-write", "governed-frontmatter-write"]) {
   assert.equal(capability(beforeBomSupport, id).nextAction, "update_bridge_contract");
 }
 assert.equal(capability(beforeBomSupport, "governed-note-create").available, true);
+// Catches: writes announced as ready while an active date plugin makes every plan refuse.
+const datePlugin = { pluginId: "frontmatter-date-manager", createdPropertyName: "created", modifiedPropertyName: "modified" };
+const withDatePlugin = (settled) => projectCapabilityManifest(input({ atomicWrite: { state: "ready", value: {
+  ...atomicReady, backend: { ...atomicReady.backend, bindingFingerprint: "a".repeat(64) },
+  protection: { contractVersion: 1, frontmatterDateProperties: { integrations: [datePlugin], unsupportedIntegrations: [] } },
+  settlement: { contractVersion: 1, modifiedTimeFrontmatter: { utcOffsetMinutes: 0,
+    integrations: settled ? [{ pluginId: datePlugin.pluginId, propertyName: "modified", settlementObservationDelayMs: 0 }] : [] } },
+} } }));
+for (const id of ["governed-note-write", "governed-frontmatter-write", "governed-note-create"]) {
+  assert.equal(capability(withDatePlugin(true), id).state, "ready", id);
+  assert.equal(capability(withDatePlugin(false), id).state, "blocked", id);
+  assert.equal(capability(withDatePlugin(false), id).reasonCode, "unsupported_date_property_configuration", id);
+}
+assert.equal(capability(withDatePlugin(false), "governed-native-move").state, "ready");
 assert.equal(capability(standard, "governed-canvas-write").state, "hidden");
 assert.equal(capability(standard, "governed-canvas-write").available, true);
 assert.equal(capability(standard, "governed-canvas-write").authorized, true);

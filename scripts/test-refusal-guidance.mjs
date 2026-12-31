@@ -25,8 +25,8 @@ const { VALIDATION_ERROR, CONFLICT, FORBIDDEN, TIMEOUT, SERVICE_UNAVAILABLE, INT
   // redaction, and closure results, which have their own actions.
   const skip = ["src/services/capabilityManifest.ts", "src/utils/internal/logger.ts",
     "src/services/operations/administrativeClosure.ts", "src/mcp-server/tools/operationCockpitTools/closure.ts"];
-  // Log context, and the journal record of an automatic apply that did not start.
-  const notRefusals = new Set(["bases_bridge_unreachable", "automatic_not_started"]);
+  // Log context, and the journal records of a date preparation lock released automatically.
+  const notRefusals = new Set(["bases_bridge_unreachable", "automatic_not_started", "automatic_unchanged", "automatic_settled"]);
   // Open expressions. Each one relays a reason emitted elsewhere, reads back a
   // journal row, or filters a Bridge answer that is public only when listed in
   // SAFE_PUBLIC_REASON_CODES. Before adding a line, check that its values are classified.

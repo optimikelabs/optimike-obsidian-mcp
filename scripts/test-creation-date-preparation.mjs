@@ -28,7 +28,7 @@ const { governedResponse } = await import(
   "../dist/services/governedResponse.js"
 );
 const { preparationPlanRejection } = await import("../dist/services/obsidianFrontmatterFormat.js");
-const { ErrorHandler, publicMcpToolErrorPayload } = await import(
+const { publicMcpToolErrorPayload } = await import(
   "../dist/utils/internal/errorHandler.js"
 );
 const { McpError, BaseErrorCode } = await import("../dist/types-global/errors.js");
@@ -46,6 +46,7 @@ let targetPath = "Test.md";
 let preparedDate = "";
 let overridePreparedDate;
 let preparationGate;
+let headerOnly = false; // Obsidian's own frontmatter write: LF between the two "---", the rest of the note untouched.
 let content = initial,
   active = true,
   preparations = 0,
@@ -87,6 +88,7 @@ const fake = {
                 },
               ]
             : [],
+          unsupportedIntegrations: [],
         },
       },
       settlement: {
@@ -116,12 +118,11 @@ const fake = {
     if (failPreparation) throw Error("technical fixture failure");
     if (preparationGate) { preparationGate.enter(); await preparationGate.wait; preparationGate = undefined; }
     assert.equal(request.expectedSha256, hash(content));
-    const lineEndingsNormalized = content.includes("\r\n");
+    const lineEndingsNormalized = !headerOnly && content.includes("\r\n");
     // Synthetic FDM: the file was created and last modified now (UTC fixture offset).
     const statMs = Date.now();
     preparedDate = overridePreparedDate ?? new Date(statMs).toISOString().slice(0, 16);
-    content = content
-      .replace(/\r\n/g, "\n")
+    content = (headerOnly ? content.replace(/(?<=^---\r\n)[^]*?(?=^---)/mu, (yaml) => yaml.replace(/\r\n/g, "\n")) : content.replace(/\r\n/g, "\n"))
       .replace(
         /^statut: (?:actif|'actif')$/mu,
         `statut: actif\n${createdKey}: ${preparedDate}\n${modifiedKey}: ${preparedDate}`,
@@ -269,6 +270,22 @@ try {
     (await text.status(planned.planRef)).datePreparation.kind,
     "date-manager-before-plan",
   );
+  // A CRLF note dated without an editor: only the lines between the two "---" become LF, and the plan says so.
+  for (const source of [initial, nonCanonical]) {
+    content = source;
+    headerOnly = true;
+    const key = `dated-header-only-${hash(source)}`;
+    const headerDated = await text.plan({ path: "Test.md", operations: [{ op: "replace_literal", search: "needle", replacement: "accepted" }], idempotencyKey: key });
+    headerOnly = false;
+    assert.equal(headerDated.datePreparation.frontmatterNormalization.lineEndings, "LF");
+    assert.deepEqual(headerDated.datePreparation.frontmatterNormalization.reformattedProperties,
+      source === initial ? [] : [{ before: "statut: 'actif'", after: "statut: actif" }]);
+    assert.equal((await text.apply(headerDated.planRef, key, "verified")).outcome, "committed");
+    assert.match(content, /^---\r\nstatut: actif\ncréation: \S+\nmodification: \S+\n---\r\naccepted\r\n$/u);
+  }
+  preparations = 1;
+  writes = 1;
+  content = after;
   // G1 conflict remains sealed against the dated state.
   const conflict = await text.plan({
     path: "Test.md",
@@ -283,40 +300,23 @@ try {
   );
   assert.equal(content, human);
   assert.equal(preparations, 1);
-  // Without a manager a fresh note is refused with a safe public remedy, without a write.
+  // Without a manager nothing would date the note: the plan needs and prepares no date.
   content = initial;
   active = false;
-  await assert.rejects(
-    text.plan({
-      path: "Test.md",
-      operations: [{ op: "append_body", text: "blocked" }],
-      idempotencyKey: "no-manager",
-    }),
-    (error) => {
-      const publicError = ErrorHandler.handleError(error, {
-        operation: "test",
-        input: { path: "Test.md" },
-      });
-      assert.equal(publicError.code, "VALIDATION_ERROR");
-      assert.match(
-        publicError.message,
-        /propriétaire du coffre/,
-      );
-      assert.equal(
-        publicError.details.reasonCode,
-        "atomic_write_creation_property_missing",
-      );
-      const wire = publicMcpToolErrorPayload(error, {
-        operation: "test",
-        toolName: "obsidian_text_patch_plan",
-        params: { path: "Test.md" },
-      });
-      assert.equal(wire.error.message, publicError.message);
-      return true;
-    },
-  );
+  const undated = await text.plan({
+    path: "Test.md",
+    operations: [{ op: "append_body", text: "undated" }],
+    idempotencyKey: "no-manager",
+  });
+  assert.equal(undated.phase, "planned");
+  assert.equal(undated.datePreparation, undefined);
+  assert.equal(content, initial);
+  // A manager enabled before apply would date the note after the write: nothing is sent.
+  active = true;
+  assert.notEqual((await text.apply(undated.planRef, "no-manager", "verified")).outcome, "committed");
   assert.equal(content, initial);
   assert.equal(writes, 1);
+  assert.equal(preparations, 1);
   // Whole-note callers also continue while preserving only manager-produced dates.
   active = true;
   const canonicalDirect = initial.replace("statut: actif\r\n", "statut: actif\n").replace("needle", "direct");
@@ -399,13 +399,12 @@ try {
     );
     assert.equal(content, humanEdit);
   }
-  // The source date is protected. Its native representation can change during
-  // announced normalization without changing the value owned by the manager.
+  // The source date is protected: its spelling stays as it is when another property changes.
   content = "---\ncréation: \"2026-10-21\"\nstatut: 'actif'\n---\nbody\n";
   const quotedDate = await frontmatter.plan({ path: "Test.md", operations: [{ op: "set", key: "statut", value: "clos" }], idempotencyKey: "quoted-protected-date" });
-  assert.equal(quotedDate.frontmatterFormat.normalization.applied, true);
+  assert.equal(quotedDate.frontmatterFormat.normalization.applied, false);
   assert.equal((await frontmatter.apply(quotedDate.planRef, "quoted-protected-date", "verified")).outcome, "committed");
-  assert.equal(content, "---\ncréation: 2026-10-21\nstatut: clos\n---\nbody\n");
+  assert.equal(content, "---\ncréation: \"2026-10-21\"\nstatut: clos\n---\nbody\n");
   managed = true;
   createdKey = "création";
   modifiedKey = "modification";
@@ -487,7 +486,7 @@ try {
     assert.equal(preparations, callsBeforeFailure + 1);
   } finally { reopened.close(); }
   console.log(
-    "PASS: FDM preparation, dated source sealing, compact/durable receipt, verified commit, replay, G1 conflict, no-manager public refusal, direct replacement, date protection.",
+    "PASS: FDM preparation, dated source sealing, compact/durable receipt, verified commit, replay, G1 conflict, undated edit without a manager, direct replacement, date protection.",
   );
 } finally {
   runtime.close();

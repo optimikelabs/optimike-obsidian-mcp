@@ -140,6 +140,10 @@ export class NoteCreateOperationAdapter {
     try { plan = WirePreflight.parse(await this.backend.preflight(input.path)); }
     catch (error) { const existing = winner(); if (existing) return this.receipt(existing); throw error; }
     if (plan.path !== input.path || createPolicyDigest(plan.policy) !== plan.policyDigest) bad("create_preflight_identity_mismatch");
+    // The Bridge refuses this creation too: without a header, the dates a plugin adds cannot be told from another change.
+    if (plan.policy.fields.length && !frontmatterEnvelope(input.content))
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "A note created while a date plugin is active needs at least one property.",
+        { reasonCode: "create_dates_require_frontmatter", mutationMayHaveApplied: false });
     validateNoteCreate(input.path, input.content, plan.policy);
     plan = { ...plan, vaultBindingFingerprint: await this.vaultBindingForCreate(plan.bindingFingerprint) };
     const format = await inspectNativeFrontmatter(this.backend, input.content, plan.vaultBindingFingerprint);

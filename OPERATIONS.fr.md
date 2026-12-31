@@ -842,15 +842,15 @@ Rien ne surveille le backend après son démarrage, et un backend lancé par un 
 4. Après accord du propriétaire : même commande avec `--apply`. Les refus ne
    sont jamais relancés automatiquement ; `closure_effect_settling` et les autres
    raisons réessayables peuvent être relancés plus tard.
-5. Une note `date_preparation_unverified` se libère avec
-   `obsidian_operation_close` et `datePreparationPaths` ; repli hors ligne :
+5. Une note `date_preparation_unverified` se libère au prochain plan de texte ou
+   de propriétés après une minute de calme, ou avec `obsidian_operation_close` et `datePreparationPaths` ; repli hors ligne :
    `scripts/release-date-preparation-lock.mjs`, Obsidian et backend arrêtés.
    Voir [Clôture administrative](docs/administrative-closure.fr.md).
 6. `date_preparation_unverified` nomme le contrôle en échec dans
    `preparationCheck` (liste fermée, sans chemin ni valeur), aussi journalisé
    en avertissement. Les notes verrouillées avant le Bridge 0.9.2 parce que FDM
    y avait écrit leur vraie date de création, antérieure, restent verrouillées
-   après la mise à jour : suivre
+   jusqu'à ce prochain plan ; pour les vérifier d'abord, suivre
    [Notes verrouillées par une préparation des dates](docs/administrative-closure.fr.md#notes-verrouillées-par-une-préparation-des-dates).
 
 ### Tools MCP runtime

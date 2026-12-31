@@ -59,6 +59,7 @@ function compactReceipt(value: unknown, toolName: string): unknown {
     "datePreparation",
     "dateRewrite",
     "frontmatterFormat",
+    "frontmatterChanges",
     "applyAllowed",
     "recoveryAllowed",
     "recoveryRef",

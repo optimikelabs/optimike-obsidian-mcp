@@ -26,8 +26,9 @@ before hash and private content, and returns only an opaque receipt.
 
 Operations are ordered and bounded. Regex, active-file targets, file creation,
 non-Markdown resources, malformed frontmatter and ambiguous default literal
-matches fail before a child plan is created. Existing noncanonical frontmatter
-is normalized as an announced part of the plan; canonical frontmatter is preserved.
+matches fail before a child plan is created. A body patch
+does not change a byte of the frontmatter; what an active date plugin will rewrite is
+named in [`frontmatterChanges`](governed-frontmatter-p1.md#when-something-else-must-change).
 Real Markdown task lines are protected, while task examples inside fenced code
 blocks remain ordinary body text.
 
@@ -189,16 +190,15 @@ See the [shared completion contract](governed-note-replacement.md#completion-mod
 
 `obsidian_text_patch_plan` optionally accepts `frontmatterOperations` using
 the structured frontmatter `set` / `delete` compiler. Body compilation runs
-first, followed by announced native frontmatter normalization and YAML compilation. ONE sealed child plan,
+first, followed by YAML compilation. ONE sealed child plan,
 ONE CAS and ONE date-settlement observation cover both intentions. Both
 write policies and dynamic date protections apply. YAML failure or a conflict
 rejects the whole change; there is no partial body/frontmatter commit.
 
 The body proof keeps its operation-input coordinates. Frontmatter proof
-coordinates refer to the normalized body-patch output. `composition` binds intermediate and
-final content hashes; normalization hashes bind the extra step. Bytes outside
-authorized body and announced frontmatter changes remain identical. Even without
-`frontmatterOperations`, an old noncanonical frontmatter is normalized and announced.
+coordinates refer to the body-patch output. `composition` binds intermediate and
+final content hashes. Bytes outside the authorized body and frontmatter ranges
+remain identical.
 
 ## Receipt size and diagnostics
 
@@ -238,7 +238,7 @@ When the Bridge advertises `datePreparation.fileStatProvenance` but the proof is
 
 A Bridge that does not advertise `fileStatProvenance` (0.9.1 or earlier) cannot prove an added creation. A note that needs a preparation is then refused before any lock or dispatch with `date_preparation_bridge_upgrade_required` and `mutationMayHaveApplied: false`: nothing changed and the note is not locked. The calling agent asks the vault owner to update the Atomic Write Bridge to 0.9.2 or later, then plans again; it does not retry before. Notes that already have their creation date and notes outside date management keep working with an older Bridge.
 
-No active manager or absent command fails closed with `atomic_write_creation_property_missing`. Once preparation has been dispatched, a timeout, lost response or unverifiable effect returns `date_preparation_unverified` and `mutationMayHaveApplied: true`. When the Bridge answered and a verification failed, the public error also carries `preparationCheck`, a closed sub-cause without path or value: `fresh_read_mismatch`, `non_date_drift`, `created_drift`, `created_missing_or_duplicate`, `created_provenance_mismatch`, `modified_provenance_mismatch`, `provenance_missing_or_invalid`, `format_unqualified` or `unclassified`. The agent reports it to the user and follows the [procedure for notes locked by a date preparation](administrative-closure.md#notes-locked-by-a-date-preparation); it never replans in a loop. The server logs the same sub-cause as a warning, without path or value. A durable target fence prevents another preparation or patch plan even after restart: no automatic replay is allowed. After review, `obsidian_operation_close` with `datePreparationPaths` can release the lock when the Bridge proves that no effect can still occur. No patch is sealed on uncertain evidence. If preparation normalized an existing noncanonical frontmatter, `datePreparation.frontmatterNormalization` announces the effect and binds its source and prepared hashes. The fresh read must match the native canonical source outside qualified date lines, with the separately reported editor line-ending exception.
+When the Bridge reports that no date plugin is active, no date is required, prepared or promised: the note is edited as it is. An active date plugin that cannot date the note, or an absent command, fails closed with `atomic_write_creation_property_missing`. Settings that cannot be verified after a write are refused with `unsupported_date_property_configuration` before the note changes, and `obsidian_runtime_status` reports note writes as `blocked`. A Bridge that does not report the date plugins cannot rule out a date added after the write: a note without a protected creation date is refused with `date_preparation_bridge_upgrade_required`. Once preparation has been dispatched, a timeout, lost response or unverifiable effect returns `date_preparation_unverified` and `mutationMayHaveApplied: true`. When the Bridge answered and a verification failed, the public error also carries `preparationCheck`, a closed sub-cause without path or value: `fresh_read_mismatch`, `non_date_drift`, `created_drift`, `created_missing_or_duplicate`, `created_provenance_mismatch`, `modified_provenance_mismatch`, `provenance_missing_or_invalid`, `format_unqualified` or `unclassified`. The agent reports it to the user and follows the [procedure for notes locked by a date preparation](administrative-closure.md#notes-locked-by-a-date-preparation); it never replans in a loop. The server logs the same sub-cause as a warning, without path or value. A durable target fence prevents another preparation or patch plan, even after a restart, while that preparation could still act. The next plan sent once the Bridge proves that no effect can still occur (one minute after the effect settled, or Obsidian restarted) releases it; `obsidian_operation_close` with `datePreparationPaths` does the same in the `operational` and `full` profiles. No patch is sealed on uncertain evidence. If the date plugin reformatted the frontmatter, `datePreparation.frontmatterNormalization` lists what changed (`reformattedProperties`, `movedProperties`, `removedBlankLines`, `lineEndings`) and binds the source and prepared hashes. When dating would remove comments or change the text of a value, the plan is refused first with `date_preparation_would_remove_comments` or `date_preparation_would_change_values` and the note is untouched. The fresh read must match the native canonical source outside qualified date lines, with the separately reported editor line-ending exception.
 
 The fence remains held until the requested plan is sealed. If verified preparation
 completed but later compilation or admission fails, the tool returns
@@ -246,7 +246,7 @@ completed but later compilation or admission fails, the tool returns
 any normalization, and directs the caller to inspect the note and pending
 operations. It never returns parser diagnostics or note content.
 
-Install the candidate MCP and Bridge together. Active vault settings define date names. Without an active integration, only protected canonical creation keys (`création`, `creation`, `created`) are recognized, not arbitrary names. Other date managers, multiple integrations and disabled FDM are not admitted for automatic preparation. Already-dated notes retain protected-key and CAS behavior.
+Install the candidate MCP and Bridge together. Active vault settings define date names. Other date managers, multiple integrations and disabled FDM are not admitted for automatic preparation. Already-dated notes retain protected-key and CAS behavior.
 
 ### Templates and paths outside date management
 

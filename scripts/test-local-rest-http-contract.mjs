@@ -32,6 +32,12 @@ const server = createServer(async (req, res) => {
     res.end(JSON.stringify({message: sentinel, errorCode: 99999}));
     return;
   }
+  if (req.url === '/extensions/obsidian-atomic-write-bridge/notes/prepare-date') {
+    res.writeHead(409, {'Content-Type':'application/json'}).end(JSON.stringify({ok:false,retryable:true,error:{
+      code:'date_preparation_sync_arriving',reasonCode:'date_preparation_sync_arriving',message:sentinel,
+      details:{retryAt:JSON.parse(body).path,path:sentinel}}}));
+    return;
+  }
   if (req.method === 'HEAD') {
     res.writeHead(200, {'x-obsidian-mtime':'2', 'x-obsidian-ctime':'1', 'content-length':'7'}).end();
     return;
@@ -135,6 +141,16 @@ for (const [status, code] of [[400,'VALIDATION_ERROR'],[401,'UNAUTHORIZED'],[403
     assert.equal(requests.length - before, 1);
   });
 }
+test('the retry time of a Bridge refusal crosses the transport only as a UTC instant', async () => {
+  for (const [sent, kept] of [['2026-12-31T21:00:42.000Z', true], ['Notes/Private.md', false]])
+    await assert.rejects(() => api.prepareAtomicWriteDate({path:sent}, context), error => {
+      assert.equal(error.code, BaseErrorCode.CONFLICT);
+      assert.equal(error.details.reasonCode, 'date_preparation_sync_arriving');
+      assert.equal(error.details.retryAt, kept ? sent : undefined);
+      assert.equal(JSON.stringify(error).includes(sentinel), false);
+      return true;
+    });
+});
 test('status timeout remains a failure rather than a synthetic ready state', async () => {
   delayStatus = true;
   try {

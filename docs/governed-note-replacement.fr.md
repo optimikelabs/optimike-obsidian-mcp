@@ -55,9 +55,10 @@ le remplacement. Dans les deux cas, le refus laisse la note intacte.
 
 Si une préparation précédente conserve un verrou, le plan avec empreinte
 renvoie `note_replace_date_preparation_locked` et
-`mutationMayHaveApplied: false` pour la requête en cours. Le propriétaire
-résout la préparation précédente avec `obsidian_operation_close` et
-`datePreparationPaths`, puis l’appelant relit la note avant de reconstruire
+`mutationMayHaveApplied: false` pour la requête en cours. Après une minute de
+calme, un plan de texte ou de propriétés sur la note lève ce verrou ;
+`obsidian_operation_close` et `datePreparationPaths` aussi, dans les profils
+`operational` et `full`. L’appelant relit ensuite la note avant de reconstruire
 le remplacement.
 
 Sans `expectedBeforeSha256`, la lecture du Bridge fournit la base du plan et
@@ -67,13 +68,13 @@ la cible, l’identité du backend, les empreintes avant/après, le condensat de
 requête, la clé et le contenu privé de récupération, puis renvoie un `planRef`
 opaque.
 
-Le frontmatter fourni doit déjà être au format canonique natif d’Obsidian. La
-capacité de contrôle du Bridge est obligatoire et liée à l’identité du coffre.
-Si la forme diffère, le plan est refusé avec `frontmatter_not_obsidian_canonical`
-et `expectedFrontmatter`, construit uniquement depuis le frontmatter de la
-requête. L’appelant peut le renvoyer ; le corps et les diagnostics du parseur
-ne sont pas exposés. Les écarts de type sont signalés sans refus. La capacité
-et la forme scellée sont revérifiées avant le CAS.
+Le frontmatter fourni est écrit exactement comme il est envoyé, commentaires, guillemets
+et listes compris. Un YAML invalide ou ambigu, comme une clé en double, est refusé. La
+capacité de contrôle du Bridge est obligatoire et liée à l’identité du coffre. Avec un
+plugin de dates actif, le plan nomme dans
+[`frontmatterChanges`](governed-frontmatter-p1.fr.md#quand-autre-chose-doit-changer) ce que
+le plugin réécrira, et la forme scellée est revérifiée avant le CAS. Les écarts de type
+sont signalés sans refus.
 
 La même clé et la même requête canonique retournent le même plan. Changer
 l’empreinte attendue ou le remplacement exige une nouvelle clé dès qu’un plan
@@ -151,9 +152,10 @@ Update Time et Update time on edit. Son contrat de protection annonce les vrais
 noms configurés des propriétés de création, modification et dernière vue. Le
 MCP ajoute automatiquement ces noms à sa protection structurelle ;
 `MCP_PROTECTED_FRONTMATTER_KEYS` reste additif pour les champs personnalisés et
-les anciens Bridges. Une propriété de création active doit déjà exister dans la
-note cible, sinon le planning échoue fermé car le plugin pourrait insérer une
-seconde ligne après le CAS. La dernière vue est protégée mais jamais admise en
+les anciens Bridges. Ce réglage ne rend jamais une date obligatoire : un coffre
+sans plugin de dates actif modifie des notes sans date. La propriété de création
+d’un plugin actif doit déjà exister dans la note cible, sinon le planning échoue
+fermé car le plugin pourrait insérer une seconde ligne après le CAS. La dernière vue est protégée mais jamais admise en
 settlement : ouvrir une note est un événement utilisateur distinct, pas une
 conséquence attendue de l’écriture.
 

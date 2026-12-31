@@ -3,7 +3,8 @@
 Version anglaise : [governed-frontmatter-p1.md](governed-frontmatter-p1.md)
 
 P1 ajoute un domaine de mutation Frontmatter au-dessus du runtime atomique P0.
-Un frontmatter existant non canonique est normalisé dans le plan et annoncé.
+Seules les lignes des propriétés demandées changent ; ce qu’un plugin de dates actif
+réécrira est nommé dans le plan.
 P1 n’ajoute pas un autre moteur transactionnel.
 
 ## Surface publique
@@ -43,45 +44,72 @@ digests P0 historiques restent inchangés.
 Une requête cible une note Markdown existante possédant un bloc Frontmatter
 standard. Elle contient au maximum 64 opérations top-level uniques :
 
-- `set` : ajouter ou remplacer une clé top-level nue par une valeur compatible
-  JSON ;
-- `delete` : supprimer une clé top-level existante lorsque sa plage source et
-  l’appartenance des commentaires voisins sont non ambiguës.
+- `set` : ajouter ou remplacer une clé top-level par une valeur compatible JSON ;
+- `delete` : supprimer une clé top-level existante. Les lignes de commentaire voisines restent.
 
-Le compilateur échoue fermé sur toute source normalisée non supportée : clés dupliquées ou
-collisionnant par casse, ancres, alias, merge keys, tags YAML explicites, clés
-complexes ou quotées, syntaxe multi-document, entrées ciblées contenant des
-scalaires de bloc directs ou imbriqués ou des scalaires quotés multilignes,
-propriété ambiguë des commentaires, profondeur excessive, nombres non finis ou
-valeurs trop grandes.
+Le compilateur refuse les clés dupliquées ou qui ne diffèrent que par la casse, les
+merge keys, la syntaxe multi-document, le YAML invalide, une profondeur excessive, les
+nombres non finis et les valeurs trop grandes.
 
 ## Garantie de préservation de la source
 
-P1 demande au Bridge la forme produite par `parseYaml` et `stringifyYaml`
-d’Obsidian. Si le frontmatter existant diffère, le plan annonce sa normalisation
-dans `frontmatterFormat.normalization`, avec les empreintes avant et après.
-Les commentaires, guillemets, listes inline, replis et fins de ligne mixtes du
-YAML peuvent changer. Les CRLF uniformes, le corps Markdown et un BOM UTF-8
-existant sont conservés. P1 exige Atomic Write Bridge 0.10.1 ou plus récent.
-Une note avec BOM qui nécessite une date de création doit être datée dans
-Obsidian avant le plan. La capacité du Bridge est obligatoire et liée à son identité. Les écarts de type, les propriétés sans
-type et les widgets inconnus sont signalés sans refus.
-
-Après cette normalisation annoncée, P1 rend les valeurs ciblées avec Obsidian
-et ne modifie que leurs plages. Pour chaque plan admis :
+Le compilateur repère chaque propriété demandée dans le texte même de la note et ne
+modifie que ses lignes. La valeur est écrite au format d’Obsidian, et un commentaire en
+fin de ligne de la propriété est gardé :
 
 ```text
-actualDiff(normalizedBefore, after) est inclus dans authorizedChangeSet(intent)
+actualDiff(before, after) est inclus dans authorizedChangeSet(intent)
 ```
 
-Après la normalisation annoncée, lorsqu’ils ne sont pas ciblés, restent byte-identical :
+Lorsqu’ils ne sont pas ciblés, restent byte-identical :
 
 - le corps Markdown ;
 - les fins de ligne ;
 - les commentaires ;
 - l’ordre, l’écriture, le quoting, l’indentation et la représentation YAML des
   autres clés ;
-- chaque segment source hors des plages d’édition autorisées.
+- les lignes vides et chaque segment source hors des plages d’édition autorisées.
+
+Le frontmatter écrit est relu avant le scellement : si autre chose que les valeurs
+demandées devait changer, le plan est refusé.
+
+### Quand autre chose doit changer
+
+Le plan le nomme alors dans `frontmatterChanges`, avec le texte de la note, avant tout
+accord : `removedComments`, `reformattedProperties` (`before` et `after`),
+`removedBlankLines` et `movedProperties` (Obsidian place en tête les clés qui sont des
+nombres entiers). Chaque liste est bornée, et `omitted` compte le reste. Il existe trois causes :
+
+- `requested_property` : un commentaire situé dans la propriété remplacée ou supprimée,
+  par exemple sur un élément d’une liste que la demande remplace ;
+- `date_plugin_rewrite` : un plugin de dates est actif. Quand Frontmatter Date Manager,
+  Update Time ou Update time on edit enregistre sa date, Obsidian réécrit tout le
+  frontmatter : les commentaires et les lignes vides disparaissent, les guillemets et les
+  listes prennent le format d’Obsidian. MCP écrit le frontmatter intact, scelle la forme
+  qu’Obsidian lui donnerait et accepte l’une ou l’autre après l’écriture, à la ligne de
+  date près. Dans une note CRLF, Obsidian écrit aussi en LF les lignes situées entre les
+  deux `---` : `lineEndings: "LF"` l’annonce. Rien n’est perdu si le plugin n’a pas de
+  date à enregistrer ;
+- `server_rewrite` : le frontmatter ne peut pas être modifié sur place (table `{...}` sur
+  une ligne, tag explicite, ancre modifiée mais utilisée ailleurs). Il est écrit au format
+  d’Obsidian, et `frontmatterFormat.normalization.applied` vaut `true`.
+
+Une note sans date de création est datée par le plugin avant le plan. Si cela devait
+supprimer des commentaires, le plan est refusé avec
+`date_preparation_would_remove_comments`. Si cela devait changer le texte d’une valeur
+(`007` lu comme `7`, `1.50` comme `1.5`, un très grand nombre arrondi), il est refusé avec
+`date_preparation_would_change_values`. Dans les deux cas, rien ne change.
+Ajoutez la date de création dans Obsidian, en mode source, puis relancez le plan : il nomme
+ce que le plugin de dates réécrira. Les guillemets transforment un nombre en texte : ne les
+mettez que pour un code ou un numéro de téléphone, comme `007` ou `0612345678`. Les guillemets,
+les espaces, le style des listes et l’ordre ne bloquent pas le plan :
+`datePreparation.frontmatterNormalization` nomme ce qui a changé.
+
+La capacité de contrôle de format du Bridge est obligatoire et liée à son identité. Les
+CRLF uniformes et un BOM UTF-8 existant sont conservés. P1 exige Atomic Write Bridge
+0.10.1 ou plus récent. Une note avec BOM qui nécessite une date de création doit être
+datée dans Obsidian avant le plan. Les écarts de type, les propriétés sans type et les
+widgets inconnus sont signalés sans refus.
 
 La preuve durable de projection ne contient que des digests, opérations, clés,
 fins de ligne et plages autorisées. Elle ne contient jamais les valeurs ni le
@@ -100,7 +128,8 @@ P1 hérite aussi du settlement borné des dates de modification de P0. Le CAS
 continue de protéger la source complète. Après l’effet, une seule ligne de
 timestamp protégée et réellement configurée peut être admise dans la fenêtre
 durable d’apply, uniquement si restaurer cette ligne rend la note observée
-byte-identical au résultat P1 compilé. Frontmatter Date Manager, Update Time et
+byte-identical au résultat P1 compilé, ou à la forme qu’Obsidian lui donne,
+scellée avec le plan. Frontmatter Date Manager, Update Time et
 Update time on edit sont ainsi couverts sans autoriser une autre dérive du
 frontmatter ou du corps.
 
@@ -228,7 +257,8 @@ Les quatre outils acceptent `responseMode: compact | detailed` (défaut compact)
 
 ## Représentation exacte après FDM
 
-La postflight ne tolère plus une autre représentation, même pour une clé ciblée.
-Seule une ligne de modification qualifiée peut différer : sa restauration doit
-rendre tous les autres octets identiques au contenu scellé. Le signal FDM ne
+La postflight ne tolère plus une autre représentation, même pour une clé ciblée,
+sauf celle scellée avec le plan et annoncée dans `frontmatterChanges`. Seule une ligne
+de modification qualifiée peut différer : sa restauration doit rendre tous les autres
+octets identiques au contenu scellé ou à cette forme annoncée. Le signal FDM ne
 remplace pas cette comparaison et n’autorise aucune seconde écriture.

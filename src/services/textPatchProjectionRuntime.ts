@@ -1,7 +1,6 @@
 import type { SettlementCompletionMode } from "./operations/obsidianNoteReplaceOperationAdapter.js";
 import { FrontmatterPatchProofSchema } from "./frontmatterProjectionRuntime.js";
 import {
-  compileFrontmatterPatch,
   canonicalizeFrontmatterPatchOperations,
   type FrontmatterPatchOperation,
   type FrontmatterPatchProof,
@@ -25,7 +24,8 @@ import {
 } from "./operations/contract.js";
 import { assertWriteAllowed, type WriteOperation } from "./writePolicy.js";
 import { assertVisibleVaultWritePath } from "./hiddenVaultPath.js";
-import { DatePreparationPlanFailure, frontmatterAssessment } from "./obsidianFrontmatterFormat.js";
+import { DatePreparationPlanFailure, type FrontmatterAssessment, type FrontmatterChange } from "./obsidianFrontmatterFormat.js";
+import { compileOnSource } from "./frontmatterProjectionRuntime.js";
 import type { ApplyConfirmationTarget } from "./applyConfirmation.js";
 
 const OPERATION_KIND = "obsidian.text.patch" as const;
@@ -453,10 +453,10 @@ export class GovernedTextPatchRuntime {
     try {
     let compiled;
     let frontmatter;
-    let normalized;
+    let format: FrontmatterAssessment;
+    let changes: FrontmatterChange[] = [];
     try {
       compiled = compileTextPatch(source.content, input.operations, path);
-      normalized = await this.noteRuntime.inspectFrontmatter(compiled.nextContent, source.bindingFingerprint);
       if (input.frontmatterOperations) {
         assertWriteAllowed({
           operation: "obsidian_frontmatter_patch_plan",
@@ -468,8 +468,11 @@ export class GovernedTextPatchRuntime {
             (operation) => operation.key,
           ),
         });
-        const nativeEntries = await this.noteRuntime.renderFrontmatterEntries(normalized.content, input.frontmatterOperations, source.bindingFingerprint);
-        frontmatter = compileFrontmatterPatch(normalized.content, input.frontmatterOperations, nativeEntries);
+        ({ compiled: frontmatter, format, changes } = await compileOnSource(this.noteRuntime, compiled.nextContent, input.frontmatterOperations, source.bindingFingerprint));
+      } else {
+        // The header keeps its bytes; Obsidian still has to read it.
+        const { warnings } = await this.noteRuntime.inspectFrontmatter(compiled.nextContent, source.bindingFingerprint);
+        format = { normalization: { applied: false }, typeWarnings: warnings };
       }
     } catch (error) {
       const concurrentWinner = await this.replayExisting(
@@ -482,10 +485,7 @@ export class GovernedTextPatchRuntime {
       throw error;
     }
     const intentDigest = bindProposal(canonicalIntent(path, compiled.operations, frontmatter?.operations));
-    const nextContent = frontmatter?.nextContent ?? normalized.content;
-    const finalFormat = await this.noteRuntime.inspectFrontmatter(nextContent, source.bindingFingerprint);
-    if (finalFormat.normalized) throw new McpError(BaseErrorCode.CONFLICT, "The compiled patch is not in the native frontmatter format.", { reason: "frontmatter_native_render_invalid" });
-    const format = frontmatterAssessment(compiled.nextContent, normalized.content, finalFormat.warnings);
+    const nextContent = frontmatter?.nextContent ?? compiled.nextContent;
     const projection: StoredProjection = {
       contractVersion: 1,
       kind: OPERATION_KIND,
@@ -514,6 +514,7 @@ export class GovernedTextPatchRuntime {
       expectedBeforeSha256: source.sha256,
       datePreparation: source.datePreparation,
       frontmatterFormat: format,
+      frontmatterChanges: changes,
       expectedBindingFingerprint: source.bindingFingerprint,
       idempotencyIdentity: intentDigest,
       projection,
@@ -582,6 +583,9 @@ export class GovernedTextPatchRuntime {
       ...(before.frontmatterFormat?.normalization.applied
         ? ["Existing frontmatter is normalized to the native format."]
         : []),
+      ...(before.frontmatterChanges ?? []).map(({ cause, plugins, removedComments, reformattedProperties, movedProperties = [], omitted = 0 }) =>
+        `${cause === "date_plugin_rewrite" ? `${plugins?.join(", ")} may then rewrite the frontmatter` : "Frontmatter also loses text"}: ` +
+        `${removedComments.length} comment(s) removed, ${reformattedProperties.length} property(ies) reformatted${movedProperties.length ? `, ${movedProperties.length} moved` : ""}${omitted ? `, ${omitted} more` : ""}.`),
     ];
     return {
       planRef: receipt.planRef,

@@ -92,15 +92,35 @@ The lock now stays only when the preparation may have acted:
   reached its effect point and never will: the lock is
   released at once and the plan fails with a retryable reason —
   `date_preparation_not_started` (note edited meanwhile, request not
-  delivered), `date_preparation_fdm_pending` (see below) or the original
+  delivered, date manager error), `date_preparation_fdm_pending` (see below) or the original
   `atomic_write_creation_property_missing`.
 - A lock left because the Bridge could not answer is released at the next plan
   on that note once the Bridge proves the attempt never started (that attempt
   is revoked; a concurrent preparation of the same note then fails before any
   effect and must be planned again).
-- A started or settled attempt, a lock without token, or a Bridge without the
-  fence keeps `date_preparation_unverified`: owner review and
-  `datePreparationPaths` are required.
+- When FDM ignored the command, the Bridge checks that the note kept its exact
+  bytes and that FDM has nothing pending. The MCP reads the note again and, if
+  the bytes are the same, releases the lock and returns the original refusal.
+- Any other started attempt keeps `date_preparation_unverified`, and the agent
+  tells the person what changed. The next text or frontmatter patch plan on the
+  note releases the lock itself, with the proof `obsidian_operation_close`
+  requires: the effect settled at least one minute ago, or Obsidian restarted.
+  The `standard` and `authoring` profiles do not offer that tool. The evidence
+  is kept with `reasonCode: automatic_settled`; as with a closure, it does not
+  certify the dates. The receipt of that plan reports it in
+  `datePreparation.message`, with `kind: earlier-preparation-released` when no
+  other preparation was needed: the agent tells the person. FDM may still date
+  the note later; the write compares the hash and is then refused, losing
+  nothing.
+- A Bridge without the fence, or a lock without token while the Bridge does not
+  require tokens, keeps the lock: owner review is required.
+
+FDM 1.7.0 writes nothing into a note that Obsidian Sync brought less than a
+minute ago. Before its effect point the Bridge asks FDM (`isArriving`), waits at
+most five seconds, then refuses with `date_preparation_sync_arriving`,
+`retryable: true` and `retryAt`, the UTC time from which to plan again. The note
+is untouched and not locked. A note that already has its creation date, and
+earlier FDM versions, are not concerned.
 
 FDM's own pending work is no longer raced. FDM 1.6.0 opens a window
 (`delayForNewFiles`, 20 s in ÉLYSIA) for every new file and replays, after it,
@@ -129,7 +149,7 @@ unreachable for good):
 
 ## Notes locked by a date preparation
 
-Up to MCP 3.18.0 and Atomic Write Bridge 0.9.1, an FDM preparation that dated a note with its real file creation time (earlier than the plan) was refused and left the note locked with `date_preparation_unverified` (issue #147). Updating the MCP and the Bridge does not release any existing lock. For each such note:
+Up to MCP 3.18.0 and Atomic Write Bridge 0.9.1, an FDM preparation that dated a note with its real file creation time (earlier than the plan) was refused and left the note locked with `date_preparation_unverified` (issue #147). Updating the MCP and the Bridge does not release these locks by itself; the next text or frontmatter patch plan on the note does, when the conditions above are met. To review such a note first:
 
 1. Compare the note with its previous state when you know it (journal, version history, backup, sync copy). Accept only added date lines (`création`/`modification` or the configured names): every other byte must be unchanged, an existing creation must not have changed, and the added creation must be plausible with the file creation time (for example the date shown by the file system or the sync history).
 2. Without a reliable previous state, say so explicitly and get an explicit review of the note by its owner before closing; do not infer that the dates are right.

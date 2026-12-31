@@ -477,20 +477,20 @@ try {
   fake.reset(`---\n${PROTECTED}\nstatut: 'actif' # ancien\ntags: [un, deux]\n---\nneedle\n`);
   const legacy = await call(first, "obsidian_text_patch_plan", { path: FIXTURE_PATH,
     operations: [{ op: "replace_literal", search: "needle", replacement: "nouveau" }], idempotencyKey: "legacy-normalization" });
-  assert.equal(legacy.payload.frontmatterFormat.normalization.applied, true);
+  assert.equal(legacy.payload.frontmatterFormat.normalization.applied, false);
   assert.equal(fake.casRequests, 0);
   const legacyResult = await call(first, "obsidian_text_patch_apply", { planRef: legacy.payload.planRef, idempotencyKey: "legacy-normalization" });
   assert.equal(legacyResult.payload.outcome, "committed");
-  assert.equal(fake.content, `---\n${PROTECTED}\nstatut: actif\ntags:\n  - un\n  - deux\n---\nnouveau\n`);
-  assert.equal((await call(first, "obsidian_text_patch_status", { planRef: legacy.payload.planRef, responseMode: "compact" })).payload.frontmatterFormat.normalization.applied, true);
+  assert.equal(fake.content, `---\n${PROTECTED}\nstatut: 'actif' # ancien\ntags: [un, deux]\n---\nnouveau\n`);
+  assert.equal((await call(first, "obsidian_text_patch_status", { planRef: legacy.payload.planRef, responseMode: "compact" })).payload.frontmatterFormat.normalization.applied, false);
 
   fake.reset(`---\r\n${PROTECTED}\r\nstatut: 'actif'\r\n---\r\nneedle\r\n`);
   const crlf = await call(first, "obsidian_text_patch_plan", { path: FIXTURE_PATH,
     operations: [{ op: "replace_literal", search: "needle", replacement: "été" }],
     frontmatterOperations: [{ op: "set", key: "tags", value: ["un", "deux"] }], idempotencyKey: "crlf-native" });
-  assert.equal(crlf.payload.frontmatterFormat.normalization.applied, true);
+  assert.equal(crlf.payload.frontmatterFormat.normalization.applied, false);
   assert.equal((await call(first, "obsidian_text_patch_apply", { planRef: crlf.payload.planRef, idempotencyKey: "crlf-native" })).payload.outcome, "committed");
-  assert.equal(fake.content, `---\r\n${PROTECTED}\r\nstatut: actif\r\ntags:\r\n  - un\r\n  - deux\r\n---\r\nété\r\n`);
+  assert.equal(fake.content, `---\r\n${PROTECTED}\r\nstatut: 'actif'\r\ntags:\r\n  - un\r\n  - deux\r\n---\r\nété\r\n`);
 
   fake.reset();
   const operations = [
