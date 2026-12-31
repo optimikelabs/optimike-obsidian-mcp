@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { AxiosRequestConfig } from "axios";
 import { parse as parseYaml } from "yaml";
 import { config } from "../config/index.js";
 import { deniedFolderRefusal, deniedFolders } from "./deniedFolders.js";
+import { baseIsOwn, requestIsOwn, viewsOf } from "./deniedFoldersBase.js";
 import { isHiddenVaultPath } from "./hiddenVaultPath.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type {
@@ -101,50 +103,18 @@ async function withoutDeniedRows(filter: unknown): Promise<unknown> {
   return { and: [...(own ? [filter] : []), ...exclusions] };
 }
 
-/** Formula and filter syntax that reads a note other than its own row. */
-const READS_OTHER_NOTES = /\basFile\b|\bfile\s*[([]|\bbacklinks\b|\b(?:links|embeds)\b/iu;
-
-/**
- * What a Base computes cannot be read in its text: `(file)["backl" + "inks"]`.
- * So `file` is only accepted when followed by a written property, an index
- * only when it is written out, and never `this`, an escape or a comment
- * that could separate the two. Refused without asking whether Obsidian would
- * evaluate it. A word right after a space is a sentence, not an expression.
- */
-const COMPUTED_ACCESS = [
-  /(?<!\b(?:note|formula)\s*\.\s*)\bfile\b(?!\s*\.\s*[\p{L}_]|\s+\p{L})/iu,
-  /(?<!\b(?:note|formula)\s*\.\s*)\bthis\b(?!\s+\p{L})/iu,
-  /(?:[\p{L}\p{N}_$)\]}`]\s*|\?\.\s*)\[(?!\s*(?:\d+|"[^"\\]*"|'[^'\\]*')\s*\])/u,
-  /\\[ux\d]|\/\*|\/\/[^\n]*\n/u,
-];
-/** Every text of a Base may hold an expression, except the names shown to the reader. */
-function mayReadOtherNotes(value: unknown): boolean {
-  if (typeof value === "string") return READS_OTHER_NOTES.test(value) || COMPUTED_ACCESS.some(pattern => pattern.test(value));
-  if (Array.isArray(value)) return value.some(mayReadOtherNotes);
-  return !!value && typeof value === "object" && Object.entries(value).some(([name, item]) =>
-    READS_OTHER_NOTES.test(name) || (name !== "name" && name !== "displayName" && mayReadOtherNotes(item)));
-}
-
-/** Names and values, each as it is: in JSON, a line break before a word would become a letter. */
-function textsOf(value: unknown): string[] {
-  if (typeof value === "string") return [value];
-  return value && typeof value === "object" ? Object.entries(value).flatMap(([name, item]) => [name, ...textsOf(item)]) : [];
-}
-
 async function queryBase(request: AxiosRequestConfig, id: string, send: Send): Promise<BaseQueryResponse> {
   const body = (request.data ?? {}) as BaseQueryRequest;
   const base = await send<BaseConfigResponse>({ method: "GET", url: `/bases/${encodeURIComponent(id)}/config` });
-  const spec = (typeof base.yaml === "string" ? parseYaml(base.yaml) : base.json) as Record<string, unknown> | null;
-  const views = Array.isArray(spec?.views) ? spec.views as Array<Record<string, unknown>> : [];
-  const view = body.view === undefined ? views[0] : views.find(item => String(item?.name ?? "") === body.view);
+  // What Obsidian itself read in the file, when the bridge gives it.
+  const spec: unknown = base.json ?? (typeof base.yaml === "string" ? parseYaml(base.yaml) : undefined);
+  const view = viewsOf(spec).find(item => !body.view || String(item.name ?? "") === body.view);
   // Obsidian applies the limit of a view first: what is left would tell how many rows were closed.
-  if (view?.limit !== undefined) refuse();
-  const requested = textsOf([body.filter, body.sort]);
-  if (mayReadOtherNotes(spec) || requested.some(text => READS_OTHER_NOTES.test(text))) refuse();
-  // For these the bridge first counts every row of the Base against a cap, the closed ones included, and answers
-  // differently past it: a Base that selects just enough open notes would spell out closed titles and properties.
-  if (requested.some(text => /\bformula\./u.test(text))) refuse();
+  if (view?.limit !== undefined || !baseIsOwn(spec) || !requestIsOwn(body.filter, body.sort)) refuse();
   const answer = await send<BaseQueryResponse>({ ...request, data: { ...body, filter: await withoutDeniedRows(body.filter) } });
+  // The Base may have been rewritten since it was read above.
+  if (answer?.baseSnapshot && typeof base.yaml === "string" &&
+    answer.baseSnapshot.sha256 !== createHash("sha256").update(base.yaml, "utf8").digest("hex")) refuse();
   if (!Array.isArray(answer?.rows) || answer.rows.some(row => !visible(String(row?.file?.path ?? "")))) refuse();
   return {
     ...answer,

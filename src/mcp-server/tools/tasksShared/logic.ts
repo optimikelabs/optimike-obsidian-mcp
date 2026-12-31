@@ -283,7 +283,7 @@ function buildSharedPathFilter(
 
 /** The shared database may still hold notes cached before their folder was denied. */
 const openRows = <T extends { path: string }>(rows: T[]): T[] =>
-  deniedFolders().active ? rows.filter(row => !deniedFolders().denies(row.path)) : rows;
+  deniedFolders().active ? rows.filter(row => !deniedFolders().denies(row.path) && !deniedFolders().hides(row.path)) : rows;
 
 function loadSharedCacheIndexRows(
   db: DatabaseSync,

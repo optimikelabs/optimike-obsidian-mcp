@@ -73,12 +73,18 @@ async function assertProtectionStated(server) {
 const COMPUTED = [
   '(file)["backl" + "inks"].length', 'file ["name"]', '[file][0].name', 'if(true, file)["ba" + "cklinks"]', 'file/**/["name"]', 'file.file["x" + "y"]', "file?.name",
   'this.file.name', 'this["fi" + "le"]', 'file.asLink()["as" + "File"]()', 'file.asLink()?.["as" + "File"]()', 'file.asLink()/**/["as" + "File"]()', 'file.asLink()//\n["as" + "File"]()',
-  "file.asLink()[`as${'File'}`]()", "file.b\\u0061cklinks", 'note[note.clef]',
+  "file.asLink()[`as${'File'}`]()", "file.b\\u0061cklinks",
+  // A guessed title becomes a path; a letter that lowers to "k"; a quote or a slash that would hide what follows.
+  'image(link("x")).toString()', "file.bac\u212Alinks", '/"/.matches("a") || file.backlinks.length > 0 || "" == ""', '1 / 2 + file.backlinks.length / 2', "'\\'' + file.backlinks.length + '\\''",
+  'futureFunction("x")', "file.futureProperty",
 ];
 const ORDINARY = [
   'file.name', 'file . mtime.relative()', 'if(note.statut == "actif", "oui", "non")', '["a", "b"].contains(statut)', 'note["ma propriété"]', "tags[0]", 'note.file', 'formula.f0 + 1',
   'link("Ouverte", "lire https://exemple.fr")', 'file.hasTag("projet")', '"[[" + file.name + "]]"', 'list(note.liste).map(value * 2)', "file.properties.statut",
-  'if(note.retard, "Due this week", "One file per client")',
+  'if(note.retard, "Due this week", "One file per client")', 'note[note.clef]', "tags.map(value.toString() + tags[index])", "note.links.length", 'note["file"]', "backlinks + 1",
+  'link("Ouverte").toString().contains("https://exemple.fr/file(1)")', 'file.name.replace(/["\\/]/g, "-").split("/")[0]', "(note.a + note.b) / 2 / note.c", "'l\\'été' + \"\\\"\"",
+  "((date(note.échéance) - today()) / 86400000).round(1)", "file.mtime.format(\"YYYY-MM-DD\")", 'now() - file.ctime > duration("1 week")', "[1, 2, 3].reduce(acc + value, 0)", "values",
+  'file.inFolder("Notes") && !file.hasTag("a", "b") || file.hasLink("Ouverte")', 'if(file.tags.isEmpty(), "", file.tags.join(", "))', "", "-note.solde.abs()",
 ];
 
 /**
@@ -355,6 +361,12 @@ const parts = {
         JSON.stringify({ filters: { and: [`${COMPUTED[0]} > 0`] }, views: [{ type: "table", name: "A" }] }),
         JSON.stringify({ views: [{ type: "table", name: "A", filters: { not: [{ or: [`${COMPUTED[0]} > 0`] }] } }] }),
         JSON.stringify({ summaries: { f: COMPUTED[0] }, views: [{ type: "table", name: "A" }] }),
+        // Only the name of a view is a mere name: a formula may be called `name` too.
+        ...["name", "displayName"].map((name) => JSON.stringify({ formulas: { [name]: "file.backlinks.length" }, views: [{ type: "table", name: "A" }] })),
+        // The bridge skips what is not a view, then takes the first one, with its limit.
+        JSON.stringify({ views: [null, { type: "table", name: "A", limit: 2 }] }),
+        ...[{ groupBy: { property: "file.backlinks" } }, { sort: [{ property: " File.Backlinks", direction: "ASC" }] }].map((option) => JSON.stringify({ views: [{ type: "table", name: "A", ...option }] })),
+        JSON.stringify({ futureKey: "x", views: [{ type: "table", name: "A" }] }),
       ]) {
         writeFileSync(path.join(vault, "Notes/Tableau.base"), yaml, "utf8");
         await refused("bases_query", { base_id: "Notes/Tableau.base" });
@@ -362,17 +374,25 @@ const parts = {
       // Ordinary formulas of real vaults still answer.
       writeFileSync(path.join(vault, "Notes/Tableau.base"), JSON.stringify({ formulas: Object.fromEntries(ORDINARY.map((formula, index) => [`f${index}`, formula])),
         filters: { and: ['file.inFolder("Notes")', 'file.ext == "md"'] }, properties: { "file.name": { displayName: "This file [x]" } },
-        views: [{ type: "table", name: "This file", order: ["file.name", "note.file", "formula.f0"] }] }), "utf8");
+        summaries: { écart: "values.max() - values.min()" },
+        views: [{ type: "table", name: "file.backlinks (this)", order: ["file.name", "file.file", "note.file", "note.links", "Statut (en cours)", "formula.f0"],
+          groupBy: { property: "note.statut", direction: "ASC" }, sort: [{ property: "file.mtime", direction: "DESC" }], summaries: { "note.prix": "écart" }, columnSize: { "note.prix": 120 } }] }), "utf8");
       const ordinary = await server.call("bases_query", { base_id: "Notes/Tableau.base" });
       assert.equal(ordinary.isError, false, ordinary.text);
 
       // A formula in the request makes the bridge count the closed rows; the other filters and sorts still answer.
       for (const request of [{ filter: { "formula.f0": "x" } }, { filter: { or: ["humeur", 'formula.f0 == "x"'] } }, { sort: [{ prop: "formula.f0", dir: "asc" }] },
         // The bridge trims: a line break or a tab in front must not hide the word.
-        { sort: [{ prop: "\nformula.f0", dir: "asc" }] }, { filter: { and: ['\tformula.f0 == "x"'] } }, { filter: { and: ["\nbacklinks"] } }])
+        { sort: [{ prop: "\nformula.f0", dir: "asc" }] }, { filter: { and: ['\tformula.f0 == "x"'] } }, { filter: { and: ['\n["x"].contains(file.backlinks)'] } },
+        { filter: { not: '["x"].contains(formula.f0)' } }, { sort: [{ prop: "file.backlinks", dir: "asc" }] }])
         await refused("bases_query", { base_id: "Notes/Tableau.base", ...request });
-      for (const request of [{ filter: { and: ['humeur == "calme"'] } }, { sort: [{ prop: "humeur", dir: "asc" }] }])
+      for (const request of [{ filter: { and: ['humeur == "calme"'] } }, { sort: [{ prop: "humeur", dir: "asc" }] }, { filter: { and: ['titre == "file.backlinks formula.x"', "links"] } },
+        { filter: { or: ['file.hasTag("a") and humeur != calme', 'not file.inFolder("Notes")'] } }, { sort: [{ prop: "file.mtime", dir: "desc" }, { prop: "note.formula", dir: "asc" }] }])
         assert.equal((await server.call("bases_query", { base_id: "Notes/Tableau.base", ...request })).isError, false, JSON.stringify(request));
+      // The Base is rewritten between the check and the query: the answer would come from a text nobody checked.
+      obsidian.hooks.afterConfig = () => writeFileSync(path.join(vault, "Notes/Tableau.base"), "formulas:\n  f: file.backlinks\nviews:\n  - type: table\n    name: A\n", "utf8");
+      await refused("bases_query", { base_id: "Notes/Tableau.base" });
+      delete obsidian.hooks.afterConfig;
 
       // Obsidian keeps closed titles and deleted notes in hidden folders, which Local REST serves by path.
       mkdirSync(path.join(vault, ".trash"), { recursive: true });
@@ -439,7 +459,18 @@ const parts = {
     });
     // Without Obsidian, a Base must answer the same whether its filter matches a closed note or nothing: a refusal would spell out titles.
     await withServer({ mode: "headless-filesystem", link: false, env: { ...SETTING, OBSIDIAN_HEADLESS_BASES_SELECTION: "true" },
-      before: (vault) => writeFileSync(path.join(vault, "Notes/Simple.base"), "views:\n  - type: table\n    name: Table\n", "utf8") }, async (server) => {
+      before: (vault) => {
+        writeFileSync(path.join(vault, "Notes/Simple.base"), "views:\n  - type: table\n    name: Table\n", "utf8");
+        mkdirSync(path.join(vault, "Notes/.garde"));
+        writeFileSync(path.join(vault, "Notes/.garde/Vieille.md"), "- [ ] tenture\n", "utf8");
+      } }, async (server) => {
+      // A hidden folder is closed to reading at any depth: search and tasks must not give its text either.
+      await cacheReady(server);
+      for (const [tool, args] of [["obsidian_global_search", { query: "tenture" }], ["list_all_tasks", {}], ["query_tasks", { query: "tenture" }]]) {
+        const answer = await server.call(tool, args);
+        assert.equal(answer.isError, false, answer.text);
+        assert.doesNotMatch(answer.raw, /Vieille/u, tool);
+      }
       const rows = async (contains) => normalise((await server.call("bases_query", { base_id: "Notes/Simple.base", filter: { "file.name": { contains } } })).raw, "");
       assert.equal(await rows("Zorglub"), await rows("Absente"));
     });
@@ -488,9 +519,11 @@ const parts = {
       // The real server says why, and does not start.
       const attempt = (index, env) => launch({ vault: site.vault, state: path.join(site.root, `state-${index}`), logs: site.logs, mode: "headless-readonly", env })
         .then((server) => server.close(), (error) => error.stderr ?? String(error));
-      const names = ["OBSIDIAN_DENIED_FOLDER", "OBSIDIAN_DENY_FOLDERS", "OBSIDIAN_DENIED_FOLDERS ", "Obsidian_Denied_Folders", "OBSIDIAN-DENIED-FOLDERS", "DENIED_FOLDERS", "OBSIDIAN_DENIED_PATHS", "OPTIMIKE_DENIED_FOLDERS"];
+      const names = ["OBSIDIAN_DENIED_FOLDER", "OBSIDIAN_DENY_FOLDERS", "OBSIDIAN_DENIED_FOLDERS ", "Obsidian_Denied_Folders", "OBSIDIAN-DENIED-FOLDERS", "DENIED_FOLDERS", "OBSIDIAN_DENIED_PATHS", "OPTIMIKE_DENIED_FOLDERS", "OBSIDIAN_DENEID_FOLDERS", "OBSIDIAN_DEINED_FOLDERS", "OBSIDIAN_DENYLIST"];
       for (const name of names) assert.throws(() => assertSettingName(["PATH", name]), new RegExp(`"${name}" .*OBSIDIAN_DENIED_FOLDERS`, "u"), name);
-      assertSettingName(["PATH", "OBSIDIAN_VAULT", "OBSIDIAN_DENIED_FOLDERS", "MCP_EXTERNAL_ROOTS_FILE", "NODE_OPTIONS"]);
+      assertSettingName(["PATH", "OBSIDIAN_VAULT", "OBSIDIAN_DENIED_FOLDERS", "MCP_EXTERNAL_ROOTS_FILE", "NODE_OPTIONS",
+        // Someone else's variables, or a first name: no reason not to start.
+        "OBSIDIAN_VAULT_DENIS", "OBSIDIAN_GARDENING_VAULT", "DENIS_FOLDER", "GARDENING_FOLDER", "OBSIDIAN_DAILY_FOLDER"]);
       // A setting nobody reads must not look like a closed folder: neither the server nor the proxy starts.
       const misnamed = await Promise.all([attempt("singular", { OBSIDIAN_DENIED_FOLDER: FOLDER }), attempt("case", { Obsidian_Denied_Folders: FOLDER }),
         launch({ vault: site.vault, state: path.join(site.root, "state-proxy"), logs: site.logs, mode: "headless-readonly", proxy: true, proxyEnv: { OBSIDIAN_DENIED_FOLDER: FOLDER } }).then((server) => server.close(), (error) => error.stderr ?? String(error))]);

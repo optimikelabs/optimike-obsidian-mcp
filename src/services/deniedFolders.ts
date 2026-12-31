@@ -86,7 +86,8 @@ function invalid(message: string): never {
 
 /** `OBSIDIAN_DENIED_FOLDER`, `OBSIDIAN_DENY_FOLDERS`… No server reads these names everywhere: the folder could stay open without a word. */
 export function assertSettingName(names: readonly string[]): void {
-  const wrong = names.find(name => name !== SETTING && /OBSIDIAN.*DEN+[YI]|DEN+[YI].*FOLDER/iu.test(name));
+  // Whole words only: `OBSIDIAN_VAULT_DENIS` or `OBSIDIAN_GARDENING` belong to someone else. The second form also catches swapped letters.
+  const wrong = names.find(name => name !== SETTING && /OBSIDIAN(?:.*[^a-z])?DEN+(?:Y|IED)|(?<![a-z])D[DEINY]{3,6}[^a-z]*FOLDER/iu.test(name));
   if (wrong !== undefined)
     throw new DeniedFoldersSettingError(`${JSON.stringify(wrong)} is not a setting of this server. Write its name exactly: ${SETTING}.`);
 }
@@ -165,7 +166,8 @@ export class DeniedFolders {
   get excludePatterns(): string[] {
     if (!this.active) return [];
     // The names on disk too: the owner may have written another spelling of them.
-    return [...new Set([...this.denied.map(({ folder }) => folder), ...this.spellings])].map(folder => `/${folder.replace(/[\\[\]!# ]/gu, "\\$&")}`);
+    // `.*`: hidden folders at any depth, which no reading tool opens either.
+    return [...new Set([...this.denied.map(({ folder }) => folder), ...this.spellings])].map(folder => `/${folder.replace(/[\\[\]!# ]/gu, "\\$&")}`).concat(".*");
   }
 
   /** Every on-disk spelling of the denied folders, vault-relative. */

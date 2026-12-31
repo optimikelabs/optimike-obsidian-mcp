@@ -168,6 +168,7 @@ export async function startObsidian(vault, { secret = true } = {}) {
   const tasks = bridgeTasks(secret);
   const writes = [];
   const requests = [];
+  const hooks = {};
   const read = (file) => readFileSync(path.join(vault, file), "utf8");
   const atomic = (file) => {
     if (!existsSync(path.join(vault, file))) return [404, publicAtomicErrorPayload("note_not_found")];
@@ -238,7 +239,9 @@ export async function startObsidian(vault, { secret = true } = {}) {
       if (action === "schema") return [200, baseSchema(file)];
       if (action === "config") {
         if (method !== "GET") { writes.push(["config", file]); return [200, { ok: true, id: file, warnings: [] }]; }
-        return [200, { id: file, yaml: read(file), json: parse(read(file)) }];
+        const yaml = read(file);
+        hooks.afterConfig?.();
+        return [200, { id: file, yaml, json: parse(yaml) }];
       }
       if (action === "upsert") {
         for (const operation of body.operations) if (!body.dryRun) writes.push(["upsert", operation.file]);
@@ -247,7 +250,7 @@ export async function startObsidian(vault, { secret = true } = {}) {
       // The bridge compiles the request filter with this same module; only the call the server adds is evaluated here.
       const filter = compileBaseQueryFilter(body.filter, true);
       const rows = walk(vault).filter((item) => item.endsWith(".md"))
-        .filter((item) => filter.matches({ read: () => null, evaluateLiveCall: (call) => item.startsWith(/^file\.path\.startsWith\("(.+)"\)$/u.exec(call)[1]) }))
+        .filter((item) => filter.matches({ read: () => null, evaluateLiveCall: (call) => item.startsWith(/^file\.path\.startsWith\("(.+)"\)$/u.exec(call)?.[1] ?? "") }))
         .map((item) => {
           const { frontmatter } = index.cacheOf(item), columns = Object.keys(parse(read(file)).properties ?? {});
           return { file: { path: item, name: path.posix.basename(item, ".md") }, props: Object.fromEntries(columns.map((key) => [key, frontmatter[key.replace(/^note\./u, "")] ?? null])),
@@ -256,6 +259,7 @@ export async function startObsidian(vault, { secret = true } = {}) {
       if (base[0].startsWith("/extensions/")) return [200, { source: "fallback", evaluate: false, total: rows.length, page: 1, rows, warnings: [],
         baseSnapshot: { contractVersion: 1, path: file, sha256: sha(read(file)), bindingFingerprint: BINDING } }];
       return [200, { source: "engine", filterVersion: 2, evaluate: body.evaluate, total: rows.length, page: 1, rows,
+        baseSnapshot: { contractVersion: 1, path: file, sha256: sha(read(file)), bindingFingerprint: BINDING },
         warnings: [`formula_filter_not_evaluated:too_many_rows:${rows.length}:1`] }];
     }
     const bridge = /^\/extensions\/obsidian-bases-bridge\/(.+)$/u.exec(route)?.[1];
@@ -345,7 +349,7 @@ export async function startObsidian(vault, { secret = true } = {}) {
     response.end(typeof payload === "string" ? payload : JSON.stringify(payload));
   });
   await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-  return { baseUrl: `http://127.0.0.1:${server.address().port}`, writes, requests,
+  return { baseUrl: `http://127.0.0.1:${server.address().port}`, writes, requests, hooks,
     close: () => { server.closeAllConnections(); return new Promise((done) => server.close(done)); } };
 }
 
