@@ -716,6 +716,7 @@ sections.denied = async () => {
   const recorder = new UndoRecorder(file, options, (path) => path.startsWith("Privé/"));
   recorder.other("obsidian_update_note", ["Privé/Autre.md"], "committed");
   recorder.prepare(change(refs[2], "A/C.md", { kind: "move", newPath: "A/D.md" }), [{ path: "A/C.md", text: "x", role: "self" }, { path: "Privé/Lien.md", text: secret, role: "neighbour" }]);
+  assert.deepEqual(recorder.store.imagePaths(refs[2]).map((image) => image.path), ["A/C.md"], "a denied neighbour is never kept");
   const service = new UndoService(recorder, { status: async () => { throw new Error("never asked"); } });
   assert.doesNotMatch(JSON.stringify(service.list({ limit: 50 }, undefined)), /Privé|intime/u);
   await assert.rejects(service.plan(change(refs[0], "").changeRef, "k"), (error) => error.reasonCode === "undo_not_recorded" && !/Privé/u.test(JSON.stringify(error) + error.message));
