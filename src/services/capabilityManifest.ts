@@ -11,6 +11,7 @@ import {
 } from "../mcp-server/toolProfiles.js";
 import { getToolSurfaceEntry } from "../mcp-server/toolSurfaceRegistry.js";
 import { supportsNoteBomBridgeVersion } from "./atomicBridgeVersion.js";
+import { effectiveAtomicWriteDateProtection } from "./operations/obsidianNoteReplaceOperationAdapter.js";
 import type {
   ToolRegistrationMode,
   ToolStaticRequirement,
@@ -87,6 +88,7 @@ export type CapabilityReasonCode =
   | "bridge_contract_incompatible"
   | "note_write_bridge_upgrade_required"
   | "bridge_write_disabled"
+  | "unsupported_date_property_configuration"
   | "operon_not_present"
   | "operon_incompatible"
   | "operon_index_not_ready"
@@ -130,6 +132,7 @@ export type CapabilityNextAction =
   | "wait_for_bridge"
   | "update_bridge_contract"
   | "enable_bridge_writes"
+  | "review_date_plugin_settings"
   | "load_or_update_operon"
   | "wait_for_operon_index"
   | "resolve_operon_duplicates"
@@ -677,6 +680,16 @@ function semanticCapability(
   );
 }
 
+/** Active date-plugin settings under which creating or editing a date-managed note is refused. */
+function dateSettingsUnsupported(status: unknown): boolean {
+  try {
+    const dates = effectiveAtomicWriteDateProtection(status);
+    return dates.unsupportedIntegrations.length > 0 || dates.unsupportedModifiedPropertyNames.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function atomicCapability(
   input: CapabilityManifestProjectionInput,
   id:
@@ -773,6 +786,10 @@ function atomicCapability(
     ? input.writeMode === "full"
     : input.writeMode !== "readonly";
   const authorized = bridgeAuthorized && writePolicyAllows;
+  if (["governed-note-write", "governed-frontmatter-write", "governed-base-rows", "governed-note-create"].includes(id) &&
+      available && authorized && dateSettingsUnsupported(status)) {
+    return entry(input, id, true, false, "unsupported_date_property_configuration", "review_date_plugin_settings");
+  }
   return entry(
     input,
     id,

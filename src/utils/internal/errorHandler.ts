@@ -979,6 +979,8 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
     return "Les versions du Bridge et du MCP sont incompatibles. Alignez la paire sur le Bridge requis avant de réessayer.";
   if (reasonCode === "atomic_write_creation_property_missing")
     return "La date de création est absente ou sa préparation indisponible. Demandez au propriétaire du coffre de la faire ajouter par le gestionnaire de dates, puis relancez le plan.";
+  if (reasonCode === "unsupported_date_property_configuration")
+    return "Un plugin de dates actif utilise un réglage que ce serveur ne sait pas vérifier après une écriture. Demandez au propriétaire du coffre de revoir ce réglage (nom de propriété, format de date, fuseau, délai) ou de désactiver le plugin, puis relancez le plan. Ne réessayez pas avant.";
   if (reasonCode === "delete_note_has_backlinks")
     return "The note is linked from other notes. Inspect them with obsidian_note_links, then replan with acknowledgeBacklinks=true to delete it anyway; those links will become unresolved, they are not rewritten.";
   if (reasonCode === "delete_trash_preference_permanent")

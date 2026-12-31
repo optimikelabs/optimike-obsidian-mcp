@@ -146,6 +146,8 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-governed-note-replace-mcp.mjs
       - if: env.RUN_SUITE == 'true'
+        run: node --experimental-strip-types scripts/test-fresh-install-note-edit.mjs
+      - if: env.RUN_SUITE == 'true'
         run: node scripts/test-governed-note-replace-http.mjs
       - if: env.RUN_SUITE == 'true'
         run: npm run test:profiles

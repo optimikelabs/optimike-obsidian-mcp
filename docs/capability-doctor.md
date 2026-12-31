@@ -143,6 +143,11 @@ The doctor distinguishes three common absence causes:
 | The runtime mode cannot host the family                           | `runtime_mode_unavailable` | `use_live_runtime`    |
 | The mode and profile allow it, but its runtime did not initialize | `runtime_not_initialized`  | `restart_mcp_runtime` |
 
+Note creation and note, property and Base-row edits are `blocked` with
+`unsupported_date_property_configuration` and `review_date_plugin_settings` when
+an active date plugin uses settings that cannot be verified after a write.
+Templates and paths excluded from date management remain writable.
+
 This prevents a static profile catalogue from claiming that a governed tool is
 discoverable when the corresponding Bridge runtime was not actually mounted.
 
