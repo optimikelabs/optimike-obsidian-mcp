@@ -54,6 +54,10 @@ function outcomeOfFailure(error: { code?: unknown; details?: { mutationMayHaveAp
 /** `undefined`: this call proved it wrote nothing. */
 function outcomeOf(result: any, payload: Payload | undefined): "committed" | "uncertain" | undefined {
   if (result?.isError === true) return outcomeOfFailure(payload?.error);
+  // A task engine refuses with a receipt, not with an error.
+  if (payload?.ok === false && payload.mutationMayHaveApplied !== true &&
+      ["conflict", "not-found", "invalid-input", "not-ready", "rejected"].includes(payload.status)) return undefined;
+  if (payload?.ok === false) return "uncertain";
   const outcome = payload?.outcome ?? payload?.receipt?.outcome;
   if (["conflict", "rejected", "failed", "expired"].includes(outcome)) return undefined;
   if (outcome === "outcome_unknown") return "uncertain";

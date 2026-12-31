@@ -580,9 +580,36 @@ sections.list = async () => {
   await t.end();
   // A caller that cannot be told apart from another one never gets a change marked as its own.
   Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: "http://127.0.0.1:1" });
-  const { connectionOf } = await import("../dist/mcp-server/changeTraceGate.js");
+  const { connectionOf, installChangeTraceGate } = await import("../dist/mcp-server/changeTraceGate.js");
   assert.equal(connectionOf("identity:unverified"), undefined);
   assert.notEqual(connectionOf("identity:a"), connectionOf("identity:b"));
+
+  // Tasks: a write is listed as impossible to undo; a preview (dryRun, true when it is omitted) and a refusal are not.
+  const { McpServer, InMemoryTransport } = await import("@modelcontextprotocol/server"), { Client } = await import("@modelcontextprotocol/client");
+  const { mcpSchema } = await import("../dist/mcp-server/mcpSchema.js"), { OperonUpdateTaskSchema } = await import("../dist/services/operon/contract.js");
+  const { isolatedStateDirectory } = await import("./test-support/isolated-state.mjs");
+  const { UndoRecorder } = await import("../dist/services/operations/undoRecorder.js"), { UndoService } = await import("../dist/services/operations/undoService.js");
+  const recorder = new UndoRecorder(`${isolatedStateDirectory}/operon-${process.pid}.sqlite`, { retentionDays: 30, maxBytes: 1e9 });
+  const tasks = new McpServer({ name: "tasks", version: "1" }), client = new Client({ name: "c", version: "1" }), [a, b] = InMemoryTransport.createLinkedPair();
+  installChangeTraceGate(tasks, recorder, undefined);
+  let answer;
+  tasks.registerTool("operon_update_task", { inputSchema: mcpSchema(OperonUpdateTaskSchema.shape) }, async () => answer);
+  await Promise.all([tasks.connect(a), client.connect(b)]);
+  const reply = (value, isError = false) => ({ content: [{ type: "text", text: JSON.stringify(value) }], isError });
+  const update = async (args, value) => { answer = value; const result = await client.callTool({ name: "operon_update_task",
+    arguments: { operonId: "tache-1", expectedRevision: "r1", idempotencyKey: "k".repeat(16), patch: { description: "x" }, ...args } }); assert.equal(result.isError ?? false, value.isError, result.content[0].text); };
+  const written = { ok: true, status: "applied", after: { path: "Projets/Tâches.md" } }, undo = new UndoService(recorder, {});
+  const tools = () => undo.list({}, connectionOf("process")).changes.map((change) => [change.tool, change.paths, change.changeRef, change.undo.reasonCode, change.thisConnection]);
+  await update({}, reply({ ok: true, status: "planned" }));
+  await update({ dryRun: false }, reply({ error: { code: "CONFLICT" } }, true));
+  await update({ dryRun: false }, reply({ ok: false, status: "conflict", mutationMayHaveApplied: false, error: { code: "revision_conflict" } }));
+  assert.deepEqual(tools(), []);
+  await update({ dryRun: false }, reply(written));
+  assert.deepEqual(tools(), [["operon_update_task", ["Projets/Tâches.md"], null, "undo_not_recorded", true]]);
+  await update({ dryRun: false }, reply({ ok: false, status: "outcome-unknown", error: { code: "x" } }));
+  assert.equal(tools().length, 2, "it may have been written");
+  await client.close();
+  recorder.close();
 };
 
 // --- 1 again. A property changed through a Base row is an edit of its note ---------------------------------------------------
