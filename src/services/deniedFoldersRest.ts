@@ -99,6 +99,27 @@ async function withoutDeniedRows(filter: unknown): Promise<unknown> {
 /** Formula and filter syntax that reads a note other than its own row. */
 const READS_OTHER_NOTES = /\basFile\b|\bfile\s*[([]|\bbacklinks\b|\b(?:links|embeds)\b/iu;
 
+/**
+ * What a Base computes cannot be read in its text: `(file)["backl" + "inks"]`.
+ * So `file` is only accepted when followed by a written property, an index
+ * only when it is written out, and never `this`, an escape or a comment
+ * that could separate the two. Refused without asking whether Obsidian would
+ * evaluate it. A word right after a space is a sentence, not an expression.
+ */
+const COMPUTED_ACCESS = [
+  /(?<!\b(?:note|formula)\s*\.\s*)\bfile\b(?!\s*\.\s*[\p{L}_]|\s+\p{L})/iu,
+  /(?<!\b(?:note|formula)\s*\.\s*)\bthis\b(?!\s+\p{L})/iu,
+  /(?:[\p{L}\p{N}_$)\]}`]\s*|\?\.\s*)\[(?!\s*(?:\d+|"[^"\\]*"|'[^'\\]*')\s*\])/u,
+  /\\[ux\d]|\/\*|\/\/[^\n]*\n/u,
+];
+/** Every text of a Base may hold an expression, except the names shown to the reader. */
+function mayReadOtherNotes(value: unknown): boolean {
+  if (typeof value === "string") return READS_OTHER_NOTES.test(value) || COMPUTED_ACCESS.some(pattern => pattern.test(value));
+  if (Array.isArray(value)) return value.some(mayReadOtherNotes);
+  return !!value && typeof value === "object" && Object.entries(value).some(([name, item]) =>
+    READS_OTHER_NOTES.test(name) || (name !== "name" && name !== "displayName" && mayReadOtherNotes(item)));
+}
+
 async function queryBase(request: AxiosRequestConfig, id: string, send: Send): Promise<BaseQueryResponse> {
   const body = (request.data ?? {}) as BaseQueryRequest;
   const base = await send<BaseConfigResponse>({ method: "GET", url: `/bases/${encodeURIComponent(id)}/config` });
@@ -107,7 +128,7 @@ async function queryBase(request: AxiosRequestConfig, id: string, send: Send): P
   const view = body.view === undefined ? views[0] : views.find(item => String(item?.name ?? "") === body.view);
   // Obsidian applies the limit of a view first: what is left would tell how many rows were closed.
   if (view?.limit !== undefined) refuse();
-  if (READS_OTHER_NOTES.test(JSON.stringify([spec, body.filter, body.sort]))) refuse();
+  if (mayReadOtherNotes(spec) || READS_OTHER_NOTES.test(JSON.stringify([body.filter, body.sort]))) refuse();
   const answer = await send<BaseQueryResponse>({ ...request, data: { ...body, filter: await withoutDeniedRows(body.filter) } });
   if (!Array.isArray(answer?.rows) || answer.rows.some(row => !visible(String(row?.file?.path ?? "")))) refuse();
   return {

@@ -69,6 +69,18 @@ async function assertProtectionStated(server) {
   assert.deepEqual(leaks(server.stderr()), []);
 }
 
+/** Ways to reach another property of a file, or another file, without writing its name. */
+const COMPUTED = [
+  '(file)["backl" + "inks"].length', 'file ["name"]', '[file][0].name', 'if(true, file)["ba" + "cklinks"]', 'file/**/["name"]', 'file.file["x" + "y"]', "file?.name",
+  'this.file.name', 'this["fi" + "le"]', 'file.asLink()["as" + "File"]()', 'file.asLink()?.["as" + "File"]()', 'file.asLink()/**/["as" + "File"]()', 'file.asLink()//\n["as" + "File"]()',
+  "file.asLink()[`as${'File'}`]()", "file.b\\u0061cklinks", 'note[note.clef]',
+];
+const ORDINARY = [
+  'file.name', 'file . mtime.relative()', 'if(note.statut == "actif", "oui", "non")', '["a", "b"].contains(statut)', 'note["ma propriété"]', "tags[0]", 'note.file', 'formula.f0 + 1',
+  'link("Ouverte", "lire https://exemple.fr")', 'file.hasTag("projet")', '"[[" + file.name + "]]"', 'list(note.liste).map(value * 2)', "file.properties.statut",
+  'if(note.retard, "Due this week", "One file per client")',
+];
+
 const parts = {
   async rules() {
     const names = TOOL_SURFACE_REGISTRY.map((entry) => entry.name).sort();
@@ -249,10 +261,20 @@ const parts = {
         "views:\n  - type: table\n    name: A\n    limit: 2\n",
         "formulas:\n  f: 'file(\"x\").properties.krypte'\nviews:\n  - type: table\n    name: A\n",
         "formulas:\n  f: \"file.\\x62acklinks.length\"\nviews:\n  - type: table\n    name: A\n",
+        ...COMPUTED.map((formula) => JSON.stringify({ formulas: { f: formula }, views: [{ type: "table", name: "A" }] })),
+        JSON.stringify({ filters: { and: [`${COMPUTED[0]} > 0`] }, views: [{ type: "table", name: "A" }] }),
+        JSON.stringify({ views: [{ type: "table", name: "A", filters: { not: [{ or: [`${COMPUTED[0]} > 0`] }] } }] }),
+        JSON.stringify({ summaries: { f: COMPUTED[0] }, views: [{ type: "table", name: "A" }] }),
       ]) {
         writeFileSync(path.join(vault, "Notes/Tableau.base"), yaml, "utf8");
         await refused("bases_query", { base_id: "Notes/Tableau.base" });
       }
+      // Ordinary formulas of real vaults still answer.
+      writeFileSync(path.join(vault, "Notes/Tableau.base"), JSON.stringify({ formulas: Object.fromEntries(ORDINARY.map((formula, index) => [`f${index}`, formula])),
+        filters: { and: ['file.inFolder("Notes")', 'file.ext == "md"'] }, properties: { "file.name": { displayName: "This file [x]" } },
+        views: [{ type: "table", name: "This file", order: ["file.name", "note.file", "formula.f0"] }] }), "utf8");
+      const ordinary = await server.call("bases_query", { base_id: "Notes/Tableau.base" });
+      assert.equal(ordinary.isError, false, ordinary.text);
 
       // A note that cites a closed one keeps its text; nothing is added to it.
       const note = await server.call("obsidian_read_note", { filePath: citing });
