@@ -501,7 +501,7 @@ async function tickRefusal(...args) {
 }
 
 for (const eol of ["\n", "\r\n"]) {
-  const note = ["---", "création: 2026-01-01", "---", "# Shopping", "> 1. [ ] Buy *bread* [[Bakery]] #home  ", "\t- [ ] Buy milk", "End", ""].join(eol);
+  const note = ["---", "création: 2026-01-01", "---", "# Shopping", "> 1. [ ] Buy *bread* [[Bakery]] #home  ", "- Then", "\t- [ ] Buy milk", "End", ""].join(eol);
   for (const text of ["Buy *bread* [[Bakery]]", "1. [ ] Buy *bread* [[Bakery]] #home", "bread"]) {
     const ticked = await tick(note, { text });
     assert.equal(ticked.nextContent, note.replace("1. [ ]", "1. [x]"), `only the box of the named task changes: ${text}`);
@@ -544,6 +544,8 @@ for (const [before, after] of [
   ["%%\n", "\n%%"], ["%%\n\n", ""], ["note %%\n", "\n%%"], ["$$\n", "\n$$"],
   ["<!--\n\n", "\n-->"], ["<pre>\n\n", "\n\n</pre>"], ["<div>\n", "\n</div>"],
   ["Text\n\n    ", ""], ["\t", ""], ["- item\n\nText\n\n\t", ""],
+  // Too far right for a list: Obsidian shows it as the rest of the line above.
+  ["- item\n\t\t", ""], ["- `item`\n      ", ""], ["> - item\n> \t\t", ""], ["Text\n    ", ""],
 ]) for (const eol of ["\n", "\r\n"]) {
   const note = `${before}- [ ] Sample${after}\n`.replaceAll("\n", eol);
   assert.equal((await tickRefusal(note, { text: "Sample" })).reason, "task_not_shown", JSON.stringify(note));
@@ -552,11 +554,12 @@ for (const [before, after] of [
     return [line];
   });
 }
+assert.equal((await tickRefusal("Text\n2. [ ] Sample\n", { text: "Sample" })).reason, "task_not_shown", "only a list that starts at 1 can follow a text line");
 // These look alike, and are real tasks.
 for (const before of [
   "```code```\n\n", "````\n```\n````\n", "> > ```\n> > x\n> ", "`$$` and `<!--`\n", "<!-- a -->\n", "<details>\n\n",
   "%% a %%\n", "100%% sure\n\n5%% x\n\n", "costs $$\n\n", `\`\`\`\n${long}\`\`\`\n`,
-  "- item\n\t", "- item\n    ", "- item\n\n    ", "- item\n\t\t", "- a\n\t- b\n\n\t\t", "1. item\n\n   ",
+  "- item\n\t", "- item\n    ", "- item\n\n    ", "- a\n\t- b\n\n\t\t", "1. item\n\n   ",
 ]) {
   const note = `${before}- [ ] Sample %%aside%%\nEnd\n`;
   assert.equal((await tick(note, { text: "Sample" })).nextContent, note.replace("- [ ] Sample", "- [x] Sample"), JSON.stringify(note));

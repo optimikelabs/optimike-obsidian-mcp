@@ -51,7 +51,7 @@ est refusée.
 | Plugin Tasks actif | Le plugin calcule la ligne, avec les réglages de la personne : occurrence suivante, date de fin, action à la fin, états personnalisés, format emoji ou Dataview |
 | Champs que seul le plugin Tasks traite (`🔁`, `📅 2026-01-31`, `⏫`, `[repeat:: …]`…), plugin inactif | Refus : `tasks_plugin_required` |
 | Tâche Operon, en ligne ou dans sa propre note | Refus : `operon_task_refused`. Utiliser `operon_transition_task` |
-| Case dans un bloc de code, un commentaire (`%%…%%` ou HTML), une formule (`$$`), un bloc HTML, ou décalée comme du code | Refus : `task_not_shown`. Obsidian n’y montre pas de case |
+| Case dans un bloc de code, un commentaire (`%%…%%` ou HTML), une formule (`$$`), un bloc HTML, décalée comme du code, ou trop décalée pour être dans la liste | Refus : `task_not_shown`. Obsidian n’y montre pas de case |
 
 - Listes à puces et numérotées, sous-tâches, citations et callouts sont pris en
   charge. Une tâche et ses sous-tâches sont indépendantes, comme dans Obsidian.

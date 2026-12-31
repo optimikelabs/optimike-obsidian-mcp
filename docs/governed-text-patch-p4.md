@@ -50,7 +50,7 @@ Nothing is written before `apply`, and a note changed since the plan is refused.
 | Tasks plugin active | The plugin computes the line, with the settings of the person: next occurrence, done date, action on completion, custom statuses, emoji or Dataview format |
 | Fields that only the Tasks plugin acts on (`🔁`, `📅 2026-01-31`, `⏫`, `[repeat:: …]`…), plugin not active | Refused: `tasks_plugin_required` |
 | Operon task, in a line or in a note of its own | Refused: `operon_task_refused`. Use `operon_transition_task` |
-| Checkbox in a code block, in a comment (`%%…%%` or HTML), in a formula (`$$`), in an HTML block, or indented like code | Refused: `task_not_shown`. Obsidian shows no checkbox there |
+| Checkbox in a code block, in a comment (`%%…%%` or HTML), in a formula (`$$`), in an HTML block, indented like code, or indented too far to be a list item | Refused: `task_not_shown`. Obsidian shows no checkbox there |
 
 - Bulleted and numbered lists, sub-tasks, quotes and callouts are supported. A
   parent and its sub-tasks are independent, as in Obsidian.
