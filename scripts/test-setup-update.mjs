@@ -4,7 +4,7 @@
  * The command, its files, the plugin installer and npm's lookup are the real ones.
  */
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -12,7 +12,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { readWriteRequest } from "../dist/setup/writeRequest.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -244,6 +244,30 @@ test("consent, update with other plugins, broken versions, rollback and removal"
     assert.match(outcome.stdout, /^NEXT: .*Writing is turned off in the settings/mu);
     assert.equal(allowed(), false);
     fs.writeFileSync(switches, before);
+  });
+
+  await t.test("an old server held by an open application stops the update before any plugin changes, and blames no version", async (t) => {
+    const install = path.join(env.LOCALAPPDATA, NAME, "install");
+    const [requested, leave, hook] = ["asked", "leave", "hook.mjs"].map((name) => path.join(home, name));
+    // The signal, as Unix delivers it: the port closes, the process stays.
+    fs.writeFileSync(hook, `import fs from "node:fs"; const kill = process.kill.bind(process);
+      process.kill = (pid, signal) => signal === "SIGTERM" ? (fs.writeFileSync(${JSON.stringify(requested)}, ""), true) : kill(pid, signal);`);
+    const held = spawn(process.execPath, ["-e", `const fs = require("fs"), server = require("http").createServer((_, response) => response.end('{"endpoint":"/mcp","transport":"streamable-http"}')).listen(${state().backendPort}, "127.0.0.1", () => console.log("up"));
+      setInterval(() => { if (fs.existsSync(${JSON.stringify(requested)})) server.close(); if (fs.existsSync(${JSON.stringify(leave)})) process.exit(); }, 50)`, path.join(install, "server.mjs")], { stdio: ["ignore", "pipe", "inherit"] });
+    t.after(() => held.kill());
+    await new Promise((resolve) => held.stdout.once("data", resolve));
+    fs.writeFileSync(path.join(install, "backend.json"), JSON.stringify({ pid: held.pid }));
+    const [before, reloads] = [state(), app.reloads];
+    env.NODE_OPTIONS = `--import=${pathToFileURL(hook).href}`;
+    const cli = publish("1.0.1");
+    const outcome = await run(cli, "update").finally(() => delete env.NODE_OPTIONS);
+    expect(outcome, "SERVER_STILL_RUNNING", 3);
+    assert.match(outcome.stdout, /quit every AI application/u);
+    assert.deepEqual([state(), pluginVersion(), app.reloads, held.exitCode], [before, "1.0.0", reloads, null]);
+    fs.writeFileSync(leave, "");
+    expect(await run(cli, "update"), "UPDATED", 0);
+    assert.deepEqual([state().current.version, held.exitCode], ["1.0.1", 0]);
+    expect(await run(cli, "rollback"), "ROLLED_BACK", 0);
   });
 
   const asked = app.asked;

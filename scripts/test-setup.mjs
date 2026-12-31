@@ -192,6 +192,36 @@ test("a process that is not ours is never stopped, even when it holds the port a
   assert.equal(other.exitCode, null);
 });
 
+test("a server that closed its port is not stopped until its process is gone: it is asked once, and never forced", (t) => {
+  const { env } = profile(t);
+  const outcome = inProfile(env, `
+    const { spawn } = await import("node:child_process"); const { portAnswers } = await import(${JSON.stringify(new URL(`file:///${path.join(root, "dist", "setup", "ports.js").replaceAll("\\", "/").replace(/^\//u, "")}`).href)});
+    fs.mkdirSync(paths.installRoot(), { recursive: true });
+    const file = (name) => path.join(paths.installRoot(), name); const kill = process.kill.bind(process); let asked = 0;
+    // Like a server with an open connection: the port closes at once, the process stays until "leave" exists. Windows has no such signal.
+    process.kill = (pid, signal) => signal === "SIGTERM" ? (asked += 1, fs.writeFileSync(file("asked"), ""), true) : kill(pid, signal);
+    const start = async () => {
+      for (const name of ["asked", "leave"]) fs.rmSync(file(name), { force: true });
+      const child = spawn(process.execPath, ["-e", 'const fs=require("fs"),s=require("net").createServer().listen(0,"127.0.0.1",()=>console.log(s.address().port));setInterval(()=>{if(fs.existsSync(process.argv[2]+"/asked"))s.close();if(fs.existsSync(process.argv[2]+"/leave"))process.exit()},50)', paths.serverEntryPath(), paths.installRoot()], { stdio: ["ignore", "pipe", "ignore"] });
+      const port = Number(await new Promise((resolve) => child.stdout.once("data", (data) => resolve(String(data)))));
+      fs.writeFileSync(file("backend.json"), JSON.stringify({ pid: child.pid }));
+      return { port, running: () => child.exitCode === null };
+    };
+    const held = await start(); const seen = [];
+    for (let count = 0; count < 2; count += 1) seen.push(await backend.stopBackend(held.port, 1).then(() => "stopped", (error) => error.code + " " + /quit every AI application/u.test(error.next)), await portAnswers(held.port), held.running(), asked);
+    fs.writeFileSync(file("leave"), "");
+    seen.push(await backend.stopBackend(held.port, 5).then(() => "stopped"), held.running(), asked);
+    const slow = await start(); setTimeout(() => fs.writeFileSync(file("leave"), ""), 1500);
+    seen.push(await backend.stopBackend(slow.port, 10).then(() => "stopped"), slow.running(), asked);
+    return { seen, left: fs.readdirSync(paths.installRoot()).filter((name) => name.startsWith("backend")) };`);
+  assert.deepEqual(outcome, { left: [], seen: [
+    "SERVER_STILL_RUNNING true", false, true, 1,
+    "SERVER_STILL_RUNNING true", false, true, 1,
+    "stopped", false, 1,
+    "stopped", false, 2,
+  ] });
+});
+
 test("a session opened before an update starts the current server, with the settings on disk", async (t) => {
   const { home, env } = profile(t);
   const marker = path.join(home, "started.json");

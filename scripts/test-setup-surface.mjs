@@ -1,6 +1,6 @@
 // The server started by the installer's own launcher: which tools an AI reaches, and what it reads when one is refused.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -64,8 +64,25 @@ async function installed(t, writeMode, extraEnv = {}) {
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
   const ai = await connect(new StdioClientTransport({ command: process.execPath, args: [launcher], env, stderr: "ignore" }));
-  return { ai, seen, direct: (address) => connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${backendPort}${address}`))) };
+  return { ai, seen, home, launcher, env, direct: (address) => connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${backendPort}${address}`))) };
 }
+
+test("stopping a server that an AI application is using: never called stopped while it lives, and the application goes on", async (t) => {
+  const { ai, home, launcher, env } = await installed(t, "readonly");
+  const root_ = path.dirname(launcher);
+  const pid = () => JSON.parse(fs.readFileSync(path.join(root_, "backend.json"), "utf8")).pid;
+  const alive = (id) => { try { process.kill(id, 0); return true; } catch { return false; } };
+  const old = pid();
+  assert.ok(alive(old));
+  const { backendPort } = JSON.parse(fs.readFileSync(path.join(root_, "install.json"), "utf8"));
+  const outcome = await new Promise((resolve, reject) => execFile(process.execPath, ["--input-type=module", "-e", `
+    const { stopBackend } = await import(${module("setup/backend.js")});
+    process.stdout.write(await stopBackend(${backendPort}).then(() => "stopped", (error) => error.code));`], { env, cwd: home, encoding: "utf8" }, (error, stdout) => error ? reject(error) : resolve(stdout)));
+  t.diagnostic(`${process.platform}: ${outcome}`);
+  assert.equal(outcome, alive(old) ? "SERVER_STILL_RUNNING" : "stopped");
+  assert.equal((await ai.callTool({ name: "obsidian_runtime_status", arguments: {} })).isError ?? false, false);
+  assert.notEqual(pid(), old);
+});
 
 const WITHOUT_SWITCH = ["obsidian_delete_note", "obsidian_update_note", "obsidian_search_replace", "obsidian_manage_frontmatter", "obsidian_manage_tags", "bases_create", "bases_upsert_config", "bases_upsert_rows", "asset_import_apply"];
 const HOSTILE = { MCP_TOOL_PROFILE: "full", MCP_TOOL_ALLOWLIST: "obsidian_delete_note,obsidian_update_note", MCP_WRITE_MODE: "full" };

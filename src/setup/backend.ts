@@ -2,13 +2,14 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { readIfPresent } from "./files.js";
+import { readIfPresent, writeAtomic } from "./files.js";
 import { backendPidFile } from "./launch.js";
-import { serverEntryPath } from "./paths.js";
+import { installRoot, serverEntryPath } from "./paths.js";
 import { portAnswers, portIsFree } from "./ports.js";
-import { SetupStop } from "./report.js";
+import { EXIT, SetupStop } from "./report.js";
 
 const run = promisify(execFile);
+export const SERVER_STILL_RUNNING = "SERVER_STILL_RUNNING";
 
 /** Not 3010: a server installed by hand keeps its usual port. */
 export async function chooseBackendPort(): Promise<number> {
@@ -60,37 +61,70 @@ export async function portTakenByAnother(port: number): Promise<boolean> {
   return !(alive?.endpoint === "/mcp" && alive.transport === "streamable-http") && (await isOurs(await listener(port))) === false;
 }
 
-/** Stops the server started from our own install directory. Any other process is left alone. */
-export async function stopBackend(port: number): Promise<void> {
-  if (!(await portAnswers(port))) return;
-  let recorded = 0;
+const recordedPid = (file: string): number => {
   try {
-    recorded = Number((JSON.parse(readIfPresent(backendPidFile())?.toString("utf8") ?? "{}") as { pid?: number }).pid);
+    return Number((JSON.parse(readIfPresent(file)?.toString("utf8") ?? "{}") as { pid?: number }).pid);
   } catch {
-    // Ask the port instead.
+    return 0; // Ask the port instead.
   }
-  for (const [index, pid] of [recorded, await listener(port)].entries()) {
-    const ours = await isOurs(pid);
-    // The port belongs to another program: nothing of ours is left to stop there.
-    if (index === 1 && ours === false) return;
-    if (!ours) continue;
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      // Already gone.
+};
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+/** The server already asked to stop, and not yet gone: the port no longer shows it. */
+const stoppingFile = (): string => path.join(installRoot(), "backend-stopping.json");
+
+/**
+ * Stops the server started from our own install directory, and returns once its process is gone.
+ * A closed port proves nothing: the server closes it first, then finishes what its clients asked.
+ * It is asked once and never forced, a write may be in progress. Any other process is left alone.
+ */
+export async function stopBackend(port: number, seconds = 20): Promise<void> {
+  const stopped = async (pid: number, ask: boolean): Promise<void> => {
+    if (ask) {
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch {
+        // Already gone.
+      }
+      writeAtomic(stoppingFile(), JSON.stringify({ pid }));
     }
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      if (!(await portAnswers(port))) {
-        fs.rmSync(backendPidFile(), { force: true });
-        return;
+    for (const end = Date.now() + seconds * 1000; alive(pid); ) {
+      if (Date.now() > end) {
+        throw new SetupStop(
+          SERVER_STILL_RUNNING,
+          `The previous server (process ${pid}) no longer accepts requests, but it is still running: an open AI application may be holding it.`,
+          "Give the user this command, then ask them to quit every AI application that uses this server, the one of this conversation included, to run the command themselves in a terminal, and to reopen their applications afterwards. Do not kill processes yourself: a write may be in progress.",
+          EXIT.needsAction,
+        );
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    // A new server may have written its own record meanwhile.
+    for (const file of [stoppingFile(), backendPidFile()]) if (recordedPid(file) === pid) fs.rmSync(file, { force: true });
+  };
+
+  const leaving = recordedPid(stoppingFile());
+  if (leaving && alive(leaving) && (await isOurs(leaving))) await stopped(leaving, false);
+  else fs.rmSync(stoppingFile(), { force: true });
+  if (!(await portAnswers(port))) return;
+  for (const [index, find] of [() => recordedPid(backendPidFile()), () => listener(port)].entries()) {
+    const pid = await find();
+    const ours = await isOurs(pid);
+    if (ours) return stopped(pid, true);
+    // The port belongs to another program: nothing of ours is left to stop there.
+    if (index === 1 && ours === false) return;
   }
+  if (!(await portAnswers(port))) return;
   throw new SetupStop(
-    "SERVER_STILL_RUNNING",
-    `The previous server on port ${port} could not be identified or stopped safely.`,
+    SERVER_STILL_RUNNING,
+    `The previous server on port ${port} could not be identified.`,
     "Ask the user to restart the computer, then run the same command again. Do not kill processes yourself.",
-    3,
+    EXIT.needsAction,
   );
 }

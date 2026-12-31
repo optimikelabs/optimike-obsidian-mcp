@@ -195,7 +195,7 @@ Otherwise, run the same command again only where this table says so.
 | `PROOF_FAILED`                             | Installed, but a check failed. Run again once. If it fails again, show the message and stop                                                                                          |
 | `ALREADY_RUNNING`                          | Another run is not finished. Wait two minutes, then run again. Do not stop it                                                                                                        |
 | `UPDATE_FIRST`                             | An older version is installed. Follow **Update**                                                                                                                                     |
-| `SERVER_STILL_RUNNING`                     | The old server could not be identified. The user restarts the computer, then run again                                                                                               |
+| `SERVER_STILL_RUNNING`                     | An AI application may hold the old server: the user quits them all, this one too, runs the same command in a terminal, then reopens them. If not identified: restart the computer    |
 | `ROLLBACK_INCOMPLETE`                      | The user opens Obsidian on the vault, then run again: it finishes going back first                                                                                                   |
 | `NO_FREE_PORT`, `STATE_INVALID`, any other | Show the message to the user and stop                                                                                                                                                |
 

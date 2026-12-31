@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { chooseBackendPort, portTakenByAnother, stopBackend } from "./backend.js";
+import { chooseBackendPort, portTakenByAnother, SERVER_STILL_RUNNING, stopBackend } from "./backend.js";
 import { CLIENT_NAMES, connectClient, detectClients, disconnectClient, planClient, type ClientTarget } from "./clients.js";
 import { askInObsidian, vaultAllowsWrites, whatIsOpen, withdrawWriteRequest, WRITE_BRIDGE, writeBridgeSettings } from "./consent.js";
 import { editFile, readIfPresent, setJson, writeAtomic } from "./files.js";
@@ -295,17 +295,18 @@ function bridgeSwitchedOnByUs(state: InstallState | undefined, record: VaultReco
 
 /** Runs `target`, server and plugins together, and checks it. Nothing is final before the check. */
 async function switchTo(state: InstallState, target: InstalledVersion, seconds: number, check = true): Promise<string[]> {
+  const next: InstallState = { ...state, current: target };
+  writeState(next);
+  writeStarters();
+  // The state first: an open AI session restarts the server at once, and must find the new version.
+  // The plugins after: a server that does not stop leaves them as they were.
+  await stopBackend(state.backendPort);
   let replaced = false;
   for (const vault of state.vaults.filter((candidate) => fs.existsSync(candidate.path))) {
     if (bridgesMatch(target.directory, vault.path)) continue;
     await installBridges(target.directory, vault.path);
     replaced = true;
   }
-  const next: InstallState = { ...state, current: target };
-  writeState(next);
-  writeStarters();
-  // Only now: an open AI session restarts the server at once, and must find the new version.
-  await stopBackend(state.backendPort);
   if (replaced && (await obsidian.restState(state.vault)) === "ready") await obsidian.reloadObsidian(state.vault);
   if (!check) return [];
   await waitForVault(state.vault, seconds, new Reporter(false));
@@ -389,6 +390,8 @@ export async function update(options: SetupOptions): Promise<number> {
   return EXIT.rolledBack;
 }
 
+const stillRunning = (error: unknown): boolean => error instanceof SetupStop && error.code === SERVER_STILL_RUNNING;
+
 /** Moves to another version, or comes back on its own when the check fails. */
 async function change(state: InstallState, next: InstalledVersion, worked: boolean, seconds: number, report: Reporter): Promise<"done" | "undone"> {
   const from = state.current;
@@ -400,11 +403,17 @@ async function change(state: InstallState, next: InstalledVersion, worked: boole
     pruneVersions([next, from]);
     return "done";
   } catch (error) {
+    if (stillRunning(error)) {
+      // The version is not at fault. As before when no plugin changed; otherwise the next run first goes back.
+      if (state.vaults.every((vault) => !fs.existsSync(vault.path) || bridgesMatch(from.directory, vault.path))) writeState(state);
+      throw error;
+    }
     const reason = error instanceof Error ? error.message : String(error);
     report.note(`Version ${next.version} did not pass the check: ${reason}`);
     try {
       await switchTo(working, from, seconds, worked);
     } catch (rollbackError) {
+      if (stillRunning(rollbackError)) throw rollbackError;
       throw new SetupStop(
         "ROLLBACK_INCOMPLETE",
         `Going back to ${from.version} stopped: ${(rollbackError as Error).message}`,
