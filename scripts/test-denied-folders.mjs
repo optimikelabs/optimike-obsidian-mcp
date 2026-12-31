@@ -275,7 +275,6 @@ const parts = {
     assert.doesNotMatch(server.stderr(), /Protection active/u);
 
     await server.startBackend(SETTING);
-    await new Promise((done) => setTimeout(done, 1_100));
     for (const [name, args] of [["external_read", closed], ["external_read", inside], ["external_stat", inside], ["external_handoff", inside], ["external_list", { rootId: "coffre" }],
       ["external_list", { rootId: "secret" }], ["external_references_scan", inside], ["external_move_status", { planId: plan.planId }], ["external_move_plan", move]]) {
       const answer = await server.call(name, args);
@@ -296,7 +295,6 @@ const parts = {
   "proxy-alone": () => withServer({ mode: "headless-filesystem", proxy: true }, async (server, { restart }) => {
     for (const [name, args] of [["external_read", OUTSIDE], ["obsidian_read_note", { filePath: OPEN }]]) assert.equal((await server.call(name, args)).isError, false, name);
     await server.startBackend(UNSET);
-    await new Promise((done) => setTimeout(done, 1_100));
     for (const [name, args] of [["obsidian_read_note", { filePath: DENIED }], ["obsidian_read_note", { filePath: OPEN }], ["external_read", OUTSIDE], ["obsidian_runtime_status", {}]]) {
       const answer = await server.call(name, args);
       assert.equal(reason(answer), "denied_folders_mismatch", `${name}: ${answer.text}`);
@@ -436,11 +434,9 @@ const parts = {
         const plan = { ...args, idempotencyKey: family }, { planRef } = JSON.parse((await server.call(`${family}_plan`, plan)).text);
         const applied = await server.call(`${family}_apply`, { planRef, idempotencyKey: family });
         assert.equal(applied.isError, false, applied.text);
-        let settled;
-        for (let attempt = 0; attempt < 20 && !/"(?:graph_postflight|status)":\s*"verified"/u.test(settled ?? ""); attempt += 1) {
-          await new Promise((done) => setTimeout(done, 120));
-          settled = (await server.call(`${family}_status`, { planRef })).text;
-        }
+        // The bridge certifies a move at its second look.
+        if (family === "obsidian_note_move") await server.call(`${family}_status`, { planRef });
+        const settled = (await server.call(`${family}_status`, { planRef })).text;
         assert.match(settled, /"(?:graph_postflight|status)":\s*"verified"/u, `${family}: the receipt of Obsidian is read: ${settled}`);
       }
       const check = await server.call("obsidian_validate_format", { content: text, kind: "markdown" });

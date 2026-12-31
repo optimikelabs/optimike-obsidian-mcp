@@ -89,7 +89,9 @@ export function createIndex(vault) {
 /** `native-note-move` and `note-delete`, with their receipts. `wrote` hears every effect. */
 export function createNoteServices(vault, index, binding, wrote) {
   const at = (file) => path.join(vault, file);
-  let resolved = 0;
+  let resolved = 0, elapsed = 0;
+  /** The bridge certifies a move once two looks, some time apart, agree: here the time passes with each look. */
+  const now = () => Date.now() + elapsed;
   async function note(file) {
     const { outgoing, backlinks, unresolved } = index.links(file, 200);
     return { path: file, sha256: sha(index.read(file)), backlinks, unresolved, references: outgoing.map((link) => ({
@@ -109,7 +111,7 @@ export function createNoteServices(vault, index, binding, wrote) {
       renameSync(at(sourcePath), at(destinationPath));
       resolved += 1;
       return { afterSha256: sha(index.read(destinationPath)), barrier };
-    } });
+    } }, now);
   const remove = new NoteDeleteService({ binding: () => binding, enabled: () => true, trashOption: () => "local", absent,
     async observe(file) {
       if (await absent(file)) throw new Error("note_not_found");
@@ -120,7 +122,7 @@ export function createNoteServices(vault, index, binding, wrote) {
   const answer = async (work, refusal) => { try { return [200, await work()]; } catch (error) { return [400, refusal(error)]; } };
   return {
     "native-note-move": (step, body) => answer(() => step === "preflight" ? move.preflight(body.sourcePath, body.destinationPath)
-      : step === "apply" ? move.apply(body) : move.status(body.operationId, body.preconditionDigest), nativeMoveRefusal),
+      : step === "apply" ? move.apply(body) : (elapsed += 100, move.status(body.operationId, body.preconditionDigest)), nativeMoveRefusal),
     "note-delete": (step, body) => answer(() => step === "preflight" ? remove.preflight(body.path, body.acknowledgeBacklinks)
       : step === "apply" ? remove.apply(body) : remove.status(body.operationId, body.preconditionDigest),
     (error) => ({ ok: false, contractVersion: 1, retryable: false, error: { code: "note_delete_rejected", reasonCode: error.message, message: "The note deletion request could not be admitted or observed." } })),

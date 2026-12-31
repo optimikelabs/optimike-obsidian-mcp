@@ -2,7 +2,7 @@
 // filters anything: every route answers with the secret notes when the real
 // application would. What the MCP lets through is therefore the MCP's doing.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import http from "node:http";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -368,7 +368,8 @@ export async function launch({ vault, state, logs, mode = "live", baseUrl, proxy
     { id: "voisin", path: path.join(state, "voisin"), capabilities },
     { id: "coffre", path: vault, capabilities }, { id: "secret", path: path.join(vault, FOLDER), capabilities }] }));
   const smart = baseUrl ? { SMART_ENV_DIR: writeSmartIndex(vault, baseUrl), SMART_ENV_CACHE_TTL_MS: "0", ENABLE_QUERY_EMBEDDING: "true", QUERY_EMBEDDER: "auto" } : {};
-  const witness = path.join(state, "witness.jsonl");
+  const witness = path.join(state, "witness.jsonl"), clock = path.join(state, "clock");
+  const preload = (file) => `--import=${pathToFileURL(fileURLToPath(new URL(file, import.meta.url)))}`;
   const variables = {
       ...inherited, NODE_ENV: "test", LOCALAPPDATA: state, XDG_STATE_HOME: state, OPTIMIKE_TEST_HEADLESS_LOCK_ROOT: path.join(state, "locks"),
       LOGS_DIR: logs, MCP_LOG_LEVEL: "error", MCP_TRANSPORT_TYPE: "stdio", MCP_TOOL_PROFILE: "full", MCP_WRITE_MODE: "full",
@@ -378,7 +379,7 @@ export async function launch({ vault, state, logs, mode = "live", baseUrl, proxy
       SEMANTIC_SEARCH_PREWARM: "false", ENABLE_QUERY_EMBEDDING: "false", ...smart, MCP_EXTERNAL_ROOTS_FILE: roots, OPERON_MUTATIONS_ENABLED: "true", ...(baseUrl ? {} : { OBSIDIAN_HEADLESS_OPERON_READS: "true" }), ...env,
     // Workers inherit the preload.
     ...(env.OBSIDIAN_DENIED_FOLDERS ? { DENIED_WITNESS_VAULT: vault, DENIED_WITNESS_LOG: witness,
-      NODE_OPTIONS: `--import=${pathToFileURL(fileURLToPath(new URL("./denied-folders-witness.mjs", import.meta.url)))}` } : {}),
+      NODE_OPTIONS: preload("./denied-folders-witness.mjs") } : {}),
   };
   // External references exist only in the stdio proxy, in front of a shared HTTP server.
   let backend, startBackend;
@@ -394,16 +395,18 @@ export async function launch({ vault, state, logs, mode = "live", baseUrl, proxy
       await stopBackend();
       backend = spawn(process.execPath, ["dist/index.js"], { cwd: process.cwd(), env: { ...variables, ...settings, MCP_TRANSPORT_TYPE: "http" }, stdio: "ignore" });
       for (let attempt = 0; ; attempt += 1) {
-        if (await fetch(`http://127.0.0.1:${port}/healthz`).then((answer) => answer.ok, () => false)) return;
+        if (await fetch(`http://127.0.0.1:${port}/healthz`).then((answer) => answer.ok, () => false)) break;
         if (attempt > 600 || backend.exitCode !== null) { backend.kill(); throw new Error("The shared server did not start."); }
         await new Promise((done) => setTimeout(done, 150));
       }
+      // What the proxy knew of the previous server is out of date.
+      appendFileSync(clock, "+");
     };
     await startBackend(backendEnv);
   }
   const transport = new StdioClientTransport({
     command: process.execPath, args: proxy ? ["dist/stdio-proxy.js"] : ["dist/index.js", "--tool-profile", "full"], cwd: process.cwd(), stderr: "pipe",
-    env: { ...variables, ...proxyEnv },
+    env: { ...variables, ...(proxy ? { DENIED_CLOCK: clock, NODE_OPTIONS: `${variables.NODE_OPTIONS ?? ""} ${preload("./denied-folders-clock.mjs")}` } : {}), ...proxyEnv },
   });
   let stderr = "";
   transport.stderr?.on("data", (chunk) => (stderr += chunk));
