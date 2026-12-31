@@ -174,7 +174,7 @@ for (const [toolName, code, details, message, released] of [
     assert.ok(refusal, reasonCode);
     const payload = publicMcpToolErrorPayload(refusal, { operation: "obsidian_update_note", toolName: "obsidian_update_note", params: {} });
     assert.equal(payload.error.code, FORBIDDEN);
-    assert.equal(payload.error.message, "This request is not authorized.");
+    assert.match(payload.error.message, reasonCode === "write_requires_full_mode" ? /^Refused before any change\..*MCP_WRITE_MODE=full/u : /^This request is not authorized\.$/u);
     assert.equal(payload.error.details.reasonCode, reasonCode);
     assert.deepEqual(guidanceOf(payload), [nextAction, false, false]);
     assert.doesNotMatch(JSON.stringify(payload), /PRIVATE/u);

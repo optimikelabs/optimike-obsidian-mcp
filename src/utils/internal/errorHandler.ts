@@ -17,7 +17,7 @@ import { DECLARED_BASE_FEATURES } from "../../services/headlessDeclaredBaseFeatu
 import {
   NOTE_NAME_REASON_CODES, checkNoteName, isNoteNameHint, isNoteNameReasonCode,
 } from "../../services/noteNameRules.js";
-import { NATIVE_MOVE_PUBLIC_REASON_CODES, isNativeMoveHint } from "../../services/nativeNoteMoveRefusals.js";
+import { bridgeSettingHelp, NATIVE_MOVE_PUBLIC_REASON_CODES, isNativeMoveHint } from "../../services/nativeNoteMoveRefusals.js";
 import { refusalGuidance } from "../../services/refusalGuidance.js";
 import { isDatePreparationCheck } from "../../services/datePreparationProvenance.js";
 import {
@@ -984,7 +984,9 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (reasonCode === "delete_trash_preference_permanent")
     return "The vault's Deleted files preference is permanent deletion. This operation only moves a note to a trash and never deletes outright; ask the vault owner to change the preference.";
   if (reasonCode === "delete_bridge_grant_disabled")
-    return "Governed note deletion is not enabled in the Atomic Write Bridge settings. Ask the vault owner to enable it.";
+    return `The note was not deleted. ${bridgeSettingHelp("Allow note deletion", "Autoriser les suppressions gouvernées de notes")} Then plan the deletion again.`;
+  if (reasonCode === "write_requires_full_mode")
+    return "Refused before any change. This server is not allowed to make this kind of change, such as moving, deleting or overwriting: it needs MCP_WRITE_MODE=full in its settings. Only the person decides this. Ask them; the server must then be restarted.";
   if (reasonCode === "operon_recovery_blocked_by_path_scope")
     return "Operon recovery is disabled by policy while OPERON_MUTATION_ALLOWED_PATH_PREFIXES is set; this is a refusal, not an empty list, and retrying will not change it. Do not replay the original mutation or relax the allowlist. Keep any known recoveryRef, inspect the affected task with authorized reads, and ask the vault owner to review it.";
   if (isOperonRefusalCode(reasonCode)) return OPERON_REFUSAL_MESSAGES[reasonCode];
