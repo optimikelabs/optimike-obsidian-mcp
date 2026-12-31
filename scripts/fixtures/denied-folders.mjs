@@ -352,6 +352,7 @@ export async function startObsidian(vault, { secret = true } = {}) {
 
 /** A loaded machine is slow, not wrong. */
 const PATIENT = { timeout: 180_000 };
+const STOP_LIMIT_S = 30;
 
 /** Starts the real server on `vault`. Reusing `state` keeps the journals of an earlier launch. */
 export async function launch({ vault, state, logs, mode = "live", baseUrl, proxy = false, env = {}, backendEnv = {}, proxyEnv = {} }) {
@@ -382,7 +383,13 @@ export async function launch({ vault, state, logs, mode = "live", baseUrl, proxy
   let backend, startBackend;
   const stopBackend = async () => {
     if (!backend || backend.exitCode !== null || backend.signalCode !== null) return;
-    await new Promise((done) => { backend.once("exit", done); backend.kill(); });
+    // A server that does not stop is a defect to report, not a reason to wait for the limit of the whole job.
+    const stopping = backend;
+    await new Promise((done, fail) => {
+      const limit = setTimeout(() => { stopping.kill("SIGKILL"); fail(new Error(`The shared server did not stop within ${STOP_LIMIT_S} seconds.`)); }, STOP_LIMIT_S * 1_000);
+      stopping.once("exit", () => { clearTimeout(limit); done(); });
+      stopping.kill();
+    });
   };
   if (proxy) {
     const port = await new Promise((done) => { const probe = http.createServer().listen(0, "127.0.0.1", () => { const { port: free } = probe.address(); probe.close(() => done(free)); }); });
