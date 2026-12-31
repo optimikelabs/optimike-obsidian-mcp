@@ -84,6 +84,13 @@ function invalid(message: string): never {
   throw new DeniedFoldersSettingError(`${SETTING}: ${message}`);
 }
 
+/** `OBSIDIAN_DENIED_FOLDER`, `OBSIDIAN_DENY_FOLDERS`… No server reads these names everywhere: the folder could stay open without a word. */
+export function assertSettingName(names: readonly string[]): void {
+  const wrong = names.find(name => name !== SETTING && /OBSIDIAN.*DEN+[YI]|DEN+[YI].*FOLDER/iu.test(name));
+  if (wrong !== undefined)
+    throw new DeniedFoldersSettingError(`${JSON.stringify(wrong)} is not a setting of this server. Write its name exactly: ${SETTING}.`);
+}
+
 /** A JSON list says where each name stops. Undefined: the simple form, names separated by commas. */
 function parseList(value: string): string[] | undefined {
   if (!value.trim().startsWith("[")) return undefined;
@@ -277,8 +284,28 @@ export class DeniedFolders {
   denies(value: string, fresh = false): boolean {
     if (!this.active) return false;
     return this.namesDenied(value) ||
-      this.deniesAbsolute(path.resolve(this.vault, value.replace(/\\/gu, "/").replace(/^\/+(?![A-Za-z]:)/u, "")), fresh) ||
+      this.deniesAbsolute(this.inVault(value), fresh) ||
       (path.isAbsolute(value) && this.deniesAbsolute(value, fresh));
+  }
+
+  /**
+   * Hidden folders of the vault: Obsidian and its plugins keep closed titles, and deleted closed notes, in
+   * `.obsidian`, `.trash` or `.smart-env`. Not part of `denies`: the server itself reads settings there.
+   */
+  hidesAbsolute(absolute: string): boolean {
+    if (!this.active) return false;
+    return [absolute, this.realPath(path.resolve(absolute), true)].some(place => {
+      const key = foldPath(place ?? "");
+      return startsWith(key, this.vaultKey) && key.slice(this.vaultKey.length).some(segment => segment.startsWith("."));
+    });
+  }
+
+  hides(value: string): boolean {
+    return this.active && this.hidesAbsolute(this.inVault(value));
+  }
+
+  private inVault(value: string): string {
+    return path.resolve(this.vault, value.replace(/\\/gu, "/").replace(/^\/+(?![A-Za-z]:)/u, ""));
   }
 
   assertAllowed(value: string): void {

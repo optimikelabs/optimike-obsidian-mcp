@@ -125,6 +125,12 @@ function mayReadOtherNotes(value: unknown): boolean {
     READS_OTHER_NOTES.test(name) || (name !== "name" && name !== "displayName" && mayReadOtherNotes(item)));
 }
 
+/** Names and values, each as it is: in JSON, a line break before a word would become a letter. */
+function textsOf(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  return value && typeof value === "object" ? Object.entries(value).flatMap(([name, item]) => [name, ...textsOf(item)]) : [];
+}
+
 async function queryBase(request: AxiosRequestConfig, id: string, send: Send): Promise<BaseQueryResponse> {
   const body = (request.data ?? {}) as BaseQueryRequest;
   const base = await send<BaseConfigResponse>({ method: "GET", url: `/bases/${encodeURIComponent(id)}/config` });
@@ -133,10 +139,11 @@ async function queryBase(request: AxiosRequestConfig, id: string, send: Send): P
   const view = body.view === undefined ? views[0] : views.find(item => String(item?.name ?? "") === body.view);
   // Obsidian applies the limit of a view first: what is left would tell how many rows were closed.
   if (view?.limit !== undefined) refuse();
-  if (mayReadOtherNotes(spec) || READS_OTHER_NOTES.test(JSON.stringify([body.filter, body.sort]))) refuse();
+  const requested = textsOf([body.filter, body.sort]);
+  if (mayReadOtherNotes(spec) || requested.some(text => READS_OTHER_NOTES.test(text))) refuse();
   // For these the bridge first counts every row of the Base against a cap, the closed ones included, and answers
   // differently past it: a Base that selects just enough open notes would spell out closed titles and properties.
-  if (/\bformula\./u.test(JSON.stringify([body.filter, body.sort]))) refuse();
+  if (requested.some(text => /\bformula\./u.test(text))) refuse();
   const answer = await send<BaseQueryResponse>({ ...request, data: { ...body, filter: await withoutDeniedRows(body.filter) } });
   if (!Array.isArray(answer?.rows) || answer.rows.some(row => !visible(String(row?.file?.path ?? "")))) refuse();
   return {

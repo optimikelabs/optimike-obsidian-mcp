@@ -72,7 +72,7 @@ export const insteadOfTool = (name: string): string =>
   Object.hasOwn(INSTEAD_OF, name) ? INSTEAD_OF[name]! : "No other tool does the same thing: ask the vault owner to do it in Obsidian.";
 
 /** Arguments that name a place in the vault. What only excludes a place needs no check. */
-const PATH_ARGUMENTS = new Set([
+export const PATH_ARGUMENTS: ReadonlySet<string> = new Set([
   "path", "filePath", "dirPath", "searchInPath", "sourcePath", "destinationPath", "targetPath", "targetFolder",
   "queryFilePath", "file", "base_id", "baseId", "targetIdentifier", "scopePath", "archiveDir",
   "includePaths", "folders", "pathIncludes", "datePreparationPaths",
@@ -89,7 +89,10 @@ const OWN_TEXT = new Set([
 
 function assertArguments(value: unknown, key = ""): void {
   if (typeof value === "string") {
-    if (PATH_ARGUMENTS.has(key)) deniedFolders().assertAllowed(value);
+    if (!PATH_ARGUMENTS.has(key)) return;
+    deniedFolders().assertAllowed(value);
+    // `pathIncludes` holds a piece of a path, such as ".md".
+    if (key !== "pathIncludes" && deniedFolders().hides(value)) throw deniedFolderRefusal();
   } else if (Array.isArray(value)) value.forEach(item => assertArguments(item, key));
   else if (value && typeof value === "object") {
     for (const [name, item] of Object.entries(value)) if (!WRITTEN_VALUES.has(name)) assertArguments(item, name);

@@ -143,7 +143,7 @@ export class ExternalRootError extends Error {
 
 /** A root may contain the vault, or be a denied folder itself. Same answer whether the file exists or not. */
 function assertOpenLocation(absolutePath: string): void {
-  if (deniedFolders().deniesAbsolute(absolutePath, true)) {
+  if (deniedFolders().deniesAbsolute(absolutePath, true) || deniedFolders().hidesAbsolute(absolutePath)) {
     throw new ExternalRootError("path_not_allowed", "The vault owner closed this location to AI access.");
   }
 }
@@ -410,7 +410,7 @@ export class ExternalRootsService {
         if (matchesAny(childRelative, runtime.config.exclude)) continue;
 
         const childAbsolute = path.join(current.absolutePath, child.name);
-        if (deniedFolders().deniesAbsolute(childAbsolute)) continue;
+        if (deniedFolders().deniesAbsolute(childAbsolute) || deniedFolders().hidesAbsolute(childAbsolute)) continue;
         const childStat = await lstat(childAbsolute);
         const isLink = childStat.isSymbolicLink();
         const isDirectory = childStat.isDirectory();

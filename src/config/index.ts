@@ -8,7 +8,7 @@ import { fileURLToPath } from "url";
 import { z } from "zod/v3";
 import { STALL_SECONDS } from "../services/upstreamSyncReceipt.js";
 import { parseVaultExcludePatterns } from "../services/vaultExclusions.js";
-import { configureDeniedFolders, DeniedFoldersSettingError } from "../services/deniedFolders.js";
+import { assertSettingName, configureDeniedFolders, DeniedFoldersSettingError } from "../services/deniedFolders.js";
 import { CREATE_PROTECTIONS } from "../services/operations/headlessCreateProtection.js";
 import { parseVaultInstructionFileNames } from "../services/vaultInstructionsNames.js";
 import { semanticGenerationBudget, SemanticGenerationBudgetError } from "../services/semanticGenerationBudget.js";
@@ -671,6 +671,7 @@ const env = parsedEnv.data;
 /** A folder the owner meant to close must never stay open because of a typo. */
 function readDeniedFolders() {
   try {
+    assertSettingName(Object.keys(process.env));
     const denied = configureDeniedFolders(env.OBSIDIAN_DENIED_FOLDERS, env.OBSIDIAN_VAULT);
     if (env.MCP_ASSET_IMPORT_ENABLED && denied.denies(env.MCP_ASSET_FOLDER ?? "", true))
       throw new DeniedFoldersSettingError("OBSIDIAN_DENIED_FOLDERS: MCP_ASSET_FOLDER is inside a denied folder. Choose another folder for imported files.");

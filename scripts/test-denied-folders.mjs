@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { DENIED_FOLDER_RULES } from "../dist/mcp-server/deniedFoldersGate.js";
-import { configureDeniedFolders, deniedFolders } from "../dist/services/deniedFolders.js";
+import { DENIED_FOLDER_RULES, PATH_ARGUMENTS } from "../dist/mcp-server/deniedFoldersGate.js";
+import { assertSettingName, configureDeniedFolders, deniedFolders } from "../dist/services/deniedFolders.js";
 import { createVaultExclusionMatcher } from "../dist/services/vaultExclusions.js";
 import { TOOL_SURFACE_REGISTRY } from "../dist/mcp-server/toolSurfaceRegistry.js";
 import { createVault, FOLDER, launch, NESTED, PROBES, SECRETS, startObsidian } from "./fixtures/denied-folders.mjs";
@@ -81,6 +81,60 @@ const ORDINARY = [
   'if(note.retard, "Due this week", "One file per client")',
 ];
 
+/**
+ * Arguments of text that name no place in the vault. A new argument is not in this list, and must not be
+ * added without an answer to one question: can it hold the path or the title of a note? If it can, add
+ * its name to PATH_ARGUMENTS in deniedFoldersGate.ts instead.
+ */
+const NOT_A_PATH = new Set(`
+  idempotencyKey planRef planRefs planId planDigest recoveryRef cursor
+  expectedBeforeSha256 expectedSha256 expectedRevision expectedLine expectedDestructiveVaultAttestation
+  operonId operonIds expectedOperonId parentOperonId rootOperonId parentTask blocking blockedBy
+  statusId statusIds statuses priorityId priorityIds priorities pipelineIds pipelines tiers filterSetId fileTemplateId
+  modified_since modified_until dateDue dateScheduled dateStarted datetimeStart datetimeEnd datetimeRepeatEnd repeat routeDate targetDateKey
+  fieldEquals fieldIncludes propertyEquals tags tagsAll tagsAny fileExtensionFilter nameRegexFilter excludePaths pathExcludes
+  content nextContent replacement replace description properties fields set unset value yaml json spec expression formula filters
+  expectedHash sha256 color fromNode toNode nodeId edgeId fromTag toTag alertId
+`.split(/\s+/u).filter(Boolean));
+/** Words that could name a note in another tool: accepted only where they were read. */
+const NOT_A_PATH_IN = {
+  from: "operon_build_context operon_find_tasks", to: "operon_build_context operon_find_tasks", on: "operon_list_tasks operon_query_tasks",
+  before: "operon_list_tasks operon_query_tasks", after: "operon_list_tasks operon_query_tasks",
+  // Searches: the answers are limited to open notes.
+  query: "obsidian_global_search query_tasks smart_semantic_search operon_resolve_task", noteName: "operon_resolve_task",
+  search: "obsidian_search_replace obsidian_text_patch_plan operon_list_tasks operon_query_tasks",
+  text: "obsidian_canvas_patch_plan obsidian_manage_canvas obsidian_text_patch_plan operon_build_context operon_find_tasks",
+  // Names of properties, views, formulas and statuses.
+  key: "bases_config_patch_plan bases_rows_patch_plan obsidian_frontmatter_patch_plan obsidian_get_frontmatter obsidian_manage_frontmatter obsidian_text_patch_plan",
+  name: "bases_config_patch_plan bases_formula_patch_plan asset_import_plan", property: "bases_config_patch_plan", prop: "bases_query", and: "bases_config_patch_plan",
+  view: "bases_config_patch_plan bases_query bases_rows_patch_plan", filter: "bases_query", status: "operon_transition_task",
+  // What a Canvas shows, written as it is; the file of a node is `file`, a path.
+  id: "obsidian_canvas_patch_plan", label: "obsidian_canvas_patch_plan obsidian_manage_canvas", subpath: "obsidian_canvas_patch_plan", url: "obsidian_canvas_patch_plan",
+  background: "obsidian_canvas_patch_plan", nodes: "obsidian_manage_canvas", edges: "obsidian_manage_canvas",
+  // Places under an external root: ExternalRootsService asks deniedFolders() itself, see the proxy parts.
+  ...Object.fromEntries(["rootId", "relativePath", "sourceRelativePath", "targetRelativePath"].map((name) =>
+    [name, "external_handoff external_list external_read external_stat external_references_scan external_move_plan asset_import_plan"])),
+  ...Object.fromEntries(["download_url", "file_id", "file_name", "mime_type", "exceptionReason"].map((name) => [name, "asset_import_plan"])),
+};
+/** Each text argument of a tool, at any depth, whatever the shape around it. */
+function textArguments(tool) {
+  const found = new Set(), visited = new Set();
+  const visit = (schema, name) => {
+    if (!schema || typeof schema !== "object" || visited.has(schema)) return;
+    visited.add(schema);
+    if (schema.$ref) return visit(schema.$ref.slice(2).split("/").reduce((node, part) => node[part], tool.inputSchema), name);
+    const shapes = ["anyOf", "oneOf", "allOf", "prefixItems"].flatMap((key) => schema[key] ?? []);
+    const open = !schema.type && shapes.length === 0 && schema.enum === undefined && schema.const === undefined;
+    if (name && (open || [schema.type].flat().includes("string")) && schema.enum === undefined && schema.const === undefined) found.add(name);
+    for (const shape of [...shapes, schema.items, schema.additionalProperties]) visit(shape, name);
+    for (const [key, value] of Object.entries(schema.properties ?? {})) { visited.delete(value); visit(value, key); }
+  };
+  visit(tool.inputSchema, "");
+  return [...found];
+}
+const unclassified = (tool) => textArguments(tool).filter((name) => !PATH_ARGUMENTS.has(name) && !NOT_A_PATH.has(name) &&
+  !(Object.hasOwn(NOT_A_PATH_IN, name) && NOT_A_PATH_IN[name].split(" ").includes(tool.name))).map((name) => `${tool.name}.${name}`);
+
 const parts = {
   async rules() {
     const names = TOOL_SURFACE_REGISTRY.map((entry) => entry.name).sort();
@@ -92,6 +146,14 @@ const parts = {
       .filter((name) => /["'](?:node:)?fs(?:\/promises)?["']/u.test(readFileSync(path.join("src", name), "utf8"))).sort();
     const reviewed = readFileSync("scripts/fixtures/denied-folders-disk-access.txt", "utf8").split(/\r?\n/u).filter((line) => line && !line.startsWith("#")).sort();
     assert.deepEqual(sources.filter((name) => !reviewed.includes(name)), [], "new code with disk access: review it, then list it in fixtures/denied-folders-disk-access.txt");
+
+    const everything = { ...UNSET, MCP_ASSET_IMPORT_ENABLED: "true", MCP_ASSET_FOLDER: "Images", MCP_SAVE_JOURNAL_DIR: "journal" };
+    const tools = (await Promise.all(["live", "headless-filesystem"].map((mode) => withServer({ mode, env: everything, before: (vault) => mkdirSync(path.join(vault, "Images")) }, async (server) => (await server.client.listTools()).tools)))).flat();
+    // Asset import is a Windows feature.
+    assert.deepEqual([...new Set(tools.map((tool) => tool.name))].sort(), names.filter((name) => process.platform === "win32" || !name.startsWith("asset_")), "the arguments of every public tool are read");
+    assert.deepEqual([...new Set(tools.flatMap(unclassified))].sort(), [], "text arguments that may name a note: see NOT_A_PATH in this file");
+    const moved = { type: "object", properties: { moves: { type: "array", items: { type: "object", properties: { from: { type: "string" }, sourcePath: { type: "string" } } } } } };
+    assert.deepEqual(unclassified({ name: "obsidian_notes_move_plan", inputSchema: moved }), ["obsidian_notes_move_plan.from"], "a date elsewhere, a path here");
   },
 
   live: () => sweep("live"),
@@ -157,11 +219,17 @@ const parts = {
   }),
 
   /** External files are answered by the stdio proxy itself, in front of a shared server. */
-  proxy: () => withServer({ mode: "headless-filesystem", proxy: true, env: { OBSIDIAN_DENIED_FOLDERS: "" } }, async (server, { restart }) => {
+  proxy: () => withServer({ mode: "headless-filesystem", proxy: true, env: { OBSIDIAN_DENIED_FOLDERS: "" } }, async (server, { restart, vault, root }) => {
     const move = (sourceRelativePath) => ({ rootId: "coffre", sourceRelativePath, targetRelativePath: "Notes/Sortie.md", idempotencyKey: sourceRelativePath });
     const before = JSON.parse((await server.call("external_move_plan", move(DENIED))).text);
     assert.equal(before.sourceRelativePath, DENIED, JSON.stringify(before));
-    server = await restart(SETTING);
+    // A root may let hidden files through: those of the vault still hold closed titles.
+    mkdirSync(path.join(vault, ".trash/Zorglub"), { recursive: true });
+    writeFileSync(path.join(vault, ".trash/Zorglub.md"), SECRETS[0], "utf8");
+    const rootsFile = path.join(root, "roots-hidden.json");
+    const roots = JSON.parse(readFileSync(path.join(root, "state/roots.json"), "utf8"));
+    writeFileSync(rootsFile, JSON.stringify({ ...roots, roots: roots.roots.map((item) => ({ ...item, include: ["**", ".trash/**"] })) }), "utf8");
+    server = await restart({ ...SETTING, MCP_EXTERNAL_ROOTS_FILE: rootsFile });
     await assertProtectionStated(server);
     const refused = async (name, args) => {
       const answer = await server.call(name, args);
@@ -180,6 +248,10 @@ const parts = {
         assert.deepEqual(leaks(answer.raw), [], name);
       }
     }
+    for (const relativePath of [".trash", ".trash/Zorglub.md"]) await refused(relativePath === ".trash" ? "external_list" : "external_read", { rootId: "coffre", relativePath });
+    const listed = await server.call("external_list", { rootId: "coffre", depth: 3 });
+    assert.equal(listed.isError, false, listed.text);
+    assert.deepEqual(JSON.parse(listed.text).entries.map((entry) => entry.path).filter((name) => name.split("/").some((part) => part.startsWith("."))), [], "no hidden folder in a list either");
     const open = JSON.parse((await server.call("external_move_plan", move(OPEN))).text);
     assert.equal(JSON.parse((await server.call("external_move_status", { planId: open.planId })).text).sourceRelativePath, OPEN);
   }),
@@ -295,7 +367,9 @@ const parts = {
       assert.equal(ordinary.isError, false, ordinary.text);
 
       // A formula in the request makes the bridge count the closed rows; the other filters and sorts still answer.
-      for (const request of [{ filter: { "formula.f0": "x" } }, { filter: { or: ["humeur", 'formula.f0 == "x"'] } }, { sort: [{ prop: "formula.f0", dir: "asc" }] }])
+      for (const request of [{ filter: { "formula.f0": "x" } }, { filter: { or: ["humeur", 'formula.f0 == "x"'] } }, { sort: [{ prop: "formula.f0", dir: "asc" }] },
+        // The bridge trims: a line break or a tab in front must not hide the word.
+        { sort: [{ prop: "\nformula.f0", dir: "asc" }] }, { filter: { and: ['\tformula.f0 == "x"'] } }, { filter: { and: ["\nbacklinks"] } }])
         await refused("bases_query", { base_id: "Notes/Tableau.base", ...request });
       for (const request of [{ filter: { and: ['humeur == "calme"'] } }, { sort: [{ prop: "humeur", dir: "asc" }] }])
         assert.equal((await server.call("bases_query", { base_id: "Notes/Tableau.base", ...request })).isError, false, JSON.stringify(request));
@@ -304,7 +378,11 @@ const parts = {
       mkdirSync(path.join(vault, ".trash"), { recursive: true });
       writeFileSync(path.join(vault, ".trash/Zorglub.md"), SECRETS[0], "utf8");
       writeFileSync(path.join(vault, ".obsidian/workspace.json"), JSON.stringify({ lastOpenFiles: [DENIED] }), "utf8");
-      for (const filePath of [".trash/Zorglub.md", "Notes/../.trash/Zorglub.md", ".obsidian/workspace.json", ".smart-env/smart_sources/smart_sources.ajson"]) await refused("obsidian_read_note", { filePath });
+      for (const filePath of [".trash/Zorglub.md", "Notes/../.trash/Zorglub.md", ".obsidian/workspace.json", ".smart-env/smart_sources/smart_sources.ajson"]) {
+        await refused("obsidian_read_note", { filePath });
+        await refused("obsidian_validate_format", { filePath });
+      }
+      assert.equal((await server.call("obsidian_read_note", { filePath: `./${OPEN}` })).isError, false, "./ is not a hidden folder");
 
       // An open note may use the closed folder's name as a tag or a value: it is read, and written, like any other.
       const alike = `${NESTED}/suivi`, tagged = "Notes/Étiquette.md";
@@ -399,6 +477,10 @@ const parts = {
       }
       // A trailing separator is not a doubt, and "Clients" next to "Clients, anciens" is not one either.
       assert.equal(configureDeniedFolders("Clients,\nanciens,", site.vault).summary.closedFolderCount, 2);
+      // Hidden files of the vault, and only of the vault: an external root may live under a dot folder.
+      const denied = configureDeniedFolders(FOLDER, site.vault), hidden = (...parts) => denied.hidesAbsolute(path.join(...parts));
+      assert.deepEqual([hidden(site.vault, ".trash/a.md"), hidden(site.vault, "Notes/../.obsidian"), hidden(site.vault, "Notes/a.md"), hidden(site.vault), hidden(site.root, ".config/a.md")], [true, true, false, false, false]);
+      assert.deepEqual(["/.trash/a.md", ".\\.trash", "./Notes/a.md", ".", "/"].map((value) => denied.hides(value)), [true, true, false, false, false]);
       // The search workers only know the patterns: they must hold the name on disk, however the owner wrote it.
       const patterns = configureDeniedFolders(`${FOLDER}.`, site.vault).excludePatterns;
       assert.ok(createVaultExclusionMatcher(patterns).ignores(DENIED), patterns.join(" "));
@@ -406,6 +488,13 @@ const parts = {
       // The real server says why, and does not start.
       const attempt = (index, env) => launch({ vault: site.vault, state: path.join(site.root, `state-${index}`), logs: site.logs, mode: "headless-readonly", env })
         .then((server) => server.close(), (error) => error.stderr ?? String(error));
+      const names = ["OBSIDIAN_DENIED_FOLDER", "OBSIDIAN_DENY_FOLDERS", "OBSIDIAN_DENIED_FOLDERS ", "Obsidian_Denied_Folders", "OBSIDIAN-DENIED-FOLDERS", "DENIED_FOLDERS", "OBSIDIAN_DENIED_PATHS", "OPTIMIKE_DENIED_FOLDERS"];
+      for (const name of names) assert.throws(() => assertSettingName(["PATH", name]), new RegExp(`"${name}" .*OBSIDIAN_DENIED_FOLDERS`, "u"), name);
+      assertSettingName(["PATH", "OBSIDIAN_VAULT", "OBSIDIAN_DENIED_FOLDERS", "MCP_EXTERNAL_ROOTS_FILE", "NODE_OPTIONS"]);
+      // A setting nobody reads must not look like a closed folder: neither the server nor the proxy starts.
+      const misnamed = await Promise.all([attempt("singular", { OBSIDIAN_DENIED_FOLDER: FOLDER }), attempt("case", { Obsidian_Denied_Folders: FOLDER }),
+        launch({ vault: site.vault, state: path.join(site.root, "state-proxy"), logs: site.logs, mode: "headless-readonly", proxy: true, proxyEnv: { OBSIDIAN_DENIED_FOLDER: FOLDER } }).then((server) => server.close(), (error) => error.stderr ?? String(error))]);
+      for (const stderr of misnamed) assert.match(stderr ?? "it started", /denied_folders_invalid: "Obsidian_Denied_Folders"|denied_folders_invalid: "OBSIDIAN_DENIED_FOLDER" /u);
       const [typo, assets] = await Promise.all([
         attempt("typo", { OBSIDIAN_DENIED_FOLDERS: "Journal intimes" }),
         attempt("assets", { ...SETTING, MCP_ASSET_IMPORT_ENABLED: "true", MCP_ASSET_FOLDER: `${FOLDER}/Images` }),
