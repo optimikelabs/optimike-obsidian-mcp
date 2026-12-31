@@ -169,7 +169,11 @@ export class NoteDeleteOperationAdapter {
     this.authorize("apply", row.path);
     // Refuse an unqualified Bridge before changing the durable operation state.
     const bridge = await this.backend.bridgeStatus?.() as { noteDelete?: { enabled?: unknown } } | undefined;
-    if (bridge?.noteDelete?.enabled === false) throw writeSwitchRefusal("delete_bridge_grant_disabled");
+    if (bridge?.noteDelete?.enabled === false) {
+      // Another caller may have taken the plan during that read.
+      if (this.require(reference).status !== "planned") return this.status(reference);
+      throw writeSwitchRefusal("delete_bridge_grant_disabled");
+    }
     try { row = this.journal.transition(row.operationId, ["planned"], "applying"); }
     catch (error) {
       if (error instanceof ObsidianNoteReplaceConcurrencyError) return this.status(reference);

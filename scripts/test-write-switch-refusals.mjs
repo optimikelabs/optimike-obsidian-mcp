@@ -92,6 +92,18 @@ try {
     bridge.on[name] = true;
     await call(`${tool}_apply`, apply);
     assert.equal(bridge.effects.splice(0).length, 1, `${tool}: the kept plan is applied`);
+
+    // Another call applies the plan while this one waits for the status, then the
+    // person turns the switch off: "Nothing was changed" would be false.
+    const raced = { planRef: (await call(`${tool}_plan`, { ...args, idempotencyKey: `${idempotencyKey}-raced` })).planRef, idempotencyKey: `${idempotencyKey}-raced` };
+    bridge.beforeStatus = async () => {
+      await call(`${tool}_apply`, raced);
+      bridge.on[name] = false;
+    };
+    const late = await call(`${tool}_apply`, raced);
+    assert.equal(bridge.effects.splice(0).length, 1, `${tool}: the plan is sent once`);
+    assert.ok(late.phase && late.phase !== "planned", `${tool}: a plan already taken is reported, not refused: ${JSON.stringify(late)}`);
+    bridge.on[name] = true;
   }
 
   // A note without its creation date is not the obstacle when note edits are off.

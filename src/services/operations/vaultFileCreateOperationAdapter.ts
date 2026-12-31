@@ -150,7 +150,13 @@ export class VaultFileCreateOperationAdapter {
     const admitted = this.sealed(row);
     this.authorize("apply", row.path, row.nextContent);
     if (!admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
-    if (await this.vaultBindingForCreate(admitted.bindingFingerprint) !== admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
+    try {
+      if (await this.vaultBindingForCreate(admitted.bindingFingerprint) !== admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
+    } catch (error) {
+      // Another caller may have taken the plan during that read.
+      if (this.require(ref).status !== "planned") return this.status(ref);
+      throw error;
+    }
     try { row = this.journal.transition(row.operationId, ["planned"], "applying"); }
     catch (error) { if (error instanceof ObsidianNoteReplaceConcurrencyError) return this.status(ref); throw error; }
     const attempt = row.executionOwner!.attemptId;

@@ -202,7 +202,13 @@ export class NoteCreateOperationAdapter {
     const admitted = this.sealed(row);
     this.authorize("apply", row.path, row.nextContent);
     if (!admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
-    if (await this.vaultBindingForCreate(admitted.bindingFingerprint) !== admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
+    try {
+      if (await this.vaultBindingForCreate(admitted.bindingFingerprint) !== admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
+    } catch (error) {
+      // Another caller may have taken the plan during that read.
+      if (this.require(ref).status !== "planned") return this.status(ref);
+      throw error;
+    }
     const format = await inspectNativeFrontmatter(this.backend, row.nextContent, admitted.vaultBindingFingerprint);
     if (format.normalized) throw new McpError(BaseErrorCode.CONFLICT, "The sealed note no longer matches the native frontmatter format.", { reasonCode: "frontmatter_format_changed" });
     try { row = this.journal.transition(row.operationId, ["planned"], "applying"); }

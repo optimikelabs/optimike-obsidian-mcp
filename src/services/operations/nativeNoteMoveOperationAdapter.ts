@@ -155,8 +155,11 @@ export class NativeNoteMoveOperationAdapter {
     this.authorize("apply", row.path);
     // Refuse an unqualified Bridge before changing the durable operation state.
     const bridge = await this.backend.bridgeStatus?.() as { nativeMove?: { enabled?: unknown } } | undefined;
-    if (bridge?.nativeMove?.enabled === false)
+    if (bridge?.nativeMove?.enabled === false) {
+      // Another caller may have taken the plan during that read.
+      if (this.require(reference).status !== "planned") return this.status(reference);
       throw writeSwitchRefusal("move_bridge_grant_disabled", WRITE_SWITCH_MESSAGES.move_bridge_grant_disabled);
+    }
     try { row = this.journal.transition(row.operationId, ["planned"], "applying"); }
     catch (error) {
       if (error instanceof ObsidianNoteReplaceConcurrencyError) return this.status(reference);

@@ -918,6 +918,10 @@ export class ObsidianNoteReplaceOperationAdapter
     const before = await this.readStatus().then((status) => ({ status }), (error: unknown) => ({ error }));
     if ("status" in before && !before.status.backend.writeEnabled &&
         before.status.backend.bindingFingerprint === plan.bindingFingerprint) {
+      // Another caller may have taken the plan during that read: only a plan
+      // still in `planned` proves that nothing was changed.
+      const current = this.required(reference);
+      if (current.status !== "planned") return receipt(this.profile, current);
       throw writeSwitchRefusal(this.profile.writesDisabledReason);
     }
     let applying: ObsidianNoteReplacePlan;

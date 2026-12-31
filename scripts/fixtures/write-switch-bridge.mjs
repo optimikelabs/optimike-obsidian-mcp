@@ -27,6 +27,8 @@ export class WriteSwitchBridge {
     "Flow.canvas": JSON.stringify({ nodes: [{ id: "a", type: "text", text: "Before", x: 0, y: 0, width: 200, height: 60 }], edges: [] }),
     "Books.base": "formulas:\n  score: old\nviews:\n  - type: table\n    name: All\n",
   };
+  /** Runs once, before the next status is answered. */
+  beforeStatus;
   /** Name of the creation property a date plugin manages, if any. */
   createdProperty;
 
@@ -73,6 +75,11 @@ export class WriteSwitchBridge {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+    if (pathname.endsWith("/status") && this.beforeStatus) {
+      const hook = this.beforeStatus;
+      this.beforeStatus = undefined;
+      await hook();
+    }
     const common = { ok: true, contractVersion: 1, bindingFingerprint: this.binding };
     const refuse = (status, reasonCode) => send(status, { ok: false, contractVersion: 1, error: { code: reasonCode, reasonCode, message: "PRIVATE" } });
     const read = (name) => {
