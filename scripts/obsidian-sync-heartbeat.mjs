@@ -116,7 +116,8 @@ async function main() {
   process.on("SIGTERM", stop);
   let exitCode;
   let deletionStopped = false;
-  // ob can also exit with 0 when a signal stops it early: only this line says that a pass is complete.
+  // ob can also exit with 0 when a signal stops it early: only "Fully synced" says that a pass is complete, and a
+  // signal cancels it, in case a title on several lines held these words.
   let complete = !values["server-copy"];
   try {
     exitCode = await new Promise(resolve => {
@@ -133,6 +134,7 @@ async function main() {
           child.kill("SIGKILL");
         }
         if (/^Fully synced\n/mu.test(line)) complete = true;
+        if (/^Received signal to shut down/mu.test(line)) complete = false;
         line = line.slice(line.lastIndexOf("\n") + 1);
       });
       child.on("error", () => { failed = true; });
