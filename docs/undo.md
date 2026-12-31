@@ -26,6 +26,7 @@ The list marks with `thisConnection` the changes made by the connection that ask
 | Creation (`obsidian_note_create_*`) | The note goes to the trash chosen in Obsidian. Links to it will break; the preview lists the notes concerned. |
 | Deletion (`obsidian_note_delete_*`) | The note is written again at its path with its exact text. Its file dates are new, and the copy in the trash stays there. |
 | Rename or move (`obsidian_note_move_*`) | The note goes back to its path. The notes whose links Obsidian had rewritten get their exact previous text back, as long as only link forms changed in them since. Otherwise their own text is kept, with the links repaired by Obsidian. |
+| Several notes moved behind one plan | The whole batch with its `planRef`, or one note with the `planRef` of its step. Folders created by the move stay. A Canvas that shows the notes gets its paths back, rewritten by Obsidian; it is listed in `linksRepairedOnly` when it is not identical. |
 
 Not covered: tasks, Base files (views, filters, formulas), Canvas files, attachments, tag batches, and the direct tools (`obsidian_update_note`, `obsidian_delete_note` and the like). These writes still appear in the list, marked as impossible to undo, so that "undo what you just did" never points at an older change.
 

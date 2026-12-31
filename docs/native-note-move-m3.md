@@ -38,7 +38,7 @@ There is no OS-wide directory lock, source-content atomic CAS, multi-file transa
 
 Hermetic tests cover native completion vs graph postflight, collisions, stale source/neighbors, preference/grant/binding changes, OFF behavior, missing preference, same-key and competing execution, lost responses before/after dispatch, process restart, homonyms, unresolved-to-resolved drift, stable semantic digests and strict paths. Separate real in-memory MCP tests exercise the SDK transport, annotations, full-family profile exposure, readonly policy, domain fences and a status-only cockpit action for uncertain moves.
 
-Run `npm run test:native-note-move`, the Atomic Write Bridge check/build, registry/profile/catalog/docs contracts, and the existing cross-platform runtime regressions. CI/independent review must be checked on the exact candidate. Passing mocks do not qualify Obsidian Desktop.
+Run `npm run test:native-note-move`, `npm run test:note-move-batch`, the Atomic Write Bridge check/build, registry/profile/catalog/docs contracts, and the existing cross-platform runtime regressions. CI/independent review must be checked on the exact candidate. Passing mocks do not qualify Obsidian Desktop.
 
 Pilot2 GQM26 remains required before merge: real ON/OFF and preference-change cases, relative Markdown/aliases/embeds/frontmatter links, homonyms, collisions/concurrent editor changes, lost replies, delayed graph updates and open-editor behavior. The last item remains NOT_QUALIFIED until a real test demonstrates it. Never test destructive moves on real ÉLYSIA notes.
 

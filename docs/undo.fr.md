@@ -26,6 +26,7 @@ La liste marque par `thisConnection` les changements faits par la connexion qui 
 | Création (`obsidian_note_create_*`) | La note part à la corbeille choisie dans Obsidian. Les liens vers elle ne mèneront plus nulle part ; l’aperçu donne les notes concernées. |
 | Suppression (`obsidian_note_delete_*`) | La note est réécrite à sa place avec son texte exact. Les dates du fichier sont nouvelles, et la copie reste dans la corbeille. |
 | Renommage ou déplacement (`obsidian_note_move_*`) | La note retourne à sa place. Les notes dont Obsidian avait réécrit les liens retrouvent leur ancien texte exact, si seule la forme des liens y a changé depuis. Sinon leur texte est gardé, avec les liens réparés par Obsidian. |
+| Plusieurs notes déplacées avec un seul plan | Tout le lot avec son `planRef`, ou une seule note avec le `planRef` de son étape. Les dossiers créés par le déplacement restent. Un Canvas qui montre ces notes retrouve ses chemins, mais Obsidian le réécrit ; il figure dans `linksRepairedOnly` quand il n’est pas identique. |
 
 Non couverts : les tâches, les fichiers Base (vues, filtres, formules), les Canvas, les pièces jointes, les lots de tags et les outils directs (`obsidian_update_note`, `obsidian_delete_note`, etc.). Ces écritures apparaissent quand même dans la liste, marquées impossibles à annuler, pour que « annule ce que tu viens de faire » ne vise jamais un changement plus ancien.
 

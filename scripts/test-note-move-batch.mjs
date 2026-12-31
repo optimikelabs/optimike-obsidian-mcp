@@ -231,6 +231,14 @@ sections.order = async () => {
   t.tidy(ten, [], "then the rest");
   for (const [note, text] of Object.entries(ten)) assert.ok(t.vault.notes.get(note) === text || rest.linksRepairedOnly.includes(note), `${note} is exact, or announced`);
 
+  // The folder it left was deleted since: the way back creates it again.
+  t.reset({ "Ancien/A.md": "a\n", "Hub.md": "[[Ancien/A]]\n" });
+  const alone = t.vault.bytes(), one = await t.server.write("obsidian_note_move", { sourcePath: "Ancien/A.md", destinationPath: "Neuf/A.md" });
+  assert.deepEqual(one.foldersToCreate, ["Neuf"]);
+  t.vault.folders.delete("Ancien");
+  await t.undo(one.planRef);
+  assert.deepEqual(t.vault.bytes(), alone);
+
   // A note written since keeps its new text.
   t.reset(linked());
   const written = await t.planned(moves());
@@ -285,11 +293,13 @@ sections.refused = async () => {
   await t.end();
 
   // Undo switched off: a batch still works, and is not undoable.
-  const off = await setup("undo-off", { MCP_UNDO_RETENTION_DAYS: "0" });
+  const off = await setup("undo-off", { MCP_OBSIDIAN_UNDO_RETENTION_DAYS: "0" });
+  assert.ok(!(await off.server.client.listTools()).tools.some((tool) => tool.name.startsWith("obsidian_undo")), "undo is off");
   off.reset(linked());
   const before = off.vault.bytes(), alone = await off.planned(moves());
   assert.equal((await off.apply(alone)).state, "done");
   off.tidy(before, moves(), "undo off");
+  assert.equal((await off.status(alone)).state, "done");
   await off.end();
 };
 
