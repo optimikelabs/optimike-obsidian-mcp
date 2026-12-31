@@ -4,6 +4,7 @@ import type { AxiosRequestConfig } from "axios";
 import { parse as parseYaml } from "yaml";
 import { config } from "../config/index.js";
 import { deniedFolderRefusal, deniedFolders } from "./deniedFolders.js";
+import { isHiddenVaultPath } from "./hiddenVaultPath.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type {
   BaseConfigResponse, BaseQueryRequest, BaseQueryResponse, BaseSchemaResponse, BasesListResponse,
@@ -46,9 +47,13 @@ function spellingsOf(value: string): string[] {
   return found;
 }
 
+/** Obsidian and its plugins keep closed titles, and deleted closed notes, in `.obsidian`, `.trash` or `.smart-env`. */
 function assertAllowed(value: unknown): void {
   if (typeof value !== "string") return refuse();
-  for (const spelling of spellingsOf(value)) deniedFolders().assertAllowed(spelling);
+  for (const spelling of spellingsOf(value)) {
+    if (isHiddenVaultPath(spelling)) refuse();
+    deniedFolders().assertAllowed(spelling);
+  }
 }
 
 const visible = (value: string) => !deniedFolders().denies(value);
@@ -129,6 +134,9 @@ async function queryBase(request: AxiosRequestConfig, id: string, send: Send): P
   // Obsidian applies the limit of a view first: what is left would tell how many rows were closed.
   if (view?.limit !== undefined) refuse();
   if (mayReadOtherNotes(spec) || READS_OTHER_NOTES.test(JSON.stringify([body.filter, body.sort]))) refuse();
+  // For these the bridge first counts every row of the Base against a cap, the closed ones included, and answers
+  // differently past it: a Base that selects just enough open notes would spell out closed titles and properties.
+  if (/\bformula\./u.test(JSON.stringify([body.filter, body.sort]))) refuse();
   const answer = await send<BaseQueryResponse>({ ...request, data: { ...body, filter: await withoutDeniedRows(body.filter) } });
   if (!Array.isArray(answer?.rows) || answer.rows.some(row => !visible(String(row?.file?.path ?? "")))) refuse();
   return {

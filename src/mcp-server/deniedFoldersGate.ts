@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { deniedFolderRefusal, deniedFolders, toolOffRefusal } from "../services/deniedFolders.js";
+import { getToolSurfaceEntry } from "./toolSurfaceRegistry.js";
 
 /**
  * OBSIDIAN_DENIED_FOLDERS at the edge of the tools: the first refusal, and the
@@ -82,6 +83,8 @@ const WRITTEN_VALUES = new Set(["set", "value", "properties", "fields", "spec", 
 const OWN_TEXT = new Set([
   "content", "frontmatter", "props", "computed", "properties", "fields", "metadata", "formulas", "views", "filters",
   "linkText", "linkPath", "original", "displayText", "description", "snippet", "matches",
+  // A tag such as #Clients/Health in an open note reads like the folder of the same name.
+  "tags", "currentTags", "value", "changed",
 ]);
 
 function assertArguments(value: unknown, key = ""): void {
@@ -104,13 +107,16 @@ function answersDenied(value: unknown): boolean {
     Object.entries(value).some(([name, item]) => !OWN_TEXT.has(name) && (answersDenied(name) || answersDenied(item)));
 }
 
-function assertAnswer(result: any): void {
+function assertAnswer(name: string, result: any): void {
+  // The tool has run: a refusal here must not say that nothing was written.
+  const entry = getToolSurfaceEntry(name);
+  const wrote = entry?.annotationClass.startsWith("read-only") || entry?.lifecycleRole === "plan" ? undefined : true;
   for (const item of Array.isArray(result?.content) ? result.content : []) {
     let parsed: unknown;
     try { parsed = JSON.parse(item?.text); } catch { continue; }
-    if (answersDenied(parsed)) throw deniedFolderRefusal();
+    if (answersDenied(parsed)) throw deniedFolderRefusal(wrote);
   }
-  if (answersDenied(result?.structuredContent)) throw deniedFolderRefusal();
+  if (answersDenied(result?.structuredContent)) throw deniedFolderRefusal(wrote);
 }
 
 /** Install after the public error boundary and before the vault instructions gate, which reads vault files. */
@@ -129,7 +135,7 @@ export function installDeniedFoldersGate(server: McpServer): void {
       if (input && "targetType" in input && input.targetType !== "filePath") throw deniedFolderRefusal();
       assertArguments(input);
       const result = await callback(...args);
-      assertAnswer(result);
+      assertAnswer(name, result);
       return result;
     })) as typeof server.registerTool;
 }

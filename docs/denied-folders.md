@@ -41,7 +41,7 @@ Two servers with different settings can share one cache file (`OBSIDIAN_SHARED_C
 
 The server does not start, and says why on its error output (`denied_folders_invalid`): a folder that does not exist, a wildcard, a quote, `..`, a disk path, `/` or `.` (the whole vault), an ambiguous comma, a value without any name, or no `OBSIDIAN_VAULT`. It also refuses to start when `MCP_ASSET_FOLDER` is inside a closed folder.
 
-**Folder renamed, moved or deleted while the server runs**: the server can no longer tell which notes were closed. Every tool that reads or writes the vault answers `denied_folder_missing` until you restore the folder, or correct the setting and restart. A note that you move out of the folder yourself becomes an ordinary note.
+**Folder renamed, moved or deleted while the server runs**: the server can no longer tell which notes were closed. Every tool that reads or writes the vault answers `denied_folder_missing` until you restore the folder, or correct the setting and restart. A note that you move out of the folder yourself becomes an ordinary note. The setting follows the name, not the content: if a new folder takes the old name, even empty, the renamed folder becomes open without a warning.
 
 ## What stops working while a folder is closed
 
@@ -50,6 +50,8 @@ Some answers are computed by Obsidian or Operon over the whole vault and cannot 
 - `bases_check`, `obsidian_save_journal_alerts`;
 - `operon_query_saved_filter`, `operon_find_tasks`, `operon_resolve_task`, `operon_get_relationships`, `operon_build_context`, `operon_get_timer_state`, `operon_get_diagnostics`, `operon_validate`, `operon_list_pending_recoveries`, `operon_recover_mutation`, `operon_create_periodic_task`, `operon_update_periodic_scheduling`;
 - a Base query on a view with a `limit`, or on a Base whose formulas or filters read other notes (`file(…)`, `asFile`, `backlinks`, `links`, `embeds`), or compute what they read: `this`, a bare `file`, an index that is not written out, such as `note[x]` or `(file)["back" + "links"]`. Write `file.name`, `note["my property"]`, `tags[0]`. The columns of a Base are only those written in the Base;
+- a Base query whose filter or sort uses a formula (`formula.…`): Obsidian would count the closed notes too. Filter or sort on a property;
+- reading a hidden file by its path (`.obsidian`, `.trash`, `.smart-env`…): Obsidian and its plugins keep titles and deleted notes there;
 - targeting the active note or a periodic note of Obsidian: name the note by its path;
 - moving or deleting an open note that is linked with a closed one, because Obsidian would rewrite or break the closed note, and changing an Operon task related to a closed one. These refusals reveal that such a link exists, not which note it is;
 - creating an Operon task without a destination when the folder configured in Operon is closed: give `targetPath`;

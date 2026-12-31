@@ -41,7 +41,7 @@ Deux serveurs aux réglages différents peuvent partager un fichier de cache (`O
 
 Le serveur ne démarre pas et dit pourquoi sur sa sortie d’erreur (`denied_folders_invalid`) : dossier inexistant, caractère générique, guillemet, `..`, chemin de disque, `/` ou `.` (tout le coffre), virgule ambiguë, valeur sans aucun nom, ou `OBSIDIAN_VAULT` absent. Il refuse aussi de démarrer quand `MCP_ASSET_FOLDER` se trouve dans un dossier fermé.
 
-**Dossier renommé, déplacé ou supprimé pendant que le serveur tourne** : le serveur ne peut plus savoir quelles notes étaient fermées. Chaque outil qui lit ou écrit le coffre répond `denied_folder_missing` jusqu’à ce que le dossier soit rétabli, ou le réglage corrigé et le serveur redémarré. Une note que vous sortez vous-même du dossier devient une note ordinaire.
+**Dossier renommé, déplacé ou supprimé pendant que le serveur tourne** : le serveur ne peut plus savoir quelles notes étaient fermées. Chaque outil qui lit ou écrit le coffre répond `denied_folder_missing` jusqu’à ce que le dossier soit rétabli, ou le réglage corrigé et le serveur redémarré. Une note que vous sortez vous-même du dossier devient une note ordinaire. Le réglage suit le nom, pas le contenu : si un nouveau dossier reprend l’ancien nom, même vide, le dossier renommé devient ouvert sans avertissement.
 
 ## Ce qui s’arrête tant qu’un dossier est fermé
 
@@ -50,6 +50,8 @@ Certaines réponses sont calculées par Obsidian ou Operon sur tout le coffre et
 - `bases_check`, `obsidian_save_journal_alerts` ;
 - `operon_query_saved_filter`, `operon_find_tasks`, `operon_resolve_task`, `operon_get_relationships`, `operon_build_context`, `operon_get_timer_state`, `operon_get_diagnostics`, `operon_validate`, `operon_list_pending_recoveries`, `operon_recover_mutation`, `operon_create_periodic_task`, `operon_update_periodic_scheduling` ;
 - la requête d’une Base sur une vue qui a une `limit`, ou d’une Base dont les formules ou les filtres lisent d’autres notes (`file(…)`, `asFile`, `backlinks`, `links`, `embeds`), ou calculent ce qu’ils lisent : `this`, `file` seul, un indice qui n’est pas écrit en toutes lettres, comme `note[x]` ou `(file)["back" + "links"]`. Écrire `file.name`, `note["ma propriété"]`, `tags[0]`. Les colonnes d’une Base se limitent à celles écrites dans la Base ;
+- une requête de Base dont le filtre ou le tri porte sur une formule (`formula.…`) : Obsidian compterait aussi les notes fermées. Filtrer ou trier sur une propriété ;
+- lire par son chemin un fichier caché (`.obsidian`, `.trash`, `.smart-env`…) : Obsidian et ses extensions y gardent des titres et des notes supprimées ;
 - viser la note active ou une note périodique d’Obsidian : nommer la note par son chemin ;
 - déplacer ou supprimer une note ouverte liée à une note fermée, car Obsidian réécrirait ou casserait la note fermée, et modifier une tâche Operon en relation avec une tâche fermée. Ces refus révèlent qu’un tel lien existe, pas de quelle note il s’agit ;
 - créer une tâche Operon sans destination quand le dossier configuré dans Operon est fermé : donner `targetPath` ;

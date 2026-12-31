@@ -20,11 +20,11 @@ const DENIED_FOLDERS_TOOL_OFF = "denied_folders_tool_off";
 const OBSERVATION_TTL_MS = 1_000;
 
 /** One wording for every refusal: it never says whether a given note exists. */
-export function deniedFolderRefusal(): McpError {
+export function deniedFolderRefusal(mutationMayHaveApplied?: true): McpError {
   return new McpError(
     BaseErrorCode.FORBIDDEN,
     "The vault owner closed one or more folders to AI access. This request targets such a folder, or cannot be answered without it.",
-    { reasonCode: DENIED_FOLDER },
+    { reasonCode: DENIED_FOLDER, ...(mutationMayHaveApplied && { mutationMayHaveApplied }) },
   );
 }
 

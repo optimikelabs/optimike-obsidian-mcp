@@ -86,6 +86,8 @@ const parts = {
     const names = TOOL_SURFACE_REGISTRY.map((entry) => entry.name).sort();
     assert.deepEqual(Object.keys(DENIED_FOLDER_RULES).sort(), names, "every public tool states its rule in deniedFoldersGate.ts");
     assert.deepEqual(Object.keys(PROBES).sort().filter((name) => names.includes(name)), names, "every public tool has a probe in fixtures/denied-folders.mjs");
+    const silent = Object.entries(PROBES).filter(([, probe]) => typeof probe === "function").filter(([, probe]) => { const { denied, open } = probe(); return denied.length + open.length === 0; });
+    assert.deepEqual(silent.map(([name]) => name), [], "a probe that calls nothing proves nothing");
     const sources = readdirSync("src", { recursive: true }).map((name) => name.replace(/\\/gu, "/")).filter((name) => name.endsWith(".ts"))
       .filter((name) => /["'](?:node:)?fs(?:\/promises)?["']/u.test(readFileSync(path.join("src", name), "utf8"))).sort();
     const reviewed = readFileSync("scripts/fixtures/denied-folders-disk-access.txt", "utf8").split(/\r?\n/u).filter((line) => line && !line.startsWith("#")).sort();
@@ -291,6 +293,29 @@ const parts = {
         views: [{ type: "table", name: "This file", order: ["file.name", "note.file", "formula.f0"] }] }), "utf8");
       const ordinary = await server.call("bases_query", { base_id: "Notes/Tableau.base" });
       assert.equal(ordinary.isError, false, ordinary.text);
+
+      // A formula in the request makes the bridge count the closed rows; the other filters and sorts still answer.
+      for (const request of [{ filter: { "formula.f0": "x" } }, { filter: { or: ["humeur", 'formula.f0 == "x"'] } }, { sort: [{ prop: "formula.f0", dir: "asc" }] }])
+        await refused("bases_query", { base_id: "Notes/Tableau.base", ...request });
+      for (const request of [{ filter: { and: ['humeur == "calme"'] } }, { sort: [{ prop: "humeur", dir: "asc" }] }])
+        assert.equal((await server.call("bases_query", { base_id: "Notes/Tableau.base", ...request })).isError, false, JSON.stringify(request));
+
+      // Obsidian keeps closed titles and deleted notes in hidden folders, which Local REST serves by path.
+      mkdirSync(path.join(vault, ".trash"), { recursive: true });
+      writeFileSync(path.join(vault, ".trash/Zorglub.md"), SECRETS[0], "utf8");
+      writeFileSync(path.join(vault, ".obsidian/workspace.json"), JSON.stringify({ lastOpenFiles: [DENIED] }), "utf8");
+      for (const filePath of [".trash/Zorglub.md", "Notes/../.trash/Zorglub.md", ".obsidian/workspace.json", ".smart-env/smart_sources/smart_sources.ajson"]) await refused("obsidian_read_note", { filePath });
+
+      // An open note may use the closed folder's name as a tag or a value: it is read, and written, like any other.
+      const alike = `${NESTED}/suivi`, tagged = "Notes/Étiquette.md";
+      writeFileSync(path.join(vault, tagged), `---\ntags: ["${alike}"]\nlieu: "${alike}"\n---\nTexte #${alike}\n`, "utf8");
+      for (const [tool, args] of [["obsidian_get_frontmatter", { filePath: tagged, key: "tags" }], ["obsidian_get_frontmatter", { filePath: tagged, key: "lieu" }], ["obsidian_read_note", { filePath: tagged, format: "json" }],
+        ["obsidian_manage_tags", { filePath: tagged, operation: "list", tags: [] }], ["obsidian_manage_tags", { filePath: tagged, operation: "add", tags: [`${alike}/2`] }],
+        ["obsidian_manage_frontmatter", { filePath: tagged, operation: "set", key: "lieu", value: `${alike}/3` }], ["bases_upsert_rows", { base_id: "Notes/Tableau.base", operations: [{ file: tagged, set: { [alike]: 1 } }] }],
+        ["obsidian_frontmatter_patch_plan", { path: tagged, idempotencyKey: "alike", operations: [{ op: "set", key: "lieu", value: `${alike}/4` }] }]]) {
+        const answer = await server.call(tool, args);
+        assert.equal(answer.isError, false, `${tool} ${JSON.stringify(args)}: ${answer.text}`);
+      }
 
       // A note that cites a closed one keeps its text; nothing is added to it.
       const note = await server.call("obsidian_read_note", { filePath: citing });
