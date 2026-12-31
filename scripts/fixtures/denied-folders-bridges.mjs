@@ -100,7 +100,8 @@ export function createNoteServices(vault, index, binding, wrote) {
   }
   const absent = async (file) => !existsSync(at(file));
   const move = new NativeNoteMoveService({ binding: () => binding, enabled: () => true, preference: () => true, clock: () => ({ epoch: "fixture", resolved }), absent, note,
-    parentExists: (file) => existsSync(path.dirname(at(file))),
+    missingFolders: (file) => file.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/")).filter((folder) => !existsSync(at(folder))),
+    assertSettled: () => {},
     async rename({ sourcePath, destinationPath, notes }) {
       const barrier = { epoch: "fixture", resolved }, name = (file) => path.posix.basename(file, ".md");
       for (const { path: neighbour } of notes.filter((item) => item.path !== sourcePath)) {
@@ -108,6 +109,7 @@ export function createNoteServices(vault, index, binding, wrote) {
         writeFileSync(at(neighbour), index.read(neighbour).replaceAll(`[[${name(sourcePath)}`, `[[${name(destinationPath)}`), "utf8");
       }
       wrote("move", `${sourcePath} > ${destinationPath}`);
+      mkdirSync(path.dirname(at(destinationPath)), { recursive: true });
       renameSync(at(sourcePath), at(destinationPath));
       resolved += 1;
       return { afterSha256: sha(index.read(destinationPath)), barrier };

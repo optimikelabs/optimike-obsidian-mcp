@@ -3,6 +3,7 @@ import { isPublicReasonCode } from "../../utils/internal/errorHandler.js";
 import { isCanvasPath } from "../nativeNoteMoveContract.js";
 import { runTrace } from "./changeTrace.js";
 import { operationDigest } from "./contract.js";
+import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
 import { diskFullRefusal } from "./diskFull.js";
 import { linkPath, linkSpellingPairs, maskedLinksSha256, spellsPath } from "./linkForms.js";
 import {
@@ -83,6 +84,7 @@ export class UndoRunner implements StepRunner {
   /** The run of this key, checked against the change it is about. */
   existing(kind: RunKind, key: string, changeRef?: string): StoredRun | undefined {
     const run = this.store().runByKey(UndoRunner.keyDigest(kind, key));
+    if (run && this.pathsOf(run).some(this.denied)) return refuse("undo_plan_unavailable");
     if (run && changeRef !== undefined && run.changeRef !== changeRef) this.keyMismatch();
     return run;
   }
@@ -106,7 +108,7 @@ export class UndoRunner implements StepRunner {
       contractVersion: UNDO_CONTRACT_VERSION, planRef: RUN_PREFIXES[run.kind] + run.runId, state, ...(run.changeRef ? { changeRef: run.changeRef } : {}),
       steps: steps.map(({ step, state: stepState, reasonCode, setting, blockingPath, planRef }, index) => ({ index, action: step.type,
         path: step.type === "move" ? step.from : step.path, ...(step.type === "move" ? { newPath: step.to } : {}), state: stepState,
-        ...(reasonCode ? { reasonCode } : {}), ...(setting ? { setting } : {}), ...(blockingPath ? { blockingPath } : {}), ...(planRef ? { planRef } : {}) })),
+        ...(reasonCode ? { reasonCode } : {}), ...(setting ? { setting } : {}), ...(blockingPath && !this.denied(blockingPath) ? { blockingPath } : {}), ...(planRef ? { planRef } : {}) })),
       exactNotes: [...texts].filter(([path, exact]) => exact && !reformatted.includes(path)).length,
       linksRepairedOnly: [...texts].filter(([, exact]) => !exact).map(([path]) => path),
       ...(reformatted.length ? { headersReformatted: reformatted } : {}),
@@ -122,7 +124,7 @@ export class UndoRunner implements StepRunner {
     return run;
   }
   private pathsOf(run: StoredRun): string[] {
-    return (JSON.parse(run.steps) as StepRecord[]).flatMap(({ step }) => step.type === "move" ? [step.from, step.to] : [step.path]);
+    return (JSON.parse(run.steps) as StepRecord[]).flatMap(({ step }) => step.type === "move" ? [step.from, step.to, ...step.affects ?? []] : [step.path]);
   }
 
   async view(runId: string): Promise<RunView> {
@@ -384,6 +386,7 @@ export class UndoRunner implements StepRunner {
     }
     const kept = this.store().imageText(step.operationId, step.path);
     if (kept === undefined) return { state: "refused", reasonCode: "undo_text_expired" };
+    if (step.type === "recreate") assertNoTemplateCodeCopied(kept);
     if (step.type === "recreate") return { operation: this.engine.recreate(step.path, kept, change.dateKeys), ...(await this.reformats(step.path, kept)) };
 
     const now = await this.engine.read(step.path);

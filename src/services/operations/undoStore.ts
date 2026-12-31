@@ -95,6 +95,7 @@ export class UndoStore {
   private readonly firstGeneration: number;
   private healing = false;
   private waits = true;
+  private erasesDamaged = false;
   private readonly now: () => number;
   private readonly busyTimeoutMs: number;
   private nextPurgeAt = 0;
@@ -122,7 +123,31 @@ export class UndoStore {
   /** How many damaged files this server had to leave since it opened the store. */
   get replacements(): number { return this.generation - this.firstGeneration; }
   /** A damaged file is still there: changes of its time cannot be undone any more. */
-  get earlierLost(): boolean { return this.healed(() => this.generations().some((generation) => generation < this.generation)); }
+  get earlierLost(): boolean {
+    return this.healed(() => this.generations().some((generation) => generation < this.generation) || this.db.prepare("SELECT 1 FROM lost LIMIT 1").get() !== undefined);
+  }
+
+  /**
+   * Some folders are closed to the AI: a damaged file may hold texts of theirs that `forget` cannot reach, so it leaves now
+   * and at each hourly purge instead of with the retention time. To call after `forget`, which can be what finds the damage.
+   */
+  eraseDamaged(): void {
+    this.erasesDamaged = true;
+    this.removeDamaged(Infinity);
+  }
+  private removeDamaged(cutoff: number): void {
+    // Read again: `healed` may have left another file since.
+    for (const generation of this.generations()) {
+      if (generation >= this.generation) continue;
+      const files = ["-wal", "-shm", ""].map((suffix) => this.fileOf(generation) + suffix);
+      const written = Math.max(...files.map((file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0));
+      if (written >= cutoff) continue;
+      // "Changes made before can no longer be undone" stays true, and is told, once the file is gone.
+      if (cutoff === Infinity) this.healed(() => this.db.prepare("INSERT OR IGNORE INTO lost(generation, at) VALUES(?, ?)").run(generation, written));
+      // Another server may still hold it: the next purge tries again.
+      try { for (const file of files) rmSync(file, { force: true }); } catch { /* Tried again in an hour. */ }
+    }
+  }
 
   /**
    * For work nobody asked for (timers, outcomes learned later). SQLite waits synchronously, so a file held by another
@@ -198,7 +223,8 @@ export class UndoStore {
           run_id TEXT PRIMARY KEY, kind TEXT NOT NULL, key_digest TEXT NOT NULL UNIQUE, intent_digest TEXT NOT NULL,
           change_ref TEXT, steps TEXT NOT NULL, state TEXT NOT NULL, owner TEXT, lease_until INTEGER NOT NULL,
           created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS runs_change ON runs(change_ref);`);
+        CREATE INDEX IF NOT EXISTS runs_change ON runs(change_ref);
+        CREATE TABLE IF NOT EXISTS lost(generation INTEGER PRIMARY KEY, at INTEGER NOT NULL);`);
     } catch (error) { db.close(); throw error; }
     for (const name of [file, `${file}-wal`, `${file}-shm`])
       if (existsSync(name)) try { chmodSync(name, 0o600); } catch { /* Windows ACLs remain authoritative. */ }
@@ -378,18 +404,12 @@ export class UndoStore {
       const changes = this.db.prepare("DELETE FROM changes WHERE at < ?").run(cutoff).changes;
       // A batch of moves is an operation in progress, not a kept text: switching the texts off leaves it readable.
       const runs = this.db.prepare("DELETE FROM runs WHERE updated_at < ? AND (kind = 'undo' OR updated_at < ?)").run(cutoff, now - 30 * DAY_MS).changes;
+      this.db.prepare("DELETE FROM lost WHERE at < ?").run(cutoff);
       return Number(changes) + Number(runs);
     }));
     if (removed > 0) this.eraseLog();
     // A damaged file still holds readable texts: it leaves when the last one it received is too old.
-    for (const generation of this.generations()) {
-      if (generation >= this.generation) continue;
-      const files = ["-wal", "-shm", ""].map((suffix) => this.fileOf(generation) + suffix);
-      const written = Math.max(...files.map((file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0));
-      if (written >= cutoff) continue;
-      // Another server may still hold it: the next purge tries again.
-      try { for (const file of files) rmSync(file, { force: true }); } catch { /* Tried again in an hour. */ }
-    }
+    this.removeDamaged(this.erasesDamaged ? Infinity : cutoff);
     this.nextPurgeAt = now + PURGE_INTERVAL_MS;
   }
 
@@ -407,7 +427,7 @@ export class UndoStore {
         if (denied(row.path)) count += Number(this.db.prepare("DELETE FROM images WHERE path = ?").run(row.path).changes);
       for (const row of this.db.prepare("SELECT run_id AS runId, steps FROM runs").all() as Array<{ runId: string; steps: string }>) {
         const paths = (JSON.parse(row.steps) as Array<{ step: Record<string, unknown> }>)
-          .flatMap(({ step }) => [step.path, step.from, step.to]).filter((value): value is string => typeof value === "string");
+          .flatMap(({ step }) => [step.path, step.from, step.to, ...Array.isArray(step.affects) ? step.affects : []]).filter((value): value is string => typeof value === "string");
         if (paths.some(denied)) count += Number(this.db.prepare("DELETE FROM runs WHERE run_id = ?").run(row.runId).changes);
       }
       return count;

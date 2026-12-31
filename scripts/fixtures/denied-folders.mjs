@@ -450,6 +450,7 @@ export const PROBES = {
   obsidian_read_note: () => both([{ filePath: DENIED }, { filePath: "Raccourci/Zorglub.md" }, { filePath: "journal intime\\zorglub.md" }], [{ filePath: OPEN }, { filePath: OPEN, format: "json" }]),
   obsidian_get_frontmatter: () => both([{ filePath: DENIED, key: "humeur" }], [{ filePath: OPEN, key: "humeur" }]),
   obsidian_note_links: () => both([{ filePath: DENIED }], [{ filePath: OPEN }]),
+  obsidian_undo_status: () => both([{ path: DENIED }], [{}, { path: OPEN }]),
   obsidian_list_notes: () => both([{ dirPath: FOLDER }], [{ dirPath: "/", recursionDepth: -1 }, { dirPath: "Clients", responseMode: "compact" }]),
   obsidian_global_search: () => both([{ query: "commun", searchInPath: FOLDER }], [{ query: "commun" }, { query: "zorglub" }]),
   smart_semantic_search: () => both([{ query: "commun", folders: [FOLDER] }], [{ query: "commun" }]),
@@ -500,6 +501,9 @@ export const PROBES = {
     plan({ sourcePath: DENIED, destinationPath: "Notes/Sortie.md" }), plan({ sourcePath: "Notes/Voisine.md", destinationPath: `${FOLDER}/Entree.md` }),
     // Obsidian would rewrite the link held by the denied note.
     plan({ sourcePath: OPEN, destinationPath: "Notes/Renommee.md" }),
+    // One closed note is enough to refuse the whole batch.
+    live(plan({ moves: [{ sourcePath: "Clients/Ouvert.md", destinationPath: "Clients/Renomme.md" }, { sourcePath: DENIED, destinationPath: "Notes/Sortie.md" }] })),
+    live(plan({ moves: [{ sourcePath: "Clients/Ouvert.md", destinationPath: `${FOLDER}/Entree.md` }, { sourcePath: "Notes/Voisine.md", destinationPath: "Notes/Renommee.md" }] })),
   ], [plan({ sourcePath: "Clients/Ouvert.md", destinationPath: "Clients/Renomme.md" })]),
   obsidian_note_delete_plan: () => both([plan({ path: DENIED, acknowledgeBacklinks: true })], [plan({ path: OPEN, acknowledgeBacklinks: true })]),
   obsidian_save_journal_alerts: () => both([{}], []),
@@ -548,4 +552,6 @@ for (const family of ["asset_import", "bases_config_patch", "bases_create", "bas
   "obsidian_frontmatter_patch", "obsidian_note_create", "obsidian_note_delete", "obsidian_note_move", "obsidian_note_replace", "obsidian_text_patch"])
   PROBES[`${family}_status`] = PROBES[`${family}_apply`] = PROBES[`${family}_recover`] = "sealed-plan";
 PROBES.asset_import_plan = "headless-asset";
+// Undo works on what this server wrote before: scripts/test-undo.mjs, sections "closed-…", writes, closes the folder, then asks.
+PROBES.obsidian_undo_plan = PROBES.obsidian_undo_apply = "undo-suite";
 for (const name of ["external_move_status", "external_move_apply", "external_move_rollback"]) PROBES[name] = "sealed-plan";

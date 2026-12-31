@@ -76,6 +76,7 @@ import {
   createdFileObservation,
 } from "../../../services/operations/administrativeClosure.js";
 import { UnsettledOperationObserver } from "../../../services/operations/unsettledOperationObserver.js";
+import { deniedFolders } from "../../../services/deniedFolders.js";
 import { NOTE_CREATE_PREFIX } from "../../../services/noteCreateContract.js";
 import { NATIVE_MOVE_PREFIX, isCanvasPath, verifyNativeMovePreflight } from "../../../services/nativeNoteMoveContract.js";
 import type { EffectFenceResolveRequest } from "../../../services/obsidianRestAPI/types.js";
@@ -1592,7 +1593,8 @@ export function createGovernedNoteReplaceRuntime(
 
   // Without Obsidian nothing can be undone yet, so no text is kept.
   const undoRecorder = planner ? undefined : new UndoRecorder(undoFileOf(journalPath),
-    { retentionDays: config.obsidianUndoRetentionDays, maxBytes: config.obsidianUndoMaxBytes });
+    { retentionDays: config.obsidianUndoRetentionDays, maxBytes: config.obsidianUndoMaxBytes },
+    (path) => deniedFolders().denies(path), deniedFolders().active);
   const journal = new ObsidianNoteReplaceJournal(
     journalPath,
     { executionLeaseMs: config.obsidianNoteReplaceExecutionLeaseMs, plannedRetentionMs: config.obsidianPlannedRetentionMs,

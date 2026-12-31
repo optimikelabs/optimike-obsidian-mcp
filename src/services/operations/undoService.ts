@@ -1,4 +1,5 @@
 import { config } from "../../config/index.js";
+import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
 import { maskedLinksSha256 } from "./linkForms.js";
 import { MOVE_BATCH_PREFIX, RUN_PREFIXES, UNDO_CONTRACT_VERSION, UNDO_PREFIX, type RunView, type Step, type UndoReasonCode } from "./undoContract.js";
 import { isUnavailable, reasonOf, type UndoEngine } from "./undoEngine.js";
@@ -193,6 +194,8 @@ export class UndoService {
     for (const change of this.store.changes()) {
       if (change.seq <= seq || found.length >= 10) break;
       if (change.outcome === "not_applied" || !pathsOf(change).some((path) => paths.includes(path))) continue;
+      // A change that also touched a closed folder is not told: undoing it would be refused too.
+      if (pathsOf(change).some((path) => this.recorder.isDenied(path))) continue;
       const run = change.runId === null ? undefined : this.store.getRun(change.runId);
       const reference = run ? RUN_PREFIXES[run.kind] + run.runId : change.changeRef ?? change.tool;
       if (!found.includes(reference) && !this.undoneBy(reference)) found.push(reference);
@@ -251,6 +254,7 @@ export class UndoService {
         this.granted(status, "create", change);
         if (capability(status, "create")?.restore !== true) refuse("undo_bridge_update_required");
         if (now) refuse("undo_path_taken", { path });
+        assertNoTemplateCodeCopied(this.store.imageText(change.operationId, path) ?? "");
         await this.checkRecreate(path);
         steps.push({ type: "recreate", path, operationId: change.operationId });
         warnings.push({ code: "file_dates_not_restored", paths: [path] }, { code: "copy_stays_in_trash", paths: [path] });

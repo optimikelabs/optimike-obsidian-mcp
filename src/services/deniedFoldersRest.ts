@@ -133,6 +133,8 @@ async function neighbourhood<T>(request: AxiosRequestConfig, send: Send): Promis
     if (namesDeniedPath(answer, NEIGHBOUR_KEYS)) refuse();
     return answer;
   } catch (error) {
+    // The file in the way of a move is named by the bridge in its refusal.
+    if (error instanceof McpError && typeof error.details?.blockingPath === "string" && !visible(error.details.blockingPath)) refuse();
     if (!(error instanceof McpError) || error.details?.reasonCode !== "note_has_backlinks") throw error;
     const links = await noteLinks({
       method: "POST", url: `${ATOMIC}/notes/links`, data: { contractVersion: 1, path: body.path, limit: LINKS_LIMIT },
@@ -174,6 +176,13 @@ export async function guardObsidianRequest<T>(request: AxiosRequestConfig, send:
   if ((pathname === "/bases" && method === "POST") || BODY_PATH_ROUTES.has(pathname)) {
     assertAllowed(data?.path);
     return send<T>(request);
+  }
+  if (pathname === `${ATOMIC}/notes/links/resolve`) {
+    // Asked by undo about the links of an open note. One that leads to a closed note reads like one that leads nowhere.
+    assertAllowed(data?.path);
+    const answer = await send<{ targets?: unknown }>(request);
+    return (Array.isArray(answer?.targets)
+      ? { ...answer, targets: answer.targets.map(target => typeof target === "string" && !visible(target) ? null : target) } : answer) as T;
   }
   if (pathname === `${ATOMIC}/notes/links`) {
     assertAllowed(data?.path);

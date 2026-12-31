@@ -47,6 +47,11 @@ export function templateCodeRefusal(): McpError {
   return new McpError(BaseErrorCode.FORBIDDEN, "Template code is not written while folders are closed.", { reasonCode: DENIED_FOLDERS_TEMPLATE_CODE });
 }
 
+/** Obsidian tells its plugins when a note is created, and Templater can run what the new note holds. */
+export function assertNoTemplateCodeCopied(text: string): void {
+  if (deniedFolders().active && text.includes("<%")) throw templateCodeRefusal();
+}
+
 export function isDeniedFolderRefusal(error: unknown): error is McpError {
   return error instanceof McpError &&
     (error.details?.reasonCode === DENIED_FOLDER || error.details?.reasonCode === DENIED_FOLDER_MISSING);

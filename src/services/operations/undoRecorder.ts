@@ -49,10 +49,11 @@ export class UndoRecorder implements ChangeRecorder {
   readonly enabled: boolean;
 
   constructor(private readonly file: string, private readonly options: UndoStoreOptions,
-    private readonly denied: (path: string) => boolean = () => false) {
+    private readonly denied: (path: string) => boolean = () => false, deniesSome = false) {
     this.enabled = options.retentionDays > 0;
     // Erase what the settings no longer allow to keep, even if nothing is written today.
     try { this.store.forget(this.denied); } catch (error) { this.warn("undoStoreOpen", error); }
+    if (deniesSome) try { this.store.eraseDamaged(); } catch (error) { this.warn("undoStoreErase", error); }
     if (this.enabled) this.purgeLater(PURGE_CHECK_MS);
   }
 

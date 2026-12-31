@@ -41,7 +41,7 @@ export const DENIED_FOLDER_RULES: Readonly<Record<string, DeniedFolderRule>> = {
   ...each("checked", lifecycle(`
     obsidian_text_patch obsidian_frontmatter_patch obsidian_note_replace obsidian_note_create obsidian_note_delete
     obsidian_note_move bases_formula_patch bases_config_patch bases_create obsidian_canvas_patch
-    obsidian_canvas_create asset_import`, "plan apply status")),
+    obsidian_canvas_create asset_import obsidian_undo`, "plan apply status")),
   ...each("checked", lifecycle(`
     obsidian_text_patch obsidian_frontmatter_patch obsidian_note_replace bases_formula_patch bases_config_patch
     obsidian_canvas_patch`, "recover")),

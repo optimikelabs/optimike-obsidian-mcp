@@ -95,7 +95,17 @@ Ils sont compressés, **pas chiffrés** : qui peut lire ce fichier peut lire l�
 ### Quand le disque est plein ou le fichier abîmé
 
 - **Disque plein.** Toute écriture gouvernée est refusée avec `disk_full` quand le serveur ne peut plus écrire ses propres fichiers, annulation active ou non : rien n’a été écrit dans le coffre. Si le disque se remplit juste après l’écriture, la réponse est `disk_full_after_write`, ou un reçu inachevé : libérer de la place, puis lire l’état de l’opération. Un serveur ne peut pas démarrer sur un disque plein ; stderr nomme la cause.
-- **Fichier abîmé.** Le serveur le rouvre, et si le dommage est toujours là, il commence un nouveau fichier à côté (`….sqlite.r2`). Votre écriture passe. Sa réponse et la liste portent un `undoNotice` : les changements d’avant ne sont plus annulables. Le fichier abîmé est effacé quand ses textes ont dépassé la durée de garde. Un lot de déplacements en cours est expliqué dans [native note move](native-note-move-m3.md#several-notes-behind-one-plan).
+- **Fichier abîmé.** Le serveur le rouvre, et si le dommage est toujours là, il commence un nouveau fichier à côté (`….sqlite.r2`). Votre écriture passe. Sa réponse et la liste portent un `undoNotice` : les changements d’avant ne sont plus annulables. Le fichier abîmé est effacé quand ses textes ont dépassé la durée de garde, ou au démarrage suivant quand [un dossier est interdit à l’IA](#avec-un-dossier-interdit-à-lia). Un lot de déplacements en cours est expliqué dans [native note move](native-note-move-m3.md#several-notes-behind-one-plan).
+
+### Avec un dossier interdit à l’IA
+
+[`OBSIDIAN_DENIED_FOLDERS`](denied-folders.fr.md) ferme aussi ce que l’annulation a gardé.
+
+- **Quand le serveur démarre avec ce réglage**, il oublie chaque texte, chaque changement et chaque plan de ces dossiers. Rouvrir le dossier plus tard ne les ramène pas : ces changements ne sont plus annulables.
+- **Les changements de ces notes ne sont pas listés**, et en demander un donne `undo_not_recorded`, comme pour un changement jamais enregistré. Un lot ou une annulation qui touche aussi une note fermée ne peut plus être lu ni repris.
+- **Une note supprimée qui contient `<%` n’est pas rendue** (`denied_folders_template_code`) : la rendre crée une note, et Templater pourrait l’exécuter. La sortir de la corbeille dans Obsidian.
+- **Un fichier abîmé part tout de suite**, sans attendre la durée de garde, car il peut contenir des textes que le serveur ne sait plus retrouver. Si un autre serveur le tient, celui-ci réessaie chaque heure. L’`undoNotice` reste affiché pendant la durée de garde. Il n’y a alors plus rien à réparer à la main.
+- **Ce n’est pas un effacement sécurisé.** Les fichiers sont supprimés, pas réécrits : un SSD, une sauvegarde Time Machine ou un instantané peut garder une copie plus ancienne. Pour un texte qui doit disparaître, il faut effacer cette copie aussi.
 
 ## Où c’est disponible
 

@@ -4,8 +4,9 @@ import { isolatedStateDirectory } from "./test-support/isolated-state.mjs";
 import { damage } from "./test-support/damaged-database.mjs";
 import { sha256, startServer, UndoVault } from "./test-support/undo-vault.mjs";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -1102,6 +1103,216 @@ sections.disk = async () => {
   assert.equal((await t.apply(moved)).state, "done", "room again: the undo goes on without a restart");
   assert.deepEqual(t.vault.bytes(), Object.fromEntries(Object.entries(notes).sort()));
   await t.end();
+};
+
+// --- Folders closed to the AI (OBSIDIAN_DENIED_FOLDERS): undo and batches never give back a text, a title or a path of theirs --
+const closedSetup = async (name) => {
+  const t = await setup(name), root = path.join(isolatedStateDirectory, `vault-${name}-${process.pid}`);
+  for (const folder of ["Privé", "Notes"]) mkdirSync(path.join(root, folder), { recursive: true });
+  t.shut = { OBSIDIAN_VAULT: root, OBSIDIAN_DENIED_FOLDERS: "Privé" };
+  /** The server starts again, with the folder closed. */
+  t.close = async () => { await t.server.close(); await t.start(t.shut); };
+  t.silent = (answer, label) => assert.doesNotMatch(JSON.stringify(answer), /Priv|intime|Journal/u, label);
+  return t;
+};
+const batch = (...moves) => ({ moves: moves.map(([sourcePath, destinationPath]) => ({ sourcePath, destinationPath })) });
+
+// The three tools answer, and only about the open notes: whatever was kept or planned before the folder was closed.
+sections["closed-tools"] = async () => {
+  const t = await closedSetup("closed-tools");
+  t.reset({ "Notes/Ouverte.md": "un\n", "Notes/A.md": "a\n", "Notes/B.md": "b\n", "Privé/Journal.md": "phrase intime [[A]]\n" }, ["Notes", "Privé"]);
+  const closed = await t.server.write("obsidian_text_patch", { path: "Privé/Journal.md", ...patch("intime", "intime et longue") });
+  const open = await t.server.write("obsidian_text_patch", { path: "Notes/Ouverte.md", ...patch("un", "deux") });
+  const planned = await t.plan(closed.planRef);
+  // This batch only cites a note of the folder: its path is in what the plan announces.
+  const cited = await t.server.call("obsidian_note_move_plan", { ...batch(["Notes/A.md", "Notes/A2.md"], ["Notes/B.md", "Notes/B2.md"]), idempotencyKey: randomUUID() });
+  assert.ok(cited.affectedPaths.includes("Privé/Journal.md"), JSON.stringify(cited));
+  await t.close();
+  const file = new DatabaseSync(t.server.undoFile, { readOnly: true });
+  assert.deepEqual(["runs", "changes", "images"].filter((table) => JSON.stringify(file.prepare(`SELECT * FROM ${table}`).all()).includes("Journal")), [], "forgotten at the start");
+  file.close();
+  const list = await t.server.call("obsidian_undo_status", {});
+  assert.deepEqual([list.isError, list.changes?.map((change) => change.changeRef)], [false, [open.planRef]], JSON.stringify(list));
+  for (const [label, answer, reason] of [["batch", await t.server.call("obsidian_note_move_status", { planRef: cited.planRef }), "undo_plan_unavailable"], ["plan", await t.plan(closed.planRef), "undo_not_recorded"],
+    ["same key", await t.plan(closed.planRef, planned.key), "undo_not_recorded"],
+    ["status", await t.server.call("obsidian_undo_status", { planRef: planned.planRef }), "undo_plan_unavailable"],
+    ["path", await t.server.call("obsidian_undo_status", { path: "Privé/Journal.md" }), "denied_folder"], ["apply", await t.apply(planned), "undo_plan_unavailable"]]) {
+    assert.equal(answer.error?.details?.reasonCode, reason, `${label}: ${JSON.stringify(answer)}`);
+    t.silent(answer, label);
+  }
+  await t.undo(open.planRef);
+  assert.deepEqual([t.vault.notes.get("Notes/Ouverte.md"), t.vault.notes.get("Privé/Journal.md")], ["un\n", "phrase intime et longue [[A]]\n"]);
+  await t.end();
+};
+
+// Closed while this server runs with another one that still sees everything: what the other one records is not told either.
+sections["closed-later"] = async () => {
+  const t = await closedSetup("closed-later");
+  t.reset({ "Notes/Ouverte.md": "un\n", "Notes/A.md": "a\n", "Notes/B.md": "b\n", "Privé/Journal.md": "phrase intime [[A]]\n" }, ["Notes", "Privé"]);
+  await t.close();
+  const other = await startServer(t.vault, { name: t.name });
+  const edit = await t.server.write("obsidian_text_patch", { path: "Notes/Ouverte.md", ...patch("un", "deux") });
+  await other.write("obsidian_note_move", { sourcePath: "Notes/Ouverte.md", destinationPath: "Privé/Ouverte.md" });
+  const refusal = await t.refused(edit.planRef, "undo_note_missing");
+  assert.equal(refusal.details.laterChanges, undefined, JSON.stringify(refusal));
+  t.silent(refusal, "laterChanges");
+
+  // A batch planned by the other server with a citing note that is closed here: its path is in what the plan announces.
+  const moves = batch(["Notes/A.md", "Notes/A2.md"], ["Notes/B.md", "Notes/B2.md"]), key = randomUUID();
+  const planned = await other.call("obsidian_note_move_plan", { ...moves, idempotencyKey: key });
+  assert.ok(planned.affectedPaths.includes("Privé/Journal.md"), JSON.stringify(planned));
+  t.vault.allow.move = false;
+  assert.equal((await other.call("obsidian_note_move_apply", { planRef: planned.planRef, idempotencyKey: key })).state, "stopped");
+  t.vault.allow.move = true;
+  for (const [label, answer] of [["plan", await t.server.call("obsidian_note_move_plan", { ...moves, idempotencyKey: key })],
+    ["status", await t.server.call("obsidian_note_move_status", { planRef: planned.planRef })],
+    ["apply", await t.server.call("obsidian_note_move_apply", { planRef: planned.planRef, idempotencyKey: key })]]) {
+    assert.equal(answer.error?.details?.reasonCode, "undo_plan_unavailable", `${label}: ${JSON.stringify(answer)}`);
+    t.silent(answer, label);
+  }
+  assert.ok(t.vault.notes.has("Notes/A.md"));
+  await other.close();
+  await t.end();
+};
+
+// The Bridge names the file that stands in the way of a move: not when it is closed, neither for one note nor for a batch.
+sections["closed-blocking"] = async () => {
+  const t = await closedSetup("closed-blocking"), route = t.vault.route.bind(t.vault);
+  let blocking;
+  t.vault.route = (method, url, body) => {
+    if (blocking && url.pathname.endsWith("/native-note-move/preflight") && body.sourcePath === "Notes/A.md")
+      throw Object.assign(new Error("x"), { status: 409, code: "native_move_rejected", reasonCode: "note_being_edited", blockingPath: blocking });
+    return route(method, url, body);
+  };
+  t.reset({ "Notes/A.md": "a\n", "Notes/B.md": "b\n", "Notes/C.md": "c\n" }, ["Notes", "Privé"]);
+  await t.close();
+  const one = { sourcePath: "Notes/A.md", destinationPath: "Notes/A2.md" }, two = batch(["Notes/A.md", "Notes/A2.md"], ["Notes/B.md", "Notes/B2.md"]);
+  const ask = (args) => t.server.call("obsidian_note_move_plan", { ...args, idempotencyKey: randomUUID() });
+  blocking = "Notes/C.md";
+  assert.equal((await ask(two)).error.details.items[0].blockingPath, "Notes/C.md", "an open file is still named");
+  blocking = "Privé/Journal.md";
+  const single = await ask(one), several = await ask(two);
+  assert.equal(single.error.details.reasonCode, "denied_folder", JSON.stringify(single));
+  assert.deepEqual([several.error.details.reasonCode, several.error.details.items], ["move_batch_refused", [{ index: 0, reasonCode: "denied_folder" }]], JSON.stringify(several));
+  for (const answer of [single, several]) t.silent(answer, "blockingPath");
+  // The same during the execution, after a plan that nothing stopped.
+  blocking = undefined;
+  const key = randomUUID(), plan = await t.server.call("obsidian_note_move_plan", { ...two, idempotencyKey: key });
+  blocking = "Privé/Journal.md";
+  const stopped = await t.server.call("obsidian_note_move_apply", { planRef: plan.planRef, idempotencyKey: key });
+  assert.deepEqual([stopped.state, stopped.steps?.[0].reasonCode, stopped.steps?.[0].blockingPath], ["stopped", "denied_folder", undefined], JSON.stringify(stopped));
+  t.silent(stopped, "stopped batch");
+  // Stopped by another server, which sees everything and wrote the path down.
+  blocking = undefined;
+  const other = await startServer(t.vault, { name: t.name }), otherKey = randomUUID();
+  const shared = await other.call("obsidian_note_move_plan", { ...two, idempotencyKey: otherKey });
+  blocking = "Privé/Journal.md";
+  const told = await other.call("obsidian_note_move_apply", { planRef: shared.planRef, idempotencyKey: otherKey });
+  assert.equal(told.steps[0].blockingPath, "Privé/Journal.md", JSON.stringify(told));
+  const seen = await t.server.call("obsidian_note_move_status", { planRef: shared.planRef });
+  assert.deepEqual([seen.state, seen.steps?.[0].reasonCode, seen.steps?.[0].blockingPath], ["stopped", "move_note_being_edited", undefined], JSON.stringify(seen));
+  t.silent(seen, "batch of another server");
+  await other.close();
+  await t.end();
+};
+
+// Giving a deleted note back creates it: Templater could run what it holds, with access to the closed notes.
+sections["closed-template"] = async () => {
+  const t = await closedSetup("closed-template"), code = "avant <% tp.file.include('[[Journal]]') %>\n";
+  t.reset({ "Notes/Modèle.md": code, "Notes/Autre.md": code, "Notes/Simple.md": "texte\n" }, ["Notes", "Privé"]);
+  const gone = {};
+  for (const name of ["Modèle", "Autre", "Simple"]) gone[name] = await t.server.write("obsidian_note_delete", { path: `Notes/${name}.md`, acknowledgeBacklinks: false });
+  // Planned while nothing was closed, executed after.
+  const before = await t.plan(gone.Autre.planRef);
+  assert.equal(before.state, "planned", JSON.stringify(before));
+  await t.close();
+  const refusal = await t.refused(gone.Modèle.planRef, "denied_folders_template_code");
+  assert.match(refusal.message, /Templater/u);
+  const stopped = await t.apply(before);
+  assert.deepEqual([stopped.state, stopped.steps?.[0].reasonCode, t.vault.notes.has("Notes/Autre.md")], ["stopped", "denied_folders_template_code", false], JSON.stringify(stopped));
+  await t.undo(gone.Simple.planRef);
+  assert.equal(t.vault.notes.get("Notes/Simple.md"), "texte\n");
+  // Nothing closed: given back as it was.
+  await t.server.close();
+  await t.start();
+  await t.undo(gone.Modèle.planRef);
+  assert.equal(t.vault.notes.get("Notes/Modèle.md"), code);
+  await t.end();
+};
+
+// The links of an open note are still resolved by Obsidian: a citing note comes back to the byte.
+sections["closed-links"] = async () => {
+  const t = await closedSetup("closed-links");
+  t.reset({ "Notes/A.md": "a\n", "Notes/Lien.md": "voir [[A]] et [[Journal]]\n", "Privé/Journal.md": "phrase intime\n" }, ["Notes", "Privé"]);
+  await t.close();
+  const before = t.vault.bytes(), moved = await t.server.call("obsidian_note_move_plan", { sourcePath: "Notes/A.md", destinationPath: "Notes/Autre nom.md", idempotencyKey: randomUUID() });
+  assert.equal(moved.error?.details?.reasonCode, "denied_folder", "the citing note names a closed one: this move is refused");
+  t.silent(moved, "citing note");
+  t.vault.set("Notes/Lien.md", "voir [[A]]\n");
+  before["Notes/Lien.md"] = "voir [[A]]\n";
+  const again = await t.server.write("obsidian_note_move", { sourcePath: "Notes/A.md", destinationPath: "Notes/Autre nom.md" });
+  t.vault.linkFormat = "absolute"; // Obsidian will repair the link in another spelling.
+  const view = await t.undo(again.planRef);
+  assert.deepEqual([view.exactNotes, view.linksRepairedOnly], [2, []], JSON.stringify(view));
+  assert.deepEqual(t.vault.bytes(), before);
+  await t.end();
+
+  // What the guard hands over: a target in the folder reads like no target at all, and a closed note is not asked about.
+  const ask = `import { configureDeniedFolders } from "./dist/services/deniedFolders.js";
+    import { guardObsidianRequest as guard } from "./dist/services/deniedFoldersRest.js";
+    configureDeniedFolders(process.env.OBSIDIAN_DENIED_FOLDERS, process.env.OBSIDIAN_VAULT);
+    const url = "/extensions/obsidian-atomic-write-bridge/notes/links/resolve";
+    const send = async () => ({ contractVersion: 1, targets: ["Notes/A.md", "Privé/Journal.md", null] });
+    const one = await guard({ method: "POST", url, data: { path: "Notes/Lien.md", links: [] } }, send);
+    const other = await guard({ method: "POST", url, data: { path: "Privé/Journal.md", links: [] } }, send).catch((error) => error.details.reasonCode);
+    console.log(JSON.stringify([one.targets, other]));`;
+  const said = execFileSync(process.execPath, ["--input-type=module", "-e", ask], { encoding: "utf8", windowsHide: true,
+    env: { ...process.env, ...t.shut, OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: "http://127.0.0.1:1" } });
+  assert.deepEqual(JSON.parse(said.trim().split("\n").at(-1)), [["Notes/A.md", null, null], "denied_folder"]);
+};
+
+// A damaged file may hold texts that cannot be found again: with a folder closed it leaves at the start, and the loss is still told.
+sections["closed-damaged"] = async () => {
+  Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: "http://127.0.0.1:1" });
+  const { UndoRecorder } = await import("../dist/services/operations/undoRecorder.js");
+  let now = Date.now();
+  const options = { retentionDays: 30, maxBytes: 1e9, now: () => now }, denied = (note) => note.startsWith("Privé/");
+  const make = (name) => {
+    const file = `${isolatedStateDirectory}/closed-${name}-${process.pid}.sqlite`, recorder = new UndoRecorder(file, options);
+    for (let i = 0; i < 40; i++) recorder.prepare({ operationId: randomUUID(), changeRef: `r${i}`, kind: "edit", tool: "t", path: "Privé/Journal.md", bindingFingerprint: "b", dateKeys: [] },
+      [{ path: "Privé/Journal.md", text: `phrase intime ${randomBytes(200).toString("hex")}`, role: "self" }]);
+    recorder.close();
+    damage(file);
+    for (const suffix of ["-wal", "-shm"]) writeFileSync(file + suffix, "");
+    return file;
+  };
+  const left = (file) => ["", "-wal", "-shm"].filter((suffix) => existsSync(file + suffix));
+
+  const usual = make("open"), open = new UndoRecorder(usual, options);
+  assert.ok(left(usual).includes(""), "without a closed folder, the damaged file stays for its time");
+  open.close();
+  const file = make("shut"), shut = new UndoRecorder(file, options, denied, true);
+  assert.deepEqual([left(file), existsSync(`${file}.r2`)], [[], true]);
+  assert.equal(shut.store.earlierLost, true, "the loss is told although the file is gone");
+  shut.close();
+  const next = new UndoRecorder(file, options, denied, true);
+  assert.deepEqual([next.store.earlierLost, existsSync(`${file}.r2`)], [true, true], "and after a restart");
+  now += 31 * 86_400_000;
+  next.store.purgeIfDue();
+  assert.equal(next.store.earlierLost, false, "until every change of that time is too old anyway");
+  next.close();
+
+  // Another server holds the file. Windows refuses to erase it: the hourly purge does it later.
+  const held = make("held"), holder = new DatabaseSync(held, { readOnly: true });
+  const waiting = new UndoRecorder(held, options, denied, true);
+  if (process.platform === "win32") assert.ok(left(held).includes(""), "held");
+  assert.equal(waiting.store.earlierLost, true);
+  holder.close();
+  now += 61 * 60 * 1000;
+  waiting.store.purgeIfDue();
+  assert.deepEqual(left(held), []);
+  assert.equal(waiting.store.earlierLost, true);
+  waiting.close();
 };
 
 for (const name of wanted.length ? wanted : Object.keys(sections)) {

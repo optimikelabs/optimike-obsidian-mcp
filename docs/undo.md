@@ -95,7 +95,17 @@ They are compressed, **not encrypted**: whoever can read this file can read the 
 ### When the disk is full or the file is damaged
 
 - **Full disk.** Every governed write is refused with `disk_full` when the server can no longer write its own files, undo on or off: nothing was written in the vault. If the disk fills up just after the write, the answer is `disk_full_after_write`, or a receipt that is not finished: free some space, then read the status of the operation. A server cannot start on a full disk; stderr names the cause.
-- **Damaged file.** The server opens it again, and if the damage is still there it starts a new file next to it (`….sqlite.r2`). Your write goes through. Its answer and the list carry an `undoNotice`: the changes made before can no longer be undone. The damaged file is erased once its texts are past the retention time. A batch of moves in progress is explained in [native note move](native-note-move-m3.md#several-notes-behind-one-plan).
+- **Damaged file.** The server opens it again, and if the damage is still there it starts a new file next to it (`….sqlite.r2`). Your write goes through. Its answer and the list carry an `undoNotice`: the changes made before can no longer be undone. The damaged file is erased once its texts are past the retention time, or at the next start when [a folder is closed to the AI](#with-a-folder-closed-to-the-ai). A batch of moves in progress is explained in [native note move](native-note-move-m3.md#several-notes-behind-one-plan).
+
+### With a folder closed to the AI
+
+[`OBSIDIAN_DENIED_FOLDERS`](denied-folders.md) also closes what undo kept.
+
+- **When the server starts with the setting**, it forgets every text, change and plan of these folders. Opening the folder again later does not bring them back: those changes can no longer be undone.
+- **The changes of these notes are not listed**, and asking for one gives `undo_not_recorded`, as for a change that was never recorded. A batch or an undo that also touches a closed note can no longer be read or continued.
+- **A deleted note that contains `<%` is not given back** (`denied_folders_template_code`): giving it back creates a note, and Templater could run it. Take it out of the trash in Obsidian.
+- **A damaged file leaves at once**, not after the retention time, because it may hold texts that the server can no longer find. If another server holds it, this one tries again every hour. The `undoNotice` stays for the retention time. There is then nothing left to repair by hand.
+- **This is not a secure erase.** The files are deleted, not overwritten: an SSD, a Time Machine backup or a snapshot can keep an older copy. For a text that must disappear, that copy has to be erased too.
 
 ## Where it is available
 

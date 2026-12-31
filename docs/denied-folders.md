@@ -20,7 +20,7 @@ Without the setting, nothing changes. `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` keeps it
 
 - **Answers without the closed notes**: search, lists, links, tasks and the state of the server give none of their text, titles, paths, tags or properties, and do not count them. The exceptions are in [What the setting does not protect](#what-the-setting-does-not-protect). Bases cannot be queried while a folder is closed: see [What stops working](#what-stops-working-while-a-folder-is-closed).
 - **A clear refusal** when it asks for the folder itself: `reasonCode: "denied_folder"`. The answer is the same for a note that exists and for one that does not. It does confirm that some folder is closed.
-- **No write inside**, and no move into or out of the folder. A plan prepared before the folder was closed can no longer be read, applied or recovered.
+- **No write inside**, and no move into or out of the folder. A plan prepared before the folder was closed can no longer be read, applied or recovered, and the changes made in the folder can no longer be [undone](undo.md#with-a-folder-closed-to-the-ai).
 
 Letter case, Unicode forms, `..`, backslashes, trailing dots, symbolic links and junctions do not open the folder. On Linux, folders whose names differ only by case are closed together.
 
@@ -52,7 +52,7 @@ Some answers are computed by Obsidian or Operon over the whole vault and cannot 
 - **Bases cannot be queried**: `bases_query`, `bases_check` and `bases_rows_patch_*`. Obsidian computes the filters, formulas and sorts of a Base on every note, the closed ones included, before this server could remove a row; a result, a count or a warning can then hold what it read there. The AI can still search and read the open notes, read the text of a Base (`bases_get_schema`), edit it, and change the properties of a note. Without Obsidian, `bases_query` answers as before: this server sets the closed notes aside before it computes;
 - `obsidian_save_journal_alerts`;
 - `operon_query_saved_filter`, `operon_find_tasks`, `operon_resolve_task`, `operon_get_relationships`, `operon_build_context`, `operon_get_timer_state`, `operon_get_diagnostics`, `operon_validate`, `operon_list_pending_recoveries`, `operon_recover_mutation`, `operon_create_periodic_task`, `operon_update_periodic_scheduling`;
-- writing a text that contains `<%`, the start of a Templater command (`denied_folders_template_code`): when it is set to run on new notes, this plugin could copy a closed note there;
+- writing a text that contains `<%`, the start of a Templater command (`denied_folders_template_code`): when it is set to run on new notes, this plugin could copy a closed note there. [Undo](undo.md#with-a-folder-closed-to-the-ai) refuses in the same way to give back a deleted note that contains it;
 - reading or listing a hidden folder of the vault (`.obsidian`, `.trash`, `.smart-env`…), external roots included: Obsidian and its plugins keep titles and deleted notes there;
 - targeting the active note or a periodic note of Obsidian: name the note by its path;
 - moving or deleting an open note that is linked with a closed one, because Obsidian would rewrite or break the closed note, and changing an Operon task related to a closed one. These refusals reveal that such a link exists, not which note it is;

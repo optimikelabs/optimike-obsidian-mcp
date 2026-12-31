@@ -20,7 +20,7 @@ Sans ce réglage, rien ne change. `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` garde son se
 
 - **Des réponses sans les notes fermées** : la recherche, les listes, les liens, les tâches et l’état du serveur n’en donnent ni le texte, ni les titres, ni les chemins, ni les étiquettes, ni les propriétés, et ne les comptent pas. Les exceptions sont dans [Ce que le réglage ne protège pas](#ce-que-le-réglage-ne-protège-pas). Les Bases ne s’interrogent pas tant qu’un dossier est fermé : voir [Ce qui s’arrête](#ce-qui-sarrête-tant-quun-dossier-est-fermé).
 - **Un refus clair** quand elle demande le dossier lui-même : `reasonCode: "denied_folder"`. La réponse est la même pour une note qui existe et pour une note qui n’existe pas. Elle confirme en revanche qu’un dossier est fermé.
-- **Aucune écriture dedans**, et aucun déplacement vers ce dossier ou depuis ce dossier. Un plan préparé avant la fermeture ne peut plus être lu, appliqué ni repris.
+- **Aucune écriture dedans**, et aucun déplacement vers ce dossier ou depuis ce dossier. Un plan préparé avant la fermeture ne peut plus être lu, appliqué ni repris, et les changements faits dans le dossier ne sont plus [annulables](undo.fr.md#avec-un-dossier-interdit-à-lia).
 
 La casse, les formes Unicode, `..`, les barres inversées, les points en fin de nom, les liens symboliques et les jonctions n’ouvrent pas le dossier. Sous Linux, des dossiers dont les noms ne diffèrent que par la casse sont fermés ensemble.
 
@@ -52,7 +52,7 @@ Certaines réponses sont calculées par Obsidian ou Operon sur tout le coffre et
 - **les Bases ne s’interrogent pas** : `bases_query`, `bases_check` et `bases_rows_patch_*`. Obsidian calcule les filtres, les formules et les tris d’une Base sur toutes les notes, fermées comprises, avant que ce serveur puisse en retirer une ligne ; un résultat, un compte ou un avertissement peut alors contenir ce qu’il y a lu. L’IA peut encore chercher et lire les notes ouvertes, lire le texte d’une Base (`bases_get_schema`), la modifier, et changer les propriétés d’une note. Sans Obsidian, `bases_query` répond comme avant : ce serveur écarte les notes fermées avant de calculer ;
 - `obsidian_save_journal_alerts` ;
 - `operon_query_saved_filter`, `operon_find_tasks`, `operon_resolve_task`, `operon_get_relationships`, `operon_build_context`, `operon_get_timer_state`, `operon_get_diagnostics`, `operon_validate`, `operon_list_pending_recoveries`, `operon_recover_mutation`, `operon_create_periodic_task`, `operon_update_periodic_scheduling` ;
-- écrire un texte qui contient `<%`, le début d’une commande de Templater (`denied_folders_template_code`) : réglé pour s’exécuter à la création d’une note, ce plugin pourrait y copier une note fermée ;
+- écrire un texte qui contient `<%`, le début d’une commande de Templater (`denied_folders_template_code`) : réglé pour s’exécuter à la création d’une note, ce plugin pourrait y copier une note fermée. L’[annulation](undo.fr.md#avec-un-dossier-interdit-à-lia) refuse de même de rendre une note supprimée qui en contient ;
 - lire ou lister un dossier caché du coffre (`.obsidian`, `.trash`, `.smart-env`…), racines externes comprises : Obsidian et ses extensions y gardent des titres et des notes supprimées ;
 - viser la note active ou une note périodique d’Obsidian : nommer la note par son chemin ;
 - déplacer ou supprimer une note ouverte liée à une note fermée, car Obsidian réécrirait ou casserait la note fermée, et modifier une tâche Operon en relation avec une tâche fermée. Ces refus révèlent qu’un tel lien existe, pas de quelle note il s’agit ;

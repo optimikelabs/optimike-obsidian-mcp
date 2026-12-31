@@ -89,7 +89,7 @@ const assertNoBaseComputed = (obsidian) =>
  * its name to PATH_ARGUMENTS in deniedFoldersGate.ts instead.
  */
 const NOT_A_PATH = new Set(`
-  idempotencyKey planRef planRefs planId planDigest recoveryRef cursor
+  idempotencyKey planRef planRefs changeRef planId planDigest recoveryRef cursor
   expectedBeforeSha256 expectedSha256 expectedRevision expectedLine expectedDestructiveVaultAttestation
   operonId operonIds expectedOperonId parentOperonId rootOperonId parentTask blocking blockedBy
   statusId statusIds statuses priorityId priorityIds priorities pipelineIds pipelines tiers filterSetId fileTemplateId
@@ -171,6 +171,7 @@ const parts = {
         { query: ".", useRegex: true, maxMatchesPerFile: 1 }, { query: "commun", searchInPath: "Clients" }]) {
         const answer = await server.call("obsidian_global_search", { responseMode: "detailed", ...args });
         assert.equal(answer.isError, false, answer.text);
+        assert.match(answer.text, /Searched the open vault folder/u, "this part must cover the direct reads of the folder");
         assert.deepEqual(leaks(answer.raw.replaceAll(args.query, "")), [], JSON.stringify(args));
         answers.push(answer.raw);
       }
@@ -214,8 +215,8 @@ const parts = {
     let open;
     for (const [name, probe] of Object.entries(PROBES)) {
       if (!name.endsWith("_plan") || typeof probe !== "function" || name.startsWith("external_")) continue;
-      for (const args of probe().denied) {
-        const answer = await server.call(name, args);
+      for (const item of probe().denied) {
+        const args = item.onlyIn ? item.args : item, answer = await server.call(name, args);
         const planRef = /"planRef\\*":\s*\\*"([^"\\]+)/u.exec(answer.raw)?.[1];
         assert.ok(planRef, `${name} accepts this plan without the setting: ${answer.text.slice(0, 400)}`);
         (sealed[name.slice(0, -"_plan".length)] ??= []).push({ planRef, args });
@@ -235,7 +236,8 @@ const parts = {
           if (!tools.has(`${family}_${role}`)) continue;
           const { idempotencyKey } = args, needsKey = tools.get(`${family}_${role}`).required.includes("idempotencyKey");
           const answer = await server.call(`${family}_${role}`, { planRef, ...(needsKey && { idempotencyKey }) });
-          assert.equal(reason(answer), expected, `${family}_${role}: ${answer.text}`);
+          // A batch is kept with the undo texts, which forget the folder when the server starts.
+          assert.equal(reason(answer), args.moves ? "undo_plan_unavailable" : expected, `${family}_${role}: ${answer.text}`);
           assert.deepEqual(leaks(answer.raw), [], `${family}_${role}`);
         }
         assert.equal(reason(await server.call(`${family}_plan`, args)), expected, `${family}_plan replayed`);

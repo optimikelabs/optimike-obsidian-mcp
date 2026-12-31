@@ -288,7 +288,7 @@ export class UndoVault {
         return send(200, result.raw === undefined ? result
           : { content: result.raw, frontmatter: {}, path: result.note, stat: { ctime: 1, mtime: 1, size: Buffer.byteLength(result.raw) }, tags: [] });
       } catch (error) {
-        send(error.status ?? 500, { ok: false, contractVersion: 1, error: { code: error.code ?? "fixture_error", reasonCode: error.reasonCode, message: error.message } });
+        send(error.status ?? 500, { ok: false, contractVersion: 1, error: { code: error.code ?? "fixture_error", reasonCode: error.reasonCode, blockingPath: error.blockingPath, message: error.message } });
       }
     });
     await new Promise((resolve) => this.server.listen(0, "127.0.0.1", resolve));
