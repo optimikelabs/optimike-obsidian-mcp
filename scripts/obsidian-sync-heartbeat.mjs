@@ -20,6 +20,7 @@ async function main() {
     "accept-vault-root": { type: "boolean", default: false },
     "server-copy": { type: "boolean", default: false },
     "max-changes": { type: "string" },
+    "max-new-files": { type: "string" },
     "accept-changes": { type: "string" },
   } });
   if (![values.vault, values.heartbeat, values["ob-cli"]].every(value => value && path.isAbsolute(value))) {
@@ -29,10 +30,10 @@ async function main() {
   if (!/^\d+$/u.test(values["timeout-seconds"]) || timeout < 1 || timeout > 86_400) {
     throw Error("--timeout-seconds must be an integer from 1 to 86400");
   }
-  const copyOptions = ["max-changes", "accept-changes"].filter(name => values[name] !== undefined);
+  const copyOptions = ["max-changes", "max-new-files", "accept-changes"].filter(name => values[name] !== undefined);
   if (copyOptions.length && !values["server-copy"]) throw Error("--" + copyOptions.join(" and --") + " need --server-copy");
-  const [limit, accepted] = [values["max-changes"] ?? "5", values["accept-changes"] ?? "0"].map(value => {
-    if (!/^\d{1,6}$/u.test(value)) throw Error("--max-changes and --accept-changes must be whole numbers");
+  const [limit, newLimit, accepted] = [values["max-changes"] ?? "5", values["max-new-files"] ?? "50", values["accept-changes"] ?? "0"].map(value => {
+    if (!/^\d{1,6}$/u.test(value)) throw Error("--max-changes, --max-new-files and --accept-changes must be whole numbers");
     return Number(value);
   });
   const vault = await realpath(values.vault);
@@ -69,10 +70,14 @@ async function main() {
   let lastSuccessfulPull = null;
   // Root identity at the last successful pass, carried by every later receipt.
   let lastRoot = null;
+  // A merge failed, and ob would now send this copy's version over the other one. Every later receipt says so, until a
+  // server copy pass succeeds, which takes a new state.db.
+  let mergeFailed = false;
   try {
     const previous = JSON.parse(await readFile(filename, "utf8"));
     if (previous.version === 3 && previous.vaultBinding === vaultBinding) {
       if (typeof previous.vaultRoot === "string") lastRoot = previous.vaultRoot;
+      mergeFailed = previous.mergeFailed === true;
       if (previous.clientBinding === clientBinding) lastSuccessfulPull = previous.lastSuccessfulPull ?? null;
     }
   } catch {
@@ -81,7 +86,7 @@ async function main() {
   async function publish(state, heartbeatAt, refusal) {
     const pending = path.join(directory, ".sync-heartbeat-" + randomUUID());
     try {
-      await writeSynced(pending, jsonLine({ version: 3, vaultBinding, clientBinding, vaultRoot: lastRoot, heartbeatAt, state, lastSuccessfulPull, ...refusal && { refusal } }));
+      await writeSynced(pending, jsonLine({ version: 3, vaultBinding, clientBinding, vaultRoot: lastRoot, heartbeatAt, state, lastSuccessfulPull, ...mergeFailed && { mergeFailed }, ...refusal && { refusal } }));
       await rename(pending, filename);
     } finally {
       await rm(pending, { force: true });
@@ -96,11 +101,13 @@ async function main() {
   // Only a bidirectional pass sends anything: pull-only keeps the ordinary guard.
   const serverCopy = values["server-copy"] && client.syncMode === "bidirectional";
   let refusal, detail;
-  if (serverCopy) {
+  if (values["server-copy"] && mergeFailed && existsSync(path.join(stateDirectory(client.vaultId), "state.db"))) {
+    refusal = "server_copy_merge_failed";
+  } else if (serverCopy) {
     // The server writes only while the receipt is "ok": stop it before the copy is read.
     await publish("running", startedAt);
     ({ refusal, detail } = rootChanged ? { refusal: "vault_root_changed" }
-      : await serverCopyRefusal(vault, stateDirectory(client.vaultId), client, { limit, accepted })
+      : await serverCopyRefusal(vault, stateDirectory(client.vaultId), client, { limit, newLimit, accepted })
         .catch(error => ({ refusal: error.refusal ?? (UNREADABLE.includes(error.code) ? "vault_unreadable" : "sync_state_unknown") })) ?? {});
   } else {
     refusal = await guardRefusal(vault, client, rootChanged)
@@ -115,14 +122,14 @@ async function main() {
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   let exitCode;
-  let deletionStopped = false;
+  let stopped;
   // ob can also exit with 0 when a signal stops it early: only "Fully synced" says that a pass is complete, and a
   // signal cancels it, in case a title on several lines held these words.
   let complete = !values["server-copy"];
   try {
     exitCode = await new Promise(resolve => {
       const child = spawn(process.execPath, [cli, "sync", "--path", vault], {
-        stdio: ["ignore", values["server-copy"] ? "pipe" : "ignore", "ignore"], windowsHide: true, signal, killSignal: "SIGKILL",
+        stdio: ["ignore", ...Array(2).fill(values["server-copy"] ? "pipe" : "ignore")], windowsHide: true, signal, killSignal: "SIGKILL",
       });
       let failed = false;
       // ob names each remote deletion just before it sends it, and a server copy expects none.
@@ -130,15 +137,26 @@ async function main() {
       child.stdout?.setEncoding("latin1").on("data", chunk => {
         line += chunk;
         if (/^Deleting remote (?:file|folder)/mu.test(line)) {
-          deletionStopped = true;
+          stopped ??= "server_copy_deletion_stopped";
           child.kill("SIGKILL");
         }
         if (/^Fully synced\n/mu.test(line)) complete = true;
         if (/^Received signal to shut down/mu.test(line)) complete = false;
         line = line.slice(line.lastIndexOf("\n") + 1);
       });
+      // When ob cannot read one of two versions, it says so here, then sends this copy's version over the other one.
+      let errorLine = "";
+      child.stderr?.setEncoding("latin1").on("data", chunk => {
+        errorLine += chunk;
+        if (/^Merge failed/mu.test(errorLine)) {
+          mergeFailed = true;
+          stopped = "server_copy_merge_failed";
+          child.kill("SIGKILL");
+        }
+        errorLine = errorLine.slice(errorLine.lastIndexOf("\n") + 1);
+      });
       child.on("error", () => { failed = true; });
-      child.once("close", code => resolve(failed || deletionStopped || !complete || signal.aborted ? null : code));
+      child.once("close", code => resolve(failed || stopped || !complete || signal.aborted ? null : code));
     });
     if (exitCode === 0 && (await inspect(signal))?.binding !== clientBinding) exitCode = null;
   } finally {
@@ -149,9 +167,10 @@ async function main() {
   if (exitCode === 0) {
     lastSuccessfulPull = { startedAt, completedAt };
     lastRoot = vaultRoot;
+    if (values["server-copy"]) mergeFailed = false;
   }
-  await publish(exitCode === 0 ? "ok" : "error", completedAt, deletionStopped && "server_copy_deletion_stopped");
-  if (deletionStopped) throw Error("Sync pass stopped: server_copy_deletion_stopped");
+  await publish(exitCode === 0 ? "ok" : "error", completedAt, stopped);
+  if (stopped) throw Error("Sync pass stopped: " + stopped);
   if (exitCode !== 0) throw Error("Obsidian Sync did not complete successfully");
 }
 

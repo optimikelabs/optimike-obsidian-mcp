@@ -27,12 +27,13 @@ const cli = path.join(scratch, "fake-ob.mjs");
 await writeFile(cli, [
   'import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";',
   'import path from "node:path";',
-  'import { DatabaseSync } from "node:sqlite";',
   'const [command, , vault] = process.argv.slice(2);',
   'const { OB_CALLS, OB_CONFIG, OB_OUTPUT, OB_STATE } = process.env;',
   // A pass on a server that holds these records: without a state everything is announced, then each file is written
   // and recorded. "cut" stops in the middle of the last one. A recorded file that is not on disk is deleted there.
-  'function pass({ records, cut }) {',
+  'async function pass({ records, cut }) {',
+  // Loaded only here: Node 22 warns about it on the error output, in the middle of what a case writes there.
+  '  const { DatabaseSync } = await import("node:sqlite");',
   '  const db = new DatabaseSync(OB_STATE);',
   '  db.exec(`PRAGMA journal_mode = WAL;',
   '    CREATE TABLE IF NOT EXISTS local_files (path TEXT PRIMARY KEY, data TEXT NOT NULL);',
@@ -58,7 +59,8 @@ await writeFile(cli, [
   // Each chunk leaves only once the previous one was handed over. "hang" then waits to be killed.
   '  const chunks = JSON.parse(OB_OUTPUT);',
   '  for (const chunk of chunks) if (chunk === "hang") setInterval(() => {}, 1000);',
-  '    else if (chunk.records) pass(chunk);',
+  '    else if (chunk.records) await pass(chunk);',
+  '    else if (chunk.error) await new Promise(resolve => process.stderr.write(chunk.error, resolve));',
   '    else await new Promise(resolve => process.stdout.write(chunk, resolve));',
   '}',
 ].join("\n"), "utf8");
@@ -147,6 +149,13 @@ async function fixture(name, configuration = {}) {
     at: file => path.join(vault, ...file.split("/")), say: chunks => { output = chunks; } };
 }
 
+// Move what the documented repair sets aside: the visible content of the vault, or state.db with its companions.
+const content = entry => !entry.startsWith("."), database = entry => entry.startsWith("state.db");
+const move = async (from, to, wanted) => {
+  await mkdir(to, { recursive: true });
+  for (const entry of await readdir(from)) if (wanted(entry)) await rename(path.join(from, entry), path.join(to, entry));
+};
+
 const cases = {
   async "one missing note of forty"() {
     const f = await fixture("missing-note");
@@ -217,8 +226,9 @@ const cases = {
     // Earlier versions put back with recent dates.
     for (const note of notes.slice(0, 5)) await f.write(note, "# ancienne\n");
     await f.allowed("five earlier versions");
-    await f.write(title("nouvelle"), "# nouvelle\n");
-    assert.match(await f.refused("server_copy_too_many_changes", "five changed and one new"), /\(6 changed, limit 5\)/u);
+    await f.write(notes[5], "# ancienne\n");
+    assert.match(await f.refused("server_copy_too_many_changes", "six earlier versions"),
+      /\(6 changed, limit 5; 0 new, limit 50; total for --accept-changes: 6\)/u);
     await f.refused("server_copy_too_many_changes", "the refusal stays");
     await f.refused("server_copy_too_many_changes", "another number is not accepted", ["--accept-changes", "7"]);
     await f.allowed("way out: this exact number, once", ["--server-copy", "--accept-changes", "6"]);
@@ -227,6 +237,87 @@ const cases = {
     // The content on the server again, but no longer the one ob last sent from here.
     f.put("server_files", notes.slice(0, 5).map(note => f.remote(note, "# ancienne\n")));
     await f.allowed("one real change left", ["--server-copy", "--max-changes", "1"]);
+  },
+
+  async "new files have their own limit"() {
+    const f = await fixture("new-files");
+    const notes = many(6, "N");
+    await f.synced(notes);
+    const created = many(51, "créée");
+    for (const note of created.slice(0, 50)) await f.write(note, "# créée\n");
+    await f.allowed("fifty new files", ["--server-copy", "--max-changes", "0"]);
+    for (const note of notes.slice(0, 5)) await f.write(note, "# ancienne\n");
+    await f.allowed("five changes and fifty new files");
+    await f.write(created[50], "# créée\n");
+    assert.match(await f.refused("server_copy_too_many_changes", "fifty-one new files"),
+      /\(5 changed, limit 5; 51 new, limit 50; total for --accept-changes: 56\)/u);
+    await f.refused("server_copy_too_many_changes", "the number of new files alone is not the total", ["--accept-changes", "51"]);
+    await f.allowed("way out: the exact total, once", ["--server-copy", "--accept-changes", "56"]);
+    await f.allowed("a higher limit", ["--server-copy", "--max-new-files", "51"]);
+    await f.write(notes[5], "# ancienne\n");
+    await f.refused("server_copy_too_many_changes", "new files leave no room for changes", ["--max-new-files", "1000"]);
+
+    // Deleted elsewhere, and back here: the server knew this path.
+    const back = await fixture("back");
+    await back.synced([title("note")]);
+    for (const [table, name] of [["server_files", "connue"], ["pending_files", "annoncée"]]) {
+      const target = await back.write(title(name), "revenue");
+      back.put(table, [back.remote(title(name), "", { deleted: true, hash: "" })]);
+      assert.match(await back.refused("server_copy_too_many_changes", table, ["--max-changes", "0"]), /\(1 changed, limit 0; 0 new/u);
+      await rm(target);
+    }
+
+    // Without state.db nothing tells what the server knows.
+    const bare = await fixture("bare");
+    await bare.write(title("note"), "x");
+    await bare.refused("server_copy_too_many_changes", "one file without a state", ["--max-changes", "0", "--max-new-files", "50"]);
+  },
+
+  async "a failed merge stops the pass, and holds until the repair"() {
+    const f = await fixture("merge");
+    const note = title("note"), here = "écrit ici", there = "écrit ailleurs";
+    await f.synced([note]);
+    f.say([{ error: "Rejected Merge failed. " + MARK + "\n" }, "Fully synced\n"]);
+    await f.allowed("a title that quotes the message");
+    await f.write(note, here);
+    f.say([{ error: "Merge fai" }, { error: "led. Error: Disconnected " + note + "\n" }, "hang"]);
+    await f.refused("server_copy_merge_failed", "ob is killed", [], {}, 1);
+    // ob now holds the version of the server as received: only this copy looks changed.
+    f.put("server_files", [f.remote(note, there)]);
+    f.say(["Fully synced\n"]);
+    const holds = async label => { for (const time of ["", ", again"]) await f.refused("server_copy_merge_failed", label + time); };
+    await holds("next passes");
+    await f.refused("server_copy_merge_failed", "no option accepts it", ["--accept-changes", "1", "--accept-vault-root"]);
+
+    const { vaultId: id } = f.config;
+    f.config.vaultId = "unreadable";
+    await f.refused(undefined, "a pass refused for another reason");
+    f.config.vaultId = id;
+    await holds("after another error");
+    const { refusal, ...receipt } = await f.receipt();
+    await writeFile(f.receiptPath, JSON.stringify({ ...receipt, state: "running" }));
+    await holds("after a launcher killed while running");
+    await f.allowed("a pass without the option", []);
+    await holds("after a pass without the option");
+    f.config.syncMode = "pull-only";
+    await f.refused("server_copy_merge_failed", "pull-only would write over the version of this copy");
+    f.config.syncMode = "bidirectional";
+
+    const records = [{ ...f.remote(note, there), content: there }];
+    const repair = ["--max-changes", "0", "--max-new-files", "0"];
+    await move(f.vault, path.join(f.base, "copy-1"), content);
+    await f.refused("server_copy_merge_failed", "content aside, state left", repair);
+    await move(f.state, path.join(f.base, "state-1"), database);
+    f.say([{ records, cut: true }, "\nReceived signal to shut down...\n"]);
+    await f.refused(undefined, "the download is cut", repair, {}, 1);
+    f.say([{ records }, "Fully synced\n"]);
+    await f.refused("server_copy_merge_failed", "a cut repair starts again", repair);
+    await move(f.vault, path.join(f.base, "copy-2"), content);
+    await move(f.state, path.join(f.base, "state-2"), database);
+    await f.allowed("way out: the repair", ["--server-copy", ...repair]);
+    await f.allowed("the next pass is an ordinary one");
+    assert.equal(await readFile(f.at(note), "utf8"), there);
+    assert.equal(await readFile(path.join(f.base, "copy-1", note), "utf8"), here, "both versions are kept");
   },
 
   async "only conflict keeps both versions"() {
@@ -303,26 +394,21 @@ const cases = {
     await f.write(title("ici"), "seulement ici");
     f.say([{ records }, "Fully synced\n", "Disconnected from server\n"]);
     await f.refused("server_copy_missing_files", "damaged copy");
-    const move = async (from, name, wanted) => {
-      const to = path.join(f.base, name);
-      await mkdir(to, { recursive: true });
-      for (const entry of await readdir(from)) if (wanted(entry)) await rename(path.join(from, entry), path.join(to, entry));
-    };
-    const content = entry => !entry.startsWith("."), database = entry => entry.startsWith("state.db");
-    const repair = ["--max-changes", "0"];
-    await move(f.state, "state-1", database);
+    const at = name => path.join(f.base, name);
+    const repair = ["--max-changes", "0", "--max-new-files", "0"];
+    await move(f.state, at("state-1"), database);
     await f.refused("server_copy_too_many_changes", "state aside, content left", repair);
-    await move(f.vault, "copy-1", content);
-    await move(path.join(f.base, "state-1"), path.relative(f.base, f.state), database);
+    await move(f.vault, at("copy-1"), content);
+    await move(at("state-1"), f.state, database);
     await f.refused("server_copy_missing_files", "content aside, state left", repair);
-    await move(f.state, "state-1", database);
+    await move(f.state, at("state-1"), database);
 
     f.say([{ records, cut: true }, "\nReceived signal to shut down...\n"]);
     await f.refused(undefined, "the download is cut", repair, {}, 1);
     f.say([{ records }, "Fully synced\n", "Disconnected from server\n"]);
     await f.refused("server_copy_diverged_file", "the cut file never leaves", repair);
-    await move(f.vault, "copy-2", content);
-    await move(f.state, "state-2", database);
+    await move(f.vault, at("copy-2"), content);
+    await move(f.state, at("state-2"), database);
     await f.allowed("the same steps again", ["--server-copy", ...repair]);
     for (const { path: file, content: text } of records) assert.equal(await readFile(f.at(file), "utf8"), text);
     for (const file of hidden) assert.equal(await readFile(f.at(file), "utf8"), "local", "hidden files stay");
@@ -506,7 +592,7 @@ const cases = {
 
   async "options that do nothing alone"() {
     const f = await fixture("options");
-    for (const extra of [["--max-changes", "9"], ["--accept-changes", "9"]]) {
+    for (const extra of [["--max-changes", "9"], ["--max-new-files", "9"], ["--accept-changes", "9"]]) {
       const { code, stderr } = await f.run(extra);
       assert.equal(code, 1);
       assert.match(stderr, /need --server-copy/u);

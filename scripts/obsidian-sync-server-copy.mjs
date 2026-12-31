@@ -87,8 +87,8 @@ function readState(filename) {
   const local = new Map();
   const server = new Map();
   const pending = new Map();
-  // No state yet: ob knows nothing of the server, so every file here is new to it.
-  if (!existsSync(filename)) return { local, server, pending };
+  // No state yet: ob knows nothing of the server.
+  if (!existsSync(filename)) return { local, server, pending, known: false };
   const database = new DatabaseSync(filename, { readOnly: true });
   try {
     for (const { path: file, data } of database.prepare("SELECT path, data FROM local_files").iterate()) local.set(file, JSON.parse(data));
@@ -100,7 +100,7 @@ function readState(filename) {
   } finally {
     database.close();
   }
-  return { local, server, pending };
+  return { local, server, pending, known: true };
 }
 
 // Take and release the lock of the server's write worker, once the receipt refuses new writes: a write it had already
@@ -116,11 +116,11 @@ async function writeInProgress(vault) {
 }
 
 /** Why a pass must not start from this copy, or null. Details are counts: a path never leaves this function. */
-export async function serverCopyRefusal(vault, state, client, { limit, accepted }) {
+export async function serverCopyRefusal(vault, state, client, { limit, newLimit, accepted }) {
   if (client.conflictStrategy !== "conflict") return { refusal: "server_copy_conflict_strategy" };
   if (!existsSync(path.join(state, "config.json"))) return { refusal: "sync_state_unknown" };
   if (await writeInProgress(vault)) return { refusal: "server_copy_write_in_progress" };
-  const { local, server, pending } = readState(path.join(state, "state.db"));
+  const { local, server, pending, known: stateKnown } = readState(path.join(state, "state.db"));
   const { files, folders } = await listCopy(vault, client);
 
   // ob applies what the server announced (pending) first: such a file is downloaded again, not deleted.
@@ -132,7 +132,9 @@ export async function serverCopyRefusal(vault, state, client, { limit, accepted 
   }
   if (missing) return { refusal: "server_copy_missing_files", detail: missing + " missing" };
 
-  let changed = 0;
+  // A path the server never had replaces nothing there, so new files have their own limit. Without a state, nothing
+  // tells them from the others: all count as changes.
+  let changed = 0, created = 0;
   for (const { file, target, mtime, size } of files) {
     if (!syncs(file, false, client)) continue;
     // ob keeps the hash of a file whose date and size did not move, except for settings. Sizes on the server
@@ -151,8 +153,9 @@ export async function serverCopyRefusal(vault, state, client, { limit, accepted 
         return { refusal: "server_copy_diverged_file" };
       }
     }
-    changed++;
+    if (stateKnown && !server.has(file) && !pending.has(file)) created++; else changed++;
   }
-  return changed > limit && changed !== accepted
-    ? { refusal: "server_copy_too_many_changes", detail: changed + " changed, limit " + limit } : null;
+  const total = changed + created;
+  return (changed > limit || created > newLimit) && total !== accepted
+    ? { refusal: "server_copy_too_many_changes", detail: `${changed} changed, limit ${limit}; ${created} new, limit ${newLimit}; total for --accept-changes: ${total}` } : null;
 }
