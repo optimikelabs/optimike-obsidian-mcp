@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.1] - 2026-12-31
+
+Update the MCP server. The Bridges are unchanged: Atomic Write Bridge 0.11.2, Bases Bridge 1.3.4 and Operon Bridge 0.9.10. See the [English](docs/releases/4.1.1.md) and [French](docs/releases/4.1.1.fr.md) release notes.
+
+### Fixed
+
+- Without an active date plugin, existing notes that have no creation date can be edited again: text patches, full replacements, property changes and Base rows. From 3.14.0 to 4.1.0, they were refused with `atomic_write_creation_property_missing` unless the note had the protected creation property (`création` by default), while the status said `ready`. No date is required or added, and the refused edits wrote nothing.
+- Date-plugin settings that cannot be verified after a write, such as a forced time zone in Frontmatter Date Manager, are refused with `unsupported_date_property_configuration` before the note changes. `obsidian_runtime_status` reports note creation and note, property and Base-row edits as `blocked`, with `review_date_plugin_settings`. A text patch could date the note, then leave it locked for review.
+- An edit refused because a date plugin was turned on between plan and apply ends as `rejected`. It ended as `outcome_unknown`, although nothing was sent.
+
+### Known limits
+
+- With Update Time or Update time on edit active, a note without the creation date of that plugin is still refused, and so is a note without `création` when Frontmatter Date Manager is active with its creation date turned off. The status says `ready` in both cases.
+- `obsidian_frontmatter_patch_plan` and Base-row edits cannot add the first property to a note that has none (`frontmatter_missing`).
+
 ## [4.1.0] - 2026-12-31
 
 Update the MCP server. The Bridges are unchanged: Atomic Write Bridge 0.11.2, Bases Bridge 1.3.4 and Operon Bridge 0.9.10. See the [English](docs/releases/4.1.0.md) and [French](docs/releases/4.1.0.fr.md) release notes.
