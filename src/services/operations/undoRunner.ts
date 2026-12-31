@@ -110,7 +110,7 @@ export class UndoRunner implements StepRunner {
       exactNotes: [...texts].filter(([path, exact]) => exact && !reformatted.includes(path)).length,
       linksRepairedOnly: [...texts].filter(([, exact]) => !exact).map(([path]) => path),
       ...(reformatted.length ? { headersReformatted: reformatted } : {}),
-      ...(missing ? { guidance: permissionMessage(missing, true) } : {}),
+      ...(missing ? { guidance: permissionMessage(missing, `${run.kind}_stopped`) } : {}),
       // Calling again is always safe: a step is launched again only once its earlier attempt is proven without effect.
       nextAction: state === "done" ? "none" : "apply",
     };

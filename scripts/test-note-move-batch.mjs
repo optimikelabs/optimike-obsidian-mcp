@@ -28,7 +28,7 @@ const withoutLinks = (text) => text.replace(/\[\[[^\]]*\]\]/gu, "[[]]");
 async function setup(name, env) {
   const vault = await new UndoVault().listen();
   const t = { vault, name: `batch-${name}-${process.pid}` };
-  t.start = async () => (t.server = await startServer(vault, { name: t.name, env }));
+  t.start = async (more) => (t.server = await startServer(vault, { name: t.name, env: { ...env, ...more } }));
   await t.start();
   t.reset = (notes, folders = []) => {
     Object.assign(vault, { trash: [], effects: [], before: undefined, after: undefined, dates: undefined, linkFormat: "shortest", createsFolders: true,
@@ -311,7 +311,25 @@ sections.refused = async () => {
   // The right to move is taken back: nothing moves, and the step says why.
   t.vault.allow.move = false;
   const stopped = await t.apply(plan);
-  assert.deepEqual([stopped.state, stopped.steps[0].reasonCode, t.moved()], ["stopped", "move_bridge_grant_disabled", []]);
+  const setting = 'a setting that only the person can turn on, in Obsidian: Settings → Community plugins → Optimike Atomic Write Bridge → "Allow note moves and renames" (in French: Paramètres → Modules complémentaires → Optimike Atomic Write Bridge → "Autoriser les déplacements natifs gouvernés").';
+  assert.deepEqual([stopped.state, stopped.steps[0].reasonCode, stopped.steps[0].setting, t.moved()], ["stopped", "move_bridge_grant_disabled", "Allow note moves and renames", []]);
+  assert.equal(stopped.guidance, `This step changed nothing. Moving these notes needs ${setting} Ask them, then call obsidian_note_move_apply again with the same arguments.`);
+  const denied = await t.plan(moves([1, 2]));
+  assert.deepEqual([denied.error.details.reasonCode, denied.error.details.setting, denied.error.message],
+    ["move_bridge_grant_disabled", "Allow note moves and renames", `Nothing was changed. Moving these notes needs ${setting} Ask them, then plan the moves again.`]);
+  // The same when the mode of the server is what is missing.
+  await t.server.close();
+  await t.start({ MCP_WRITE_MODE: "guarded" });
+  const mode = "a setting that only the person can change, in the configuration of this MCP server: MCP_WRITE_MODE=full, then a restart of the server.";
+  for (const [answer, message] of [[await t.plan(moves([1, 2])), `Nothing was changed. Moving these notes needs ${mode} Ask them, then plan the moves again.`],
+    [await t.apply(plan), `This step changed nothing. Moving these notes needs ${mode} Ask them, then call obsidian_note_move_apply again with the same arguments.`]])
+    assert.deepEqual([answer.error.details.reasonCode, answer.error.details.setting, answer.error.message], ["write_requires_full_mode", "MCP_WRITE_MODE=full", message]);
+  await t.server.close();
+  await t.start();
+  // Turned on again, the same plan goes to its end.
+  t.vault.allow.move = true;
+  const resumed = await t.finish(plan, "setting on again");
+  assert.deepEqual([resumed.guidance, resumed.steps[0].setting], [undefined, undefined]);
   await t.end();
 
   // Undo switched off: a batch still works, and is not undoable.

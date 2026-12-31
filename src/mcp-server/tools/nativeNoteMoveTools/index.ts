@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import type { NativeNoteMoveOperationAdapter } from "../../../services/operations/nativeNoteMoveOperationAdapter.js";
-import { MOVE_BATCH_MAX, MoveBatchRefusal, NoteMoveBatch } from "../../../services/operations/noteMoveBatch.js";
+import { MOVE_BATCH_MAX, MoveBatchPermission, MoveBatchRefusal, NoteMoveBatch } from "../../../services/operations/noteMoveBatch.js";
 import { UndoRefusal } from "../../../services/operations/undoRefusal.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 import { publicMcpToolErrorPayload } from "../../../utils/internal/errorHandler.js";
@@ -58,6 +58,9 @@ async function run(toolName: string, operation: () => Promise<unknown>) {
     if (error instanceof MoveBatchRefusal) {
       payload.error.message = error.message;
       Object.assign(payload.error.details, { items: error.items });
+    } else if (error instanceof MoveBatchPermission) {
+      payload.error.message = error.message;
+      Object.assign(payload.error.details, { setting: error.setting });
     } else if (error instanceof UndoRefusal) {
       payload.error.message = error.message;
       Object.assign(payload.error.details, error.facts);

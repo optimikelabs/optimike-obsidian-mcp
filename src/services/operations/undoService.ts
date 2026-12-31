@@ -15,7 +15,7 @@ const RUN_REFERENCE = new RegExp(`^(${UNDO_PREFIX}|${MOVE_BATCH_PREFIX})([0-9a-f
 
 function refusePermission(grant: Grant | "server"): never {
   const setting = settingName(grant);
-  refuse("undo_permission_missing", { setting }, permissionMessage(setting));
+  refuse("undo_permission_missing", { setting }, permissionMessage(setting, "undo"));
 }
 
 export type UndoWarning = { code: "content_changed_since_move" | "incoming_links_will_break" | "links_repaired_not_exact" | "copy_stays_in_trash" | "file_dates_not_restored" | "header_reformatted_by_date_plugin" | "created_folders_stay"; paths?: string[] };

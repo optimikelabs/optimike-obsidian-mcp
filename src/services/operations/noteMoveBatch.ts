@@ -10,6 +10,7 @@ import type { NativeNoteMoveBackend } from "./nativeNoteMoveOperationAdapter.js"
 import { MOVE_BATCH_PREFIX, type RunView, type Step } from "./undoContract.js";
 import { isUnavailable, reasonOf } from "./undoEngine.js";
 import { refuseUndo } from "./undoRefusal.js";
+import { isServerModeRefusal, permissionMessage, SERVER_SETTING, settingName } from "./undoPermission.js";
 import type { UndoRunner } from "./undoRunner.js";
 import type { UndoService } from "./undoService.js";
 
@@ -27,6 +28,13 @@ export class MoveBatchRefusal extends McpError {
     super(BaseErrorCode.VALIDATION_ERROR, "Nothing was moved. Correct the lines listed in items, or leave them out, then plan again.",
       { reasonCode: "move_batch_refused", mutationMayHaveApplied: false });
     Object.setPrototypeOf(this, MoveBatchRefusal.prototype);
+  }
+}
+/** The refusal of the write policy or of the Bridge, with the way to the setting that only the person can change. */
+export class MoveBatchPermission extends McpError {
+  constructor(refusal: McpError, readonly setting: string, asked: "moves" | "moves_stopped") {
+    super(refusal.code, permissionMessage(setting, asked), refusal.details);
+    Object.setPrototypeOf(this, MoveBatchPermission.prototype);
   }
 }
 const HINTS = {
@@ -70,9 +78,16 @@ const UNKNOWN = "This batch does not exist, has expired, or was in a file that w
 export class NoteMoveBatch {
   constructor(private readonly runner: UndoRunner, private readonly backend: Pick<NativeNoteMoveBackend, "preflight">,
     private readonly undo: UndoService | undefined,
-    private readonly authorize: (phase: "plan" | "apply", sourcePath: string) => void = (phase, sourcePath) =>
+    private readonly policy: (phase: "plan" | "apply", sourcePath: string) => void = (phase, sourcePath) =>
       assertWriteAllowed({ operation: phase === "plan" ? "obsidian_note_move_plan" : "obsidian_note_move_apply",
         action: phase, target: sourcePath, targetType: "filePath", destructive: true })) {}
+
+  private authorize(phase: "plan" | "apply", sourcePath: string): void {
+    try { this.policy(phase, sourcePath); }
+    catch (error) {
+      throw error instanceof McpError && isServerModeRefusal(reasonOf(error)) ? new MoveBatchPermission(error, SERVER_SETTING, phase === "plan" ? "moves" : "moves_stopped") : error;
+    }
+  }
 
   static owns(planRef: string): boolean { return planRef.startsWith(MOVE_BATCH_PREFIX); }
 
@@ -136,7 +151,9 @@ export class NoteMoveBatch {
         const refusal = bridge === NATIVE_MOVE_REFUSALS.invalid_note_path ? NATIVE_MOVE_REFUSALS.citing_file_unsupported : bridge;
         const reason = refusal?.[1] ?? reasonOf(error);
         // Obsidian closed, writes off, an unknown failure: nothing that one line could correct.
-        if (!reason || !isPublicReasonCode(reason) || isUnavailable(error) || refusal === NATIVE_MOVE_REFUSALS.native_moves_disabled) throw error;
+        if (refusal === NATIVE_MOVE_REFUSALS.native_moves_disabled)
+          throw new MoveBatchPermission(new McpError(refusal[0], refusal[2], { reasonCode: refusal[1], mutationMayHaveApplied: false }), settingName("move"), "moves");
+        if (!reason || !isPublicReasonCode(reason) || isUnavailable(error)) throw error;
         const details = (error as { details?: { blockingPath?: unknown; hint?: unknown } }).details;
         const hint = refusal?.[2] ?? details?.hint;
         refuse(index, reason, { ...(typeof hint === "string" ? { hint } : {}), ...(typeof details?.blockingPath === "string" ? { blockingPath: details.blockingPath } : {}) });
