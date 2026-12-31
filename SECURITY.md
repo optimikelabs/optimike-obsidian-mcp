@@ -210,8 +210,10 @@ by default.
   synchronized folders, backups published as artifacts and public diagnostics.
 - The undo file (`obsidian-undo-….sqlite`, next to that journal) holds the
   previous text of governed writes for 30 days by default, including deleted
-  notes. It is compressed, not encrypted: apply the same precautions.
-  `MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0` keeps none and erases those already kept.
+  notes, trash emptied or not. It is compressed, not encrypted: apply the same
+  precautions. `MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0` keeps none and erases those
+  already kept; an uninstall erases nothing, and backups such as Time Machine
+  copy the file.
   See [Undo](docs/undo.md#where-the-previous-texts-are-kept).
 - Atomicity covers only the controlled target-note transition. Sync, watchers,
   third-party plugins, indexers and external automations are not rolled back by

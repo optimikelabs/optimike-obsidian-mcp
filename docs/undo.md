@@ -50,7 +50,7 @@ A refused preview writes nothing.
 
 Dates kept up to date by a supported date plugin do not count as a change. A note without a creation date can be undone like any other.
 
-An undo interrupted by a crash can wait up to 30 seconds before it resumes. It resumes only when nothing from the first attempt can still reach the vault. When that cannot be proven, the step stays `uncertain`, and nothing is announced as done.
+An undo interrupted by a crash can wait up to 30 seconds before it resumes. It resumes only when nothing from the first attempt can still reach the vault. When that cannot be proven, the step stays `uncertain`, and nothing is announced as done. A deletion is announced as done only when the Bridge confirms it: if Obsidian was restarted in between, look in the vault and in the trash.
 
 ## Permissions
 
@@ -67,16 +67,30 @@ Moving, deleting and giving back a note also need `MCP_WRITE_MODE=full`. If the 
 
 ## Where the previous texts are kept
 
-Before each covered write, the server keeps the text about to be replaced. If it cannot (full disk, file held by another program), the write is refused with `undo_capture_failed` and nothing changes in the vault. A deletion of a note over 2 MiB goes on, and its receipt says that it cannot be undone.
+Before each covered write, the server keeps the text about to be replaced. If it cannot because another program holds the file, the write is refused with `undo_capture_failed` and nothing changes in the vault. A deletion of a note over 2 MiB goes on, and its receipt says that it cannot be undone.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `MCP_OBSIDIAN_UNDO_RETENTION_DAYS` | `30` | Days a previous text is kept. `0` keeps none, erases those already kept and removes the three tools. |
 | `MCP_OBSIDIAN_UNDO_MAX_MB` | `200` | Size limit of the kept texts. The oldest are erased first. |
 
+A setting left empty counts as absent: the default applies.
+
 The texts live in one SQLite file, outside the vault, next to the operation journal: `obsidian-undo-….sqlite`, in `%LOCALAPPDATA%\optimike-obsidian-mcp` on Windows or `~/.local/state/optimike-obsidian-mcp` elsewhere. With a custom `MCP_OBSIDIAN_NOTE_REPLACE_JOURNAL_PATH`, the file takes that name followed by `-undo`. Several servers sharing one journal share this file.
 
-They are compressed, **not encrypted**: whoever can read this file can read the previous version of your notes, including a deleted one. Keep it on this machine, out of synchronized folders and shared backups. To erase everything, set the retention to `0` and restart the server.
+The server prints the exact path on stderr when it starts, and `obsidian_runtime_status` recalls how long the texts are kept (`previousTexts`).
+
+They are compressed, **not encrypted**: whoever can read this file can read the previous version of your notes, including a note you deleted for good, trash emptied. Keep it on this machine, out of synchronized folders and shared backups.
+
+- **Erase everything.** Set the retention to `0` for every server that uses this file, then restart them. Or stop them and delete every file whose name starts with `obsidian-undo-` (or with the name of your journal followed by `-undo`).
+- **After an uninstall.** Removing the server from your client, or its npm package, erases nothing: these files stay, and so does the operation journal. Erase them first as above, or delete the folder.
+- **Without Obsidian.** Texts kept earlier are not erased by a server started in a headless mode. They leave when a server connected to Obsidian runs again, or when you delete the files.
+- **Backups.** Time Machine copies this folder with the rest of your home folder, so a text erased here can remain in an older backup. To leave it out: `tmutil addexclusion ~/.local/state/optimike-obsidian-mcp`. Any other backup of your home folder does the same.
+
+### When the disk is full or the file is damaged
+
+- **Full disk.** Every governed write is refused with `disk_full` when the server can no longer write its own files, undo on or off: nothing was written in the vault. If the disk fills up just after the write, the answer is `disk_full_after_write`, or a receipt that is not finished: free some space, then read the status of the operation. A server cannot start on a full disk; stderr names the cause.
+- **Damaged file.** The server opens it again, and if the damage is still there it starts a new file next to it (`….sqlite.r2`). Your write goes through. Its answer and the list carry an `undoNotice`: the changes made before can no longer be undone. The damaged file is erased once its texts are past the retention time.
 
 ## Where it is available
 

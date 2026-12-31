@@ -217,9 +217,10 @@ par défaut.
   publics.
 - Le fichier d’annulation (`obsidian-undo-….sqlite`, à côté de ce journal) garde
   l’ancien texte des écritures gouvernées, 30 jours par défaut, notes supprimées
-  comprises. Il est compressé, pas chiffré : mêmes précautions.
-  `MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0` n’en garde aucun et efface ceux déjà
-  gardés. Voir [Annuler](docs/undo.fr.md#où-sont-gardés-les-anciens-textes).
+  comprises, corbeille vidée ou non. Il est compressé, pas chiffré : mêmes
+  précautions. `MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0` n’en garde aucun et efface
+  ceux déjà gardés ; une désinstallation n’efface rien, et les sauvegardes comme
+  Time Machine copient le fichier. Voir [Annuler](docs/undo.fr.md#où-sont-gardés-les-anciens-textes).
 - L’atomicité couvre uniquement la transition contrôlée de la note cible. Sync,
   watchers, plugins tiers, indexeurs et automatisations externes ne sont pas
   annulés par la récupération du plan.
