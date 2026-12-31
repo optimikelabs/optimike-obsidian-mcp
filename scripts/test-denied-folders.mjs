@@ -155,7 +155,9 @@ const parts = {
   }),
 
   async behaviour() {
-    const citing = "Citation.md", text = `Voir [[Zorglub]] et [[Absente]].\n`;
+    // Every link to a closed note has a twin to a note that does not exist.
+    const twins = [["Zorglub", "Absente"], [`Zorglub#${SECRETS[0]}`, "Absente#Titre"], ["Zorglub#Rien", "Absente#Rien"], [`${FOLDER}/Zorglub`, "Ailleurs/Absente"], ["Zorglub|autre nom", "Absente|autre nom"]];
+    const citing = "Citation.md", text = `---\nlié: "[[Zorglub]]"\nlie: "[[Absente]]"\n---\n${twins.flat().map((link) => `[[${link}]] ![[${link}]]`).join("\n")}\n`;
     await withServer({ before: (vault) => writeFileSync(path.join(vault, citing), text, "utf8") }, async (server, { vault, obsidian }) => {
       await cacheReady(server);
       const refused = async (tool, args, expected = "denied_folder") => {
@@ -193,9 +195,30 @@ const parts = {
       const note = await server.call("obsidian_read_note", { filePath: citing });
       assert.equal(JSON.parse(note.text).content, text, note.text);
       const links = JSON.parse((await server.call("obsidian_note_links", { filePath: citing })).text);
-      const [closed, absent] = links.outgoing;
-      assert.deepEqual({ ...closed, linkText: "", original: "", linkPath: "" }, { ...absent, linkText: "", original: "", linkPath: "" }, "a closed note reads like an absent one");
-      assert.deepEqual([links.unresolved.map((item) => item.linkText), links.coverage.unresolved.total], [["Absente", "Zorglub"], 2]);
+      const mask = ({ linkText, original, linkPath, displayText, position, frontmatterKey, ...said }) => ({ ...said, subpath: said.subpath && "#" });
+      const about = (pattern) => links.outgoing.filter((link) => pattern.test(link.linkPath)).map(mask);
+      assert.deepEqual(about(/Zorglub/u), about(/Absente/u), "a closed note reads like an absent one");
+      assert.deepEqual([links.outgoing.length, links.coverage.outgoing.total], [2 + 4 * twins.length, 2 + 4 * twins.length]);
+      const counted = (pattern) => links.unresolved.filter((item) => pattern.test(item.linkText)).map((item) => item.count).sort();
+      assert.deepEqual(counted(/Zorglub/u), counted(/Absente/u));
+      assert.equal(links.coverage.unresolved.total, 4);
+      const json = JSON.parse((await server.call("obsidian_read_note", { filePath: citing, format: "json" })).text);
+      assert.equal(JSON.stringify(json).includes("unresolvedLinks"), false, "Obsidian would list the closed links apart from the absent ones");
+      // The last look at an answer must not mistake the note's own text for a leak.
+      for (const [tool, args] of [["obsidian_get_frontmatter", { filePath: citing, key: "lié" }], ["obsidian_global_search", { query: "autre nom", responseMode: "detailed" }], ["obsidian_manage_tags", { filePath: citing, operation: "list", tags: [] }]])
+        assert.equal((await server.call(tool, args)).isError, false, tool);
+      // A governed move and deletion of open notes go through, down to their receipt.
+      for (const [family, args] of [["obsidian_note_move", { sourcePath: "Clients/Ouvert.md", destinationPath: "Clients/Client.md" }], ["obsidian_note_delete", { path: "Clients/Client.md", acknowledgeBacklinks: false }]]) {
+        const plan = { ...args, idempotencyKey: family }, { planRef } = JSON.parse((await server.call(`${family}_plan`, plan)).text);
+        const applied = await server.call(`${family}_apply`, { planRef, idempotencyKey: family });
+        assert.equal(applied.isError, false, applied.text);
+        let settled;
+        for (let attempt = 0; attempt < 20 && !/"(?:graph_postflight|status)":\s*"verified"/u.test(settled ?? ""); attempt += 1) {
+          await new Promise((done) => setTimeout(done, 120));
+          settled = (await server.call(`${family}_status`, { planRef })).text;
+        }
+        assert.match(settled, /"(?:graph_postflight|status)":\s*"verified"/u, `${family}: the receipt of Obsidian is read: ${settled}`);
+      }
       const check = await server.call("obsidian_validate_format", { content: text, kind: "markdown" });
       assert.deepEqual(leaks(check.raw), []);
 

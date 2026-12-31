@@ -3,17 +3,34 @@ import type { OperonConfiguration, OperonTask } from "./contract.js";
 
 /** Operon indexes the whole vault. These functions apply the denied folders to its tasks and settings. */
 
+/** What Operon computes from the subtasks of a task and stores in its fields. */
+const SUBTASK_TOTALS = /^(?:progress|totalEstimate|totalDuration|direct\w*SubtaskCount|tree\w*DescendantCount)$/u;
+
 /** Tasks the AI may know, without the relations that lead to the others. */
 export function visibleOperonTasks(tasks: OperonTask[]): OperonTask[] {
   const denied = deniedFolders();
   if (!denied.active) return tasks;
+  const byId = new Map(tasks.map(task => [task.operonId, task]));
   const hidden = new Set(tasks.filter(task => denied.denies(task.path)).map(task => task.operonId));
   const open = (id: string) => !hidden.has(id);
+  /** Tasks with a closed one somewhere below them. */
+  const above = new Set<string>();
+  for (const id of hidden)
+    for (let parent = byId.get(id)?.parentTask; parent && !above.has(parent); parent = byId.get(parent)?.parentTask) above.add(parent);
+  /** `fields` repeats the relations as they are stored. A field made only of task identifiers is one, whatever its name. */
+  const visibleFields = (task: OperonTask) => Object.fromEntries(Object.entries(task.fields).flatMap(([key, value]) => {
+    if (above.has(task.operonId) && SUBTASK_TOTALS.test(key)) return [];
+    const ids = (Array.isArray(value) ? value : value.split(/[\s,;]+/u)).map(id => id.trim()).filter(Boolean);
+    if (ids.every(open) || !ids.every(id => byId.has(id))) return [[key, value]];
+    const left = ids.filter(open);
+    return left.length === 0 ? [] : [[key, Array.isArray(value) ? left : left.join(", ")]];
+  }));
   return tasks.filter(task => open(task.operonId)).map(task => ({
     ...task,
     parentTask: task.parentTask && open(task.parentTask) ? task.parentTask : null,
     blocking: task.blocking.filter(open),
     blockedBy: task.blockedBy.filter(open),
+    fields: visibleFields(task),
   }));
 }
 

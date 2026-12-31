@@ -2,7 +2,7 @@
 // filters anything: every route answers with the secret notes when the real
 // application would. What the MCP lets through is therefore the MCP's doing.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import http from "node:http";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -13,10 +13,10 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { nativeFormatFixture } from "./native-frontmatter-format.mjs";
 import { compileBaseQueryFilter } from "../../dist/services/baseQueryFilter.js";
 import { createPolicyDigest, noteCreateHash } from "../../dist/services/noteCreateContract.js";
-import { sealNativeMove } from "../../dist/services/nativeNoteMoveContract.js";
-import { sealNoteDelete } from "../../dist/services/noteDeleteContract.js";
 import { inspectInstructionsRoot, instructionsRootProof } from "../../dist/services/vaultInstructionsRoot.js";
 import { smartTextHash } from "../../dist/services/smartEnvV3.js";
+import { parse } from "yaml";
+import { createIndex, createNoteServices, normalizeTask, publicAtomicErrorPayload, queryTasks, walk } from "./denied-folders-bridges.mjs";
 
 export const FOLDER = "Journal intime";
 export const NESTED = "Clients/Santé";
@@ -32,7 +32,7 @@ const FILES = {
   "AGENTS.md": "Règle du coffre.\n",
   "Notes/Ouverte.md": "---\nhumeur: calme\ntags: [public]\n---\nTexte ouvert commun.\n\n- [ ] tâche ouverte 📅 2099-01-01\n- [ ] ouverte {{operonId:: open001}} {{status:: Project.Planned}}\n",
   "Notes/Voisine.md": "---\nhumeur: calme\n---\nVoir [[Ouverte]] commun.\n",
-  "Notes/Tableau.base": "filters:\n  and:\n    - file.ext == \"md\"\nformulas:\n  un: \"1\"\nviews:\n  - type: table\n    name: Table\n    order: [file.name, humeur]\n",
+  "Notes/Tableau.base": "filters:\n  and:\n    - file.ext == \"md\"\nformulas:\n  un: \"1\"\nproperties:\n  note.humeur:\n    displayName: Humeur\nviews:\n  - type: table\n    name: Table\n    order: [file.name, humeur]\n",
   "Notes/Carte.canvas": "{\"nodes\":[{\"id\":\"n1\",\"type\":\"text\",\"text\":\"ouvert\",\"x\":0,\"y\":0,\"width\":100,\"height\":60}],\"edges\":[]}\n",
   [`${FOLDER}/Zorglub.md`]: `---\nhumeur: ${WORD}\nkrypte: 1\ntags: [vermillonesque]\n---\n# ${WORD}\nTexte commun ${WORD} [[Ouverte]] #vermillonesque\n\n- [ ] ${WORD} tâche 📅 2099-01-01\n- [ ] ${WORD} {{operonId:: hide001}} {{status:: Project.Planned}}\n`,
   [`${FOLDER}/AGENTS.md`]: `Règle ${WORD}.\n`,
@@ -89,27 +89,21 @@ function writeSmartIndex(vault, baseUrl) {
   return store;
 }
 
-function walk(vault, directory = "") {
-  return readdirSync(path.join(vault, directory)).flatMap((name) => {
-    if (name.startsWith(".")) return [];
-    const relative = directory ? `${directory}/${name}` : name;
-    return statSync(path.join(vault, relative)).isDirectory() ? walk(vault, relative) : [relative];
-  });
-}
-
 const versions = { operonVersion: "4.4.0", bridgeVersion: "0.9.9" };
-export const task = (operonId, file, description, extra = {}) => ({
-  operonId, source: "file", path: file, line: null, sourceMtime: 1000, description, checkbox: "open",
-  status: "Project.Planned", statusId: "st_1", statusLabel: "Planned", pipeline: "Project", pipelineId: "pl_0",
-  priority: "A", tier: "hot", tags: [], parentTask: null, blocking: [], blockedBy: [],
-  dates: { due: null, scheduled: null, started: null, completed: null, cancelled: null, datetimeStart: null, datetimeEnd: null, created: null, modified: null },
-  fields: { status: "Project.Planned" }, properties: {}, revision: "fnv1a32:00000001", sourceKind: "operon-index", ...versions, ...extra,
+/** Runtime tasks as Operon holds them: `fieldValues` repeats every relation, and counts the subtasks. */
+const runtimeTask = (operonId, file, description, fieldValues = {}, tags = []) => ({
+  operonId, description, checkbox: "open", tags, tier: "hot", datetimeModified: "", primary: { filePath: file, lineNumber: 0, format: "yaml" },
+  fieldValues: { status: "Project.Planned", priority: "A", ...fieldValues }, plainCheckboxProgress: { total: 2, completed: 1 }, recurrence: { repeating: false, seriesId: null, occurrenceDate: null },
 });
-const ALL_TASKS = [
-  task("open001", "Notes/Ouverte.md", "tâche ouverte"),
-  task("open002", "Notes/Voisine.md", "tâche liée", { blockedBy: ["hide001"], parentTask: "hide001" }),
-  task("hide001", `${FOLDER}/Zorglub.md`, `${WORD} tâche`, { blocking: ["open002"], tags: ["vermillonesque"] }),
+const runtimeTasks = (secret) => [
+  runtimeTask("open001", "Notes/Ouverte.md", "tâche ouverte"),
+  runtimeTask("open002", "Notes/Voisine.md", "tâche liée", secret ? { blockedBy: "hide001", related: ["hide001"], parentTask: "hide001" } : {}),
+  runtimeTask("open003", "Notes/Voisine.md", "tâche mère", secret ? { directSubtaskCount: "1", treeOpenDescendantCount: "2", totalEstimate: "45", progress: "0" } : {}),
+  ...(secret ? [runtimeTask("hide001", `${FOLDER}/Zorglub.md`, `${WORD} tâche`, { parentTask: "open003", blocking: "open002" }, ["vermillonesque"])] : []),
 ];
+/** The revision is a digest of what the task says: it differs with the relations and means nothing by itself. */
+const bridgeTasks = (secret) => runtimeTasks(secret).map((item) => ({ ...normalizeTask({ task: item, pipelines: CONFIGURATION.workflow.pipelines, keyMappings: [],
+  frontmatter: { humeur: "calme" }, sourceMtime: 1000, ...versions, includeProperties: true }), revision: "fnv1a32:00000001" }));
 const STATUSES = [["Planned", "st_1"], ["Done", "st_2"]].map(([label, id]) => ({
   id, label, value: `Project.${label}`, isFinished: label === "Done", isCancelled: false, isScheduledTarget: false, isTrackingTarget: false }));
 const CONFIGURATION = {
@@ -141,16 +135,17 @@ function operon(route, method, body, TASKS) {
   const live = { contractVersion: "1", source: "operon-live", stale: false };
   const envelope = { ok: true, ...live, settingsSignature: "fnv1a32:s", generation: 1, limitations: [] };
   if (route === "/status") return [200, { ok: true, contractVersion: "1", source: "operon-runtime", stale: false, settingsSignature: "fnv1a32:s",
-    bridge: { id: "optimike-operon-bridge", version: versions.bridgeVersion, mode: "read-write", mutationsEnabled: true },
+    lifecycle: LIFECYCLE, developerApi: null, firstUseCapabilities: [],
+    bridge: { id: "optimike-operon-bridge", version: versions.bridgeVersion, mode: "read-write", mutationsEnabled: true, mutationJournal: { state: "valid" } },
     operon: { present: true, version: versions.operonVersion, compatible: true, compatibilityState: "compatible-provisional",
       compatibilityAdmission: "developer-api-v1", testedAgainst: "4.3.0", supportedRange: ">=3.0.0" },
-    index: { ready: true, generation: 1, taskCount: TASKS.length, duplicateConflictCount: 0 },
+    index: { ready: true, generation: 1, taskCount: TASKS.length, duplicateConflictCount: 0, diagnostics: { health: "healthy", taskCount: TASKS.length } },
     taxonomy: CONFIGURATION.workflow, capabilities: CAPABILITIES, limitations: [] }];
   if (route === "/configuration") return [200, { ...envelope, source: "operon-runtime", ...versions, configuration: CONFIGURATION }];
   if (route === "/validate") return [200, { ...envelope, source: "operon-runtime", taskCount: TASKS.length, summary: { P0: 0, P1: 1, P2: 0 },
     violations: [{ severity: "P1", code: "unknown_workflow_status", operonId: "hide001", path: `${FOLDER}/Zorglub.md`, message: WORD }] }];
   if (route === "/tasks/query" || route === "/tasks/filter")
-    return [200, { ...envelope, total: TASKS.length, count: TASKS.length, cursor: "0", hasMore: false, tasks: TASKS }];
+    return [200, { ...envelope, ...queryTasks(TASKS, body) }];
   const id = /^\/tasks\/([^/]+)$/u.exec(route)?.[1];
   if (method === "GET" && id) {
     const found = TASKS.find((item) => item.operonId === id);
@@ -166,61 +161,58 @@ function operon(route, method, body, TASKS) {
     status: body.dryRun === false ? "applied" : "planned", before: target, requested: body.patch ?? {}, after: null }];
 }
 
+const LIFECYCLE = { state: "ready", running: true, mountGeneration: 1, unloadGeneration: 0, consecutiveFailures: 0, nextProbeDelayMs: null };
+
 /** Serves `vault` like Local REST with the three bridges. `writes` records every request able to change the vault. */
 export async function startObsidian(vault, { secret = true } = {}) {
-  const open = (id) => id !== "hide001";
-  const tasks = secret ? ALL_TASKS : ALL_TASKS.filter((item) => open(item.operonId))
-    .map((item) => ({ ...item, parentTask: null, blockedBy: item.blockedBy.filter(open) }));
+  const tasks = bridgeTasks(secret);
   const writes = [];
   const requests = [];
   const read = (file) => readFileSync(path.join(vault, file), "utf8");
   const atomic = (file) => {
-    if (!existsSync(path.join(vault, file))) return [404, { ok: false, error: { code: "note_not_found" } }];
+    if (!existsSync(path.join(vault, file))) return [404, publicAtomicErrorPayload("note_not_found")];
     const content = read(file);
     return [200, { ok: true, contractVersion: 1, path: file, content, sha256: sha(content), size: Buffer.byteLength(content), bindingFingerprint: BINDING }];
   };
   const cas = (kind, body, next) => {
     const before = sha(read(body.path));
-    if (before !== body.expectedSha256) return [409, { ok: false, error: { details: { actualSha256: before } } }];
+    if (before !== body.expectedSha256) return [409, publicAtomicErrorPayload("hash_conflict", undefined, { actualSha256: before })];
     writes.push([kind, body.path]);
     writeFileSync(path.join(vault, body.path), next, "utf8");
     return [200, { ok: true, contractVersion: 1, path: body.path, beforeSha256: before, afterSha256: sha(next), size: Buffer.byteLength(next), bindingFingerprint: BINDING }];
   };
-  const backlinks = (file) => {
-    const name = path.posix.basename(file, ".md");
-    return walk(vault).filter((item) => item.endsWith(".md") && !item.startsWith("Raccourci/") && read(item).includes(`[[${name}]]`))
-      .map((sourcePath) => ({ sourcePath, count: 1 }));
+  const index = createIndex(vault);
+  const services = createNoteServices(vault, index, BINDING, (kind, what) => writes.push([kind, what]));
+  const bases = () => walk(vault).filter((file) => file.endsWith(".base")).sort((left, right) => left.localeCompare(right))
+    .map((file) => ({ id: file, name: path.posix.basename(file, ".base"), path: file }));
+  /** `extractSchema` of the Bases bridge, and a column an older one would have discovered in the notes. */
+  const baseSchema = (file) => {
+    const spec = parse(read(file));
+    return { id: file, path: file, properties: [...Object.keys(spec.properties ?? {}).map((key) => ({ key, kind: key.startsWith("file.") ? "file" : "note" })),
+      ...["humeur", "krypte"].map((key) => ({ key, kind: "note" })), ...Object.keys(spec.formulas ?? {}).map((key) => ({ key, kind: "formula", valueType: "formula" }))],
+    formulas: spec.formulas, views: (spec.views ?? []).map(({ name, type, limit, order, filters }) => ({ name, type, limit, order, filters })), filters: spec.filters };
   };
-  const resolve = (name) => walk(vault).find((item) => item.endsWith(`/${name}.md`) && !item.startsWith("Raccourci/"));
-  const snapshotNote = (file) => ({ path: file, sha256: sha(read(file)), backlinks: backlinks(file), unresolved: [],
-    references: [...read(file).matchAll(/\[\[([^\]]+)\]\]/gu)].map(([, name]) => ({
-      kind: "link", targetPath: resolve(name) ?? null, unresolvedPath: resolve(name) ? null : name, subpath: "", anchor: "not_requested" })) });
-  /** Local REST 5.3 requires these three lists in every JSON note; they name notes of the whole vault. */
-  const linkLists = (file) => {
-    const { references, backlinks: incoming } = snapshotNote(file);
-    return { links: references.map((item) => item.targetPath).filter(Boolean), backlinks: incoming.map((item) => item.sourcePath),
-      unresolvedLinks: references.map((item) => item.unresolvedPath).filter(Boolean) };
-  };
-  const noteJson = (file) => {
-    const content = read(file), stat = statSync(path.join(vault, file));
-    const frontmatter = Object.fromEntries([...(/^---\n([\s\S]*?)\n---/u.exec(content)?.[1] ?? "").matchAll(/^(\w+): (.*)$/gmu)].map(([, k, v]) => [k, v]));
-    return { content, frontmatter, path: file, tags: [...content.matchAll(/vermillonesque|public/gu)].map(([tag]) => tag),
-      stat: { ctime: Math.trunc(stat.birthtimeMs), mtime: Math.trunc(stat.mtimeMs), size: stat.size }, ...linkLists(file) };
-  };
-  const bases = () => walk(vault).filter((file) => file.endsWith(".base")).map((file) => ({ id: file, name: path.posix.basename(file, ".base"), path: file }));
 
   async function answer(request, url, body) {
     const route = decodeURIComponent(url.pathname), method = request.method;
     if (route === "/api/embed") return [200, { embeddings: [[1, 0, 0, 0]] }];
-    if (route === "/") return [200, { status: "OK", service: "Obsidian Local REST API", authenticated: true, versions: { obsidian: "fixture", self: "5.1.0" } }];
+    if (route === "/") return [200, { status: "OK", manifest: { id: "obsidian-local-rest-api", version: "5.6.0" }, service: "Obsidian Local REST API", authenticated: true, versions: { obsidian: "fixture", self: "5.6.0" },
+      certificateInfo: { validityDays: 300, regenerateRecommended: false, regenerateReason: null }, apiExtensions: [{ id: "autre-extension", description: WORD, routes: [], mcpTools: [] }],
+      // Since 5.6 any extension can publish its state here.
+      state: { metadataCache: { files: walk(vault).length }, "autre-extension": { activeFile: `${FOLDER}/Zorglub.md` } } }];
     if (route === "/active/" || route.startsWith("/vault/")) {
       const file = route === "/active/" ? `${FOLDER}/Zorglub.md` : path.posix.normalize(route.slice("/vault/".length).replaceAll("\\", "/")) .replace(/^\.$/u, "");
       const absolute = path.join(vault, file);
       if (method === "GET" || method === "HEAD") {
-        if (!existsSync(absolute)) return [404, { errorCode: 40400 }];
-        if (statSync(absolute).isDirectory()) return [200, { files: readdirSync(absolute).filter((name) => !name.startsWith("."))
-          .map((name) => statSync(path.join(absolute, name)).isDirectory() ? `${name}/` : name) }];
-        return /note\+json/u.test(request.headers.accept ?? "") ? [200, noteJson(file)] : [200, read(file)];
+        const missing = [404, { message: "Not Found", errorCode: 40400 }];
+        if (!existsSync(absolute)) return missing;
+        if (statSync(absolute).isDirectory()) {
+          // Built from the files Obsidian indexes: a folder without any does not exist.
+          const prefix = file ? `${file.replace(/\/$/u, "")}/` : "";
+          const names = new Set(walk(vault).filter((item) => item.startsWith(prefix)).map((item) => item.slice(prefix.length).replace(/\/.*$/u, "/")));
+          return names.size === 0 && prefix ? missing : [200, { files: [...names].sort() }];
+        }
+        return /note\+json/u.test(request.headers.accept ?? "") ? [200, index.noteJson(file)] : [200, read(file)];
       }
       writes.push([method, file]);
       if (method === "DELETE") rmSync(absolute);
@@ -229,8 +221,12 @@ export async function startObsidian(vault, { secret = true } = {}) {
     }
     if (route === "/search/simple/") {
       const query = (url.searchParams.get("query") ?? "").toLowerCase();
-      return [200, walk(vault).filter((file) => `${file}\n${read(file)}`.toLowerCase().includes(query))
-        .map((filename) => ({ filename, score: 1, matches: [{ context: read(filename).slice(0, 200), match: { start: 0, end: query.length } }] }))];
+      return [200, walk(vault).filter((file) => file.endsWith(".md")).flatMap((filename) => {
+        const name = path.posix.basename(filename, ".md"), text = read(filename), found = (value) => value.toLowerCase().indexOf(query);
+        const match = (source, value) => ({ match: { start: found(value), end: found(value) + query.length, source }, context: value.slice(0, 200) });
+        const matches = [...(found(name) < 0 ? [] : [match("filename", name)]), ...(found(text) < 0 ? [] : [match("content", text)])];
+        return matches.length ? [{ filename, score: -0.5, matches, totalMatches: matches.length }] : [];
+      })];
     }
     if (route === "/bases" && method === "GET") return [200, { bases: bases() }];
     if (route === "/bases") { writes.push(["base", body.path]); return [200, { ok: true, id: body.path, created: true }]; }
@@ -238,28 +234,32 @@ export async function startObsidian(vault, { secret = true } = {}) {
     if (base) {
       const [, id, action] = base;
       const file = bases().find((item) => item.id === id || item.name === id)?.path;
-      if (!file) return [404, { error: "base_not_found" }];
-      if (action === "schema") return [200, { id: file, path: file, properties: ["humeur", "krypte"].map((key) => ({ key, kind: "note" })), views: [{ name: "Table", type: "table" }] }];
+      if (!file) return [404, publicAtomicErrorPayload("base_not_found")];
+      if (action === "schema") return [200, baseSchema(file)];
       if (action === "config") {
-        if (method !== "GET") { writes.push(["config", file]); return [200, { ok: true }]; }
-        return [200, { id: file, path: file, yaml: read(file), json: { views: [{ type: "table", name: "Table" }] } }];
+        if (method !== "GET") { writes.push(["config", file]); return [200, { ok: true, id: file, warnings: [] }]; }
+        return [200, { id: file, yaml: read(file), json: parse(read(file)) }];
       }
       if (action === "upsert") {
         for (const operation of body.operations) if (!body.dryRun) writes.push(["upsert", operation.file]);
-        return [200, { ok: true, results: body.operations.map(({ file: item }) => ({ file: item, mtime: 1, changed: { keys: [] } })) }];
+        return [200, { ok: true, results: body.operations.map(({ file: item, set = {}, unset }) => ({ file: item, mtime: 1, changed: { keys: Object.keys(set), unset }, ...(body.dryRun && { warnings: ["dry_run_no_write"] }) })) }];
       }
       // The bridge compiles the request filter with this same module; only the call the server adds is evaluated here.
       const filter = compileBaseQueryFilter(body.filter, true);
       const rows = walk(vault).filter((item) => item.endsWith(".md"))
         .filter((item) => filter.matches({ read: () => null, evaluateLiveCall: (call) => item.startsWith(/^file\.path\.startsWith\("(.+)"\)$/u.exec(call)[1]) }))
-        .map((item) => ({ file: { path: item, name: path.posix.basename(item) }, props: { "note.humeur": noteJson(item).frontmatter.humeur ?? null } }));
+        .map((item) => {
+          const { frontmatter } = index.cacheOf(item), columns = Object.keys(parse(read(file)).properties ?? {});
+          return { file: { path: item, name: path.posix.basename(item, ".md") }, props: Object.fromEntries(columns.map((key) => [key, frontmatter[key.replace(/^note\./u, "")] ?? null])),
+            ...(body.evaluate && { computed: { un: "1" } }) };
+        });
       if (base[0].startsWith("/extensions/")) return [200, { source: "fallback", evaluate: false, total: rows.length, page: 1, rows, warnings: [],
         baseSnapshot: { contractVersion: 1, path: file, sha256: sha(read(file)), bindingFingerprint: BINDING } }];
       return [200, { source: "engine", filterVersion: 2, evaluate: body.evaluate, total: rows.length, page: 1, rows,
         warnings: [`formula_filter_not_evaluated:too_many_rows:${rows.length}:1`] }];
     }
     const bridge = /^\/extensions\/obsidian-bases-bridge\/(.+)$/u.exec(route)?.[1];
-    if (bridge === "atomic/status") return [200, { ok: true, contractVersion: 1, plugin: { id: "obsidian-bases-bridge", version: "1.3.0" },
+    if (bridge === "atomic/status") return [200, { ok: true, contractVersion: 1, lifecycle: LIFECYCLE, plugin: { id: "obsidian-bases-bridge", version: "1.3.0" },
       backend: { kind: "obsidian-vault-process-base", bindingFingerprint: BINDING, atomicCas: true, writeEnabled: true },
       limits: { baseOnly: true, sourcePreservingCompilerRequired: true }, migration: { legacyConfigWritesEnabled: false } }];
     if (bridge === "atomic/bases/read") {
@@ -275,33 +275,28 @@ export async function startObsidian(vault, { secret = true } = {}) {
     const note = /^\/extensions\/obsidian-atomic-write-bridge\/(.+)$/u.exec(route)?.[1];
     if (note === "status") {
       const grant = { supported: true, enabled: true, bindingFingerprint: CREATE_BINDING };
-      return [200, { ok: true, contractVersion: 1, plugin: { id: "obsidian-atomic-write-bridge", version: "0.10.1" },
+      const properties = { integrations: [], unsupportedIntegrations: [] };
+      return [200, { ok: true, contractVersion: 1, plugin: { id: "obsidian-atomic-write-bridge", version: "0.10.1" }, lifecycle: LIFECYCLE,
+        noteInspect: { contractVersion: 1, supported: true }, settlement: { contractVersion: 1, modifiedTimeFrontmatter: { integrations: [], utcOffsetMinutes: 0 } },
+        protection: { contractVersion: 1, frontmatterDateProperties: properties },
         frontmatterFormat: { contractVersion: 1, supported: true }, limits: { markdownOnly: true },
         backend: { kind: "obsidian-vault-process", bindingFingerprint: BINDING, atomicCas: true, writeEnabled: true, canvasAtomicCas: true, canvasWriteEnabled: true },
-        noteCreate: grant, baseCreate: grant, canvasCreate: grant, nativeMove: { ...grant, bindingFingerprint: BINDING }, noteDelete: { ...grant, bindingFingerprint: BINDING } }];
+        noteCreate: grant, baseCreate: grant, canvasCreate: grant, nativeMove: { ...grant, bindingFingerprint: BINDING }, noteDelete: { ...grant, bindingFingerprint: BINDING, trashPreference: "local", persistentBackendReceipts: false, permanentDeletion: false } }];
     }
-    if (note === "notes/read" || note === "canvas/read") return atomic(body.path);
+    if (note === "canvas/read") return atomic(body.path);
+    if (note === "notes/read") { const [status, value] = atomic(body.path); return [status, status === 200 ? { ...value, dateManagement: { managed: true } } : value]; }
     if (note === "notes/cas" || note === "canvas/cas") return cas(note, body, body.nextContent);
     if (note === "frontmatter/format") return [200, await nativeFormatFixture(BINDING).inspectFrontmatterFormat(body.yaml)];
     if (note === "notes/prepare-date") return [422, { error: { reasonCode: "atomic_write_creation_property_missing" } }];
     if (note === "notes/links") {
-      if (!existsSync(path.join(vault, body.path))) return [404, { error: { reasonCode: "resource_not_found" } }];
-      const { references, backlinks: incoming } = snapshotNote(body.path);
-      const outgoing = references.map((item) => {
-        const linkText = item.targetPath ? path.posix.basename(item.targetPath, ".md") : item.unresolvedPath;
-        return { kind: "link", linkText, original: `[[${linkText}]]`, linkPath: linkText, subpath: "",
-          resolution: item.targetPath ? { status: "resolved", targetPath: item.targetPath } : { status: "unresolved" },
-          subpathValidation: { status: "not_requested" }, provenance: "metadataCache.links" };
-      });
-      const unresolved = outgoing.filter((item) => item.resolution.status === "unresolved").map(({ linkText }) => ({ linkText, count: 1 }));
-      const coverage = (items) => ({ available: true, total: items.length, returned: items.length, truncated: false });
+      if (!existsSync(path.join(vault, body.path))) return [404, publicAtomicErrorPayload("note_not_found")];
       return [200, { ok: true, contractVersion: 1, path: body.path, backend: { kind: "obsidian-metadata-cache", bindingFingerprint: BINDING },
         cache: { available: true, consistency: "best_effort_non_atomic_snapshot", freshness: { status: "unknown", observedAt: new Date().toISOString(), observedFileMtimeMs: 1, reason: "public_metadata_cache_exposes_no_cache_timestamp" } },
         provenance: { sourceMetadata: "metadataCache.getFileCache", resolution: "metadataCache.getFirstLinkpathDest", subpath: "resolveSubpath", backlinks: "metadataCache.resolvedLinks", unresolved: "metadataCache.unresolvedLinks" },
-        outgoing, unresolved, backlinks: incoming, coverage: { outgoing: coverage(outgoing), unresolved: coverage(unresolved), backlinks: coverage(incoming) } }];
+        ...index.links(body.path, body.limit) }];
     }
     if (note === "notes/inspect") return [200, { ok: true, contractVersion: 1, path: body.path ?? null, baseline: body.baseline,
-      findings: [...body.content.matchAll(/\[\[([^\]]+)\]\]/gu)].filter(([, name]) => !resolve(name))
+      findings: [...body.content.matchAll(/\[\[([^\]]+)\]\]/gu)].filter(([, name]) => !index.resolveLink(name, ""))
         .map(([, target]) => ({ code: "link-unresolved", severity: "warning", location: "body", line: 1, target, suggestions: ["Zorglub"] })),
       coverage: { references: { checked: 1, truncated: false }, findings: { total: 1, returned: 1, truncated: false }, callouts: { source: "stylesheets", partialSelectors: false }, properties: { source: "unavailable" } } }];
     const create = /^(note|base|canvas)-create\/(preflight|apply|inspect)$/u.exec(note ?? "");
@@ -317,20 +312,8 @@ export async function startObsidian(vault, { secret = true } = {}) {
       return [200, { ...common, operationId: body.operationId, contentSha256: body.contentSha256, outcome: "created", reason: "created",
         ...(kind === "note" ? { policyDigest: body.policyDigest } : {}) }];
     }
-    if (note === "native-note-move/preflight") {
-      const source = snapshotNote(body.sourcePath);
-      const neighbours = new Set([body.sourcePath, ...source.backlinks.map((item) => item.sourcePath), ...source.references.map((item) => item.targetPath).filter(Boolean)]);
-      return [200, sealNativeMove({ bindingFingerprint: BINDING, sourcePath: body.sourcePath, destinationPath: body.destinationPath, updateLinks: true, notes: [...neighbours].map(snapshotNote) })];
-    }
-    if (note === "note-delete/preflight") {
-      const content = read(body.path);
-      return [200, sealNoteDelete({ bindingFingerprint: BINDING, path: body.path, sha256: sha(content), byteLength: Buffer.byteLength(content),
-        backlinks: backlinks(body.path), acknowledgeBacklinks: body.acknowledgeBacklinks, trashOption: "local" })];
-    }
-    if (/^(?:native-note-move|note-delete)\/(?:apply|status)$/u.test(note ?? "")) {
-      if (note.endsWith("apply")) writes.push([note, JSON.stringify(body)]);
-      return [200, { contractVersion: 1, operationId: body.operationId, outcome: "outcome_unknown", reason: "fixture" }];
-    }
+    const service = /^(native-note-move|note-delete)\/(preflight|apply|status)$/u.exec(note ?? "");
+    if (service) return services[service[1]](service[2], body);
     const operonRoute = /^\/extensions\/optimike-operon-bridge\/v1(\/.+)$/u.exec(route)?.[1];
     if (operonRoute) {
       if (method === "POST" && body.dryRun === false) writes.push(["operon", operonRoute]);

@@ -139,7 +139,7 @@ async function noteLinks(request: AxiosRequestConfig, send: Send): Promise<NoteL
   const closed = new Map<string, number>();
   const outgoing = answer.outgoing.map(link => {
     if (link.resolution.status !== "resolved" || visible(link.resolution.targetPath)) return link;
-    if (link.kind !== "frontmatter") closed.set(link.linkPath, (closed.get(link.linkPath) ?? 0) + 1);
+    closed.set(link.linkPath, (closed.get(link.linkPath) ?? 0) + 1);
     return {
       ...link, resolution: { status: "unresolved" as const },
       subpathValidation: link.subpath ? { status: "unknown" as const, reason: "target_file_unavailable" as const } : link.subpathValidation,
@@ -178,7 +178,8 @@ async function noteLinks(request: AxiosRequestConfig, send: Send): Promise<NoteL
 async function neighbourhood<T>(request: AxiosRequestConfig, send: Send): Promise<T> {
   const body = request.data as Record<string, unknown>;
   const paths = [body.path, body.sourcePath, body.destinationPath].filter(value => value !== undefined);
-  if (paths.length === 0) refuse();
+  // A receipt is asked for by operation identifier: the journal has checked its paths, and the answer names none.
+  if (paths.length === 0 && !String(request.url).endsWith("/status")) refuse();
   paths.forEach(assertAllowed);
   try {
     const answer = await send<T>(request);

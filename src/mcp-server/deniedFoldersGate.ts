@@ -66,7 +66,6 @@ const OWN_TEXT = new Set([
   "content", "frontmatter", "props", "computed", "properties", "fields", "metadata", "formulas", "views", "filters",
   "linkText", "linkPath", "original", "displayText", "description", "snippet", "matches",
 ]);
-const ANSWERED_PATHS = /^(?:id|file|filename|path|.*(?:Path|Paths|Folder|_path|_id))$/u;
 
 function assertArguments(value: unknown, key = ""): void {
   if (typeof value === "string") {
@@ -77,14 +76,15 @@ function assertArguments(value: unknown, key = ""): void {
   }
 }
 
-function answersDenied(value: unknown, key = ""): boolean {
+/** Whatever the field is called: Obsidian and the bridges add new ones. */
+function answersDenied(value: unknown): boolean {
   if (typeof value === "string") {
-    if (!ANSWERED_PATHS.test(key) || !/[\\/]/u.test(value)) return false;
+    if (!/[\\/]/u.test(value)) return false;
     return path.isAbsolute(value) ? deniedFolders().deniesAbsolute(value.replace(/:\d+$/u, "")) : deniedFolders().namesDenied(value);
   }
-  if (Array.isArray(value)) return value.some(item => answersDenied(item, key));
+  if (Array.isArray(value)) return value.some(answersDenied);
   return !!value && typeof value === "object" &&
-    Object.entries(value).some(([name, item]) => !OWN_TEXT.has(name) && answersDenied(item, name));
+    Object.entries(value).some(([name, item]) => !OWN_TEXT.has(name) && (answersDenied(name) || answersDenied(item)));
 }
 
 function assertAnswer(result: any): void {
