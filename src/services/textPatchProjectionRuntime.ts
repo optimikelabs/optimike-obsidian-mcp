@@ -583,9 +583,9 @@ export class GovernedTextPatchRuntime {
       ...(before.frontmatterFormat?.normalization.applied
         ? ["Existing frontmatter is normalized to the native format."]
         : []),
-      ...(before.frontmatterChanges ?? []).map(({ cause, plugins, removedComments, reformattedProperties, omitted = 0 }) =>
+      ...(before.frontmatterChanges ?? []).map(({ cause, plugins, removedComments, reformattedProperties, movedProperties = [], omitted = 0 }) =>
         `${cause === "date_plugin_rewrite" ? `${plugins?.join(", ")} may then rewrite the frontmatter` : "Frontmatter also loses text"}: ` +
-        `${removedComments.length} comment(s) removed, ${reformattedProperties.length} property(ies) reformatted${omitted ? `, ${omitted} more` : ""}.`),
+        `${removedComments.length} comment(s) removed, ${reformattedProperties.length} property(ies) reformatted${movedProperties.length ? `, ${movedProperties.length} moved` : ""}${omitted ? `, ${omitted} more` : ""}.`),
     ];
     return {
       planRef: receipt.planRef,

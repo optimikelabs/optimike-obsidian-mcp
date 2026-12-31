@@ -156,6 +156,20 @@ try {
     removedComments: ["# suivi", "# à relire", "# un"], removedBlankLines: 1,
     reformattedProperties: [{ before: "tags: [a, \"b\"]", after: "tags:\n  - a\n  - b" }, { before: "code: 007", after: "code: 7" }] }]);
 
+  // Nothing changes in silence: a key that is a whole number comes first, a final "..." goes.
+  const announced = async (header) => {
+    content = note(header);
+    const found = (await run(text, { operations: body })).plan.frontmatterChanges[0];
+    assert.equal(undated(content), undated((await canonical(note(header))).replace("avant", "après")));
+    return found;
+  };
+  let change = await announced("\"2026\": bilan\n12: 'x'\n");
+  assert.deepEqual(change.movedProperties, ["2026", "12"]);
+  assert.deepEqual(change.reformattedProperties, [{ before: "12: 'x'", after: "\"12\": x" }]);
+  content = note("").replace("ouvert # suivi", "ouvert").replace("fin: x\n", "fin: x\n...\n");
+  change = (await run(text, { operations: body })).plan.frontmatterChanges[0];
+  assert.deepEqual([change.removedComments, change.reformattedProperties], [[], [{ before: "...", after: "" }]]);
+
   // After the write, only the sealed form with a new date is accepted: any other difference stays unverified.
   for (const [what, change] of Object.entries({
     "another property": (n) => n.replace("fin: x", "fin: y"), "the creation date": (n) => n.replace("2026-01-02T10:00", "2026-01-02T10:01"),

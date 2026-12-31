@@ -2,7 +2,8 @@ import { isCollection, isMap, isPair, isScalar, Lexer, parseDocument, type Pair 
 
 /** Where each comment and top-level property sits in a YAML header, by the parser's own offsets. */
 export type SourceComment = { start: number; end: number; text: string };
-export type SourceProperty = { key: string; start: number; keyEnd: number; end: number; blockCollection: boolean };
+/** `name` is the key as Obsidian reads it: `007` and `7` give the same one. */
+export type SourceProperty = { key: string; name: string; start: number; keyEnd: number; end: number; blockCollection: boolean };
 
 export function yamlComments(yaml: string): SourceComment[] {
   const comments: SourceComment[] = [];
@@ -40,7 +41,7 @@ export function yamlProperties(yaml: string): SourceProperty[] | undefined {
     if (!isScalar(key) || !key.range || (key.range[0] > 0 && yaml[key.range[0] - 1] !== "\n")) return undefined;
     const valueStop = Math.max(valueEnd(pair), key.range[1]);
     const newline = yaml[valueStop - 1] === "\n" ? valueStop - 1 : yaml.indexOf("\n", valueStop);
-    properties.push({ key: key.source ?? String(key.value), start: key.range[0], keyEnd: key.range[1],
+    properties.push({ key: key.source ?? String(key.value), name: String(key.value ?? ""), start: key.range[0], keyEnd: key.range[1],
       end: newline < 0 ? yaml.length : newline + 1,
       blockCollection: isCollection(pair.value) && !pair.value.flow });
   }
@@ -55,7 +56,9 @@ export type FrontmatterLoss = {
   removedComments: string[];
   reformattedProperties: Array<{ before: string; after: string }>;
   removedBlankLines?: number;
-  /** Items left out of the two lists above, which hold at most 20 entries each. */
+  /** Properties that come up before others: Obsidian puts keys that are whole numbers first. */
+  movedProperties?: string[];
+  /** Items left out of the lists above, which hold at most 20 entries each. */
   omitted?: number;
 };
 
@@ -64,7 +67,8 @@ export function clipComments(comments: string[]): Pick<FrontmatterLoss, "removed
   return { removedComments: comments.slice(0, MAX_CHANGES).map(clip), ...(omitted ? { omitted } : {}) };
 }
 
-/** What a header loses when Obsidian writes it again: its comments and the spelling of its properties, in words. */
+/** What a header loses when Obsidian writes it again: its comments, the spelling and the order of its properties, in
+ * words. Never empty when the text changes. */
 export function describeFrontmatterLoss(before: string, after: string): FrontmatterLoss {
   const source = before.replace(/\r\n/gu, "\n");
   const rewritten = after.replace(/\r\n/gu, "\n");
@@ -81,18 +85,39 @@ export function describeFrontmatterLoss(before: string, after: string): Frontmat
   };
   const old = yamlProperties(source);
   const next = yamlProperties(rewritten);
+  const whole = { before: clip(source.trimEnd()), after: clip(rewritten.trimEnd()) };
+  const twins = new Map(next?.map((property, index) => [property.name, { property, index }]));
   const reformatted = old && next
     ? old.flatMap(property => {
-      const twin = next.find(item => item.key === property.key);
+      const twin = twins.get(property.name)?.property;
       const was = spelling(source, property, comments);
       const becomes = twin ? spelling(rewritten, twin, []) : "";
       return was === becomes ? [] : [{ before: clip(was), after: clip(becomes) }];
     })
-    : [{ before: clip(source.trimEnd()), after: clip(rewritten.trimEnd()) }];
+    : [whole];
+  const moved: string[] = [];
+  if (old && next) {
+    let last = -1;
+    for (const { key, name } of old) {
+      const index = twins.get(name)?.index ?? last;
+      if (index < last) moved.push(clip(key));
+      else last = index;
+    }
+    // Text that belongs to no property and is no comment, such as a final "...", goes too.
+    let rest = "";
+    let cursor = 0;
+    for (const { start, end } of [...old, ...comments].sort((left, right) => left.start - right.start)) {
+      rest += source.slice(cursor, Math.max(cursor, start));
+      cursor = Math.max(cursor, end);
+    }
+    rest += source.slice(cursor);
+    reformatted.push(...rest.split("\n").map(line => line.trim()).filter(Boolean).map(line => ({ before: clip(line), after: "" })));
+  }
   const blank = (yaml: string) => yaml.split("\n").slice(0, -1).filter(line => !line.trim()).length;
   const removedBlankLines = Math.max(0, blank(source) - blank(rewritten));
   const { removedComments, omitted = 0 } = clipComments(comments.map(comment => comment.text));
-  const left = omitted + Math.max(0, reformatted.length - MAX_CHANGES);
+  if (source !== rewritten && !comments.length && !reformatted.length && !removedBlankLines && !moved.length) reformatted.push(whole);
+  const left = omitted + Math.max(0, reformatted.length - MAX_CHANGES) + Math.max(0, moved.length - MAX_CHANGES);
   return { removedComments, reformattedProperties: reformatted.slice(0, MAX_CHANGES),
-    ...(removedBlankLines ? { removedBlankLines } : {}), ...(left ? { omitted: left } : {}) };
+    ...(removedBlankLines ? { removedBlankLines } : {}), ...(moved.length ? { movedProperties: moved.slice(0, MAX_CHANGES) } : {}), ...(left ? { omitted: left } : {}) };
 }
