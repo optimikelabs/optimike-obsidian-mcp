@@ -12,7 +12,9 @@ export const TEXT_PATCH_REFUSAL_MESSAGES = {
     "This is an Operon task: only Operon changes it. Use operon_transition_task (find it with operon_find_tasks).",
   task_text_invalid: "complete_task needs the text of one task, on one line.",
   task_not_found:
-    "No task of this note has this text (and this line, if given). Tasks inside code blocks do not count. Re-read the note with obsidian_read_note and copy the text of the task.",
+    "No task of this note has this text (and this line, if given). Re-read the note with obsidian_read_note and copy the text of the task.",
+  task_not_shown:
+    "The task with this text is where Obsidian shows no checkbox: in code, in a comment (%%…%% or HTML), in a formula or in an HTML block, or indented so far that it reads as code. Nothing was changed. If it is a real task, ask the person to correct its place or its indentation.",
   task_ambiguous:
     "Several tasks of this note have this text. taskCandidates gives the line and section title of each one. Pass line to choose; ask the person when the request does not say which one.",
   task_already_in_state:
@@ -73,7 +75,7 @@ const WITHOUT_TOOLS: Partial<Record<TextPatchRefusalCode, { message: string; ask
     askPerson: true,
   },
   task_not_found: {
-    message: "No task of this note has this text (and this line, if given). Tasks inside code blocks do not count. Copy the text of the task from the current note.",
+    message: "No task of this note has this text (and this line, if given). Copy the text of the task from the current note.",
   },
   literal_not_found: {
     message: "The search text does not occur in the note body (frontmatter is excluded). Copy the exact text from the current note, including spaces and accents.",

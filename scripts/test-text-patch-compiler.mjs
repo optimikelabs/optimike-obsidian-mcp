@@ -536,9 +536,30 @@ const several = await compileTextPatchWithTasks(twins, [
 assert.equal(several.nextContent, "Intro\n\n" + twins.replace("## Monday", "## Lundi\nmatin")
   .replace("- [ ] Call Ana 📅", "- [ ] Next\n- [x] Call Ana 📅").replace("- [ ] Call Ana #work", "- [ ] Next\n- [x] Call Ana #work"));
 
-// A task shown as code is not one, in a quote or a list either.
-for (const code of ["```\n- [ ] Sample\n```\n", "> ```\n> - [ ] Sample\n> ```\n", "- item\n  ```\n  - [ ] Sample\n  ```\n"]) {
-  assert.equal((await tickRefusal(code, { text: "Sample" })).reason, "task_not_found", code);
+// Where Obsidian shows no checkbox, nothing is ticked, and a hidden twin never stands for the one that is shown.
+const long = "# Long\n\n" + "word ".repeat(4000) + "\n\n";
+for (const [before, after] of [
+  ["```\n", "\n```"], ["~~~~\n```\n", "\n~~~~"], ["> ```\n> ", "\n> ```"], ["- item\n  ```\n  ", "\n  ```"],
+  [`\`\`\`\n${long}`, "\n```"],
+  ["%%\n", "\n%%"], ["%%\n\n", ""], ["note %%\n", "\n%%"], ["$$\n", "\n$$"],
+  ["<!--\n\n", "\n-->"], ["<pre>\n\n", "\n\n</pre>"], ["<div>\n", "\n</div>"],
+  ["Text\n\n    ", ""], ["\t", ""], ["- item\n\nText\n\n\t", ""],
+]) for (const eol of ["\n", "\r\n"]) {
+  const note = `${before}- [ ] Sample${after}\n`.replaceAll("\n", eol);
+  assert.equal((await tickRefusal(note, { text: "Sample" })).reason, "task_not_shown", JSON.stringify(note));
+  await tick(`- [x] Sample${eol}${eol}Text${eol}${eol}${note}`, { text: "Sample" }, async ({ line }) => {
+    assert.equal(line, "- [x] Sample", JSON.stringify(note));
+    return [line];
+  });
+}
+// These look alike, and are real tasks.
+for (const before of [
+  "```code```\n\n", "````\n```\n````\n", "> > ```\n> > x\n> ", "`$$` and `<!--`\n", "<!-- a -->\n", "<details>\n\n",
+  "%% a %%\n", "100%% sure\n\n5%% x\n\n", "costs $$\n\n", `\`\`\`\n${long}\`\`\`\n`,
+  "- item\n\t", "- item\n    ", "- item\n\n    ", "- item\n\t\t", "- a\n\t- b\n\n\t\t", "1. item\n\n   ",
+]) {
+  const note = `${before}- [ ] Sample %%aside%%\nEnd\n`;
+  assert.equal((await tick(note, { text: "Sample" })).nextContent, note.replace("- [ ] Sample", "- [x] Sample"), JSON.stringify(note));
 }
 
 // Operon owns its tasks, in both of its formats, and the vault is not even asked.

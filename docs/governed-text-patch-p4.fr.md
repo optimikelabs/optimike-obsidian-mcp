@@ -51,10 +51,16 @@ est refusée.
 | Plugin Tasks actif | Le plugin calcule la ligne, avec les réglages de la personne : occurrence suivante, date de fin, action à la fin, états personnalisés, format emoji ou Dataview |
 | Champs que seul le plugin Tasks traite (`🔁`, `📅 2026-01-31`, `⏫`, `[repeat:: …]`…), plugin inactif | Refus : `tasks_plugin_required` |
 | Tâche Operon, en ligne ou dans sa propre note | Refus : `operon_task_refused`. Utiliser `operon_transition_task` |
-| Tâche dans un bloc de code | Ce n’est pas une tâche : `task_not_found` |
+| Case dans un bloc de code, un commentaire (`%%…%%` ou HTML), une formule (`$$`), un bloc HTML, ou décalée comme du code | Refus : `task_not_shown`. Obsidian n’y montre pas de case |
 
 - Listes à puces et numérotées, sous-tâches, citations et callouts sont pris en
   charge. Une tâche et ses sous-tâches sont indépendantes, comme dans Obsidian.
+- Une différence avec un clic : dans un callout, en Live Preview, un clic coche
+  une tâche récurrente sans créer l’occurrence suivante. Cette opération la crée,
+  comme le mode lecture et la commande `Tasks: Toggle task done`.
+- Une sous-tâche décalée est une vraie tâche. Après une ligne vide, quatre
+  colonnes ou plus au-delà du texte de sa tâche parente se lisent comme du code :
+  c’est refusé, pas deviné.
 - Avec un état personnalisé comme `[/]` ou `[-]`, un clic peut d’abord mener à
   un autre état. L’opération clique jusqu’à ce que la tâche soit faite, ou non
   faite avec `done: false`. Si les états n’y mènent jamais, elle renvoie

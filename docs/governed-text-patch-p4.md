@@ -50,10 +50,15 @@ Nothing is written before `apply`, and a note changed since the plan is refused.
 | Tasks plugin active | The plugin computes the line, with the settings of the person: next occurrence, done date, action on completion, custom statuses, emoji or Dataview format |
 | Fields that only the Tasks plugin acts on (`🔁`, `📅 2026-01-31`, `⏫`, `[repeat:: …]`…), plugin not active | Refused: `tasks_plugin_required` |
 | Operon task, in a line or in a note of its own | Refused: `operon_task_refused`. Use `operon_transition_task` |
-| Task inside a code block | Not a task: `task_not_found` |
+| Checkbox in a code block, in a comment (`%%…%%` or HTML), in a formula (`$$`), in an HTML block, or indented like code | Refused: `task_not_shown`. Obsidian shows no checkbox there |
 
 - Bulleted and numbered lists, sub-tasks, quotes and callouts are supported. A
   parent and its sub-tasks are independent, as in Obsidian.
+- One difference with a click: in a callout, in Live Preview, a click ticks a
+  recurring task without creating the next occurrence. This operation creates
+  it, as do Reading view and the command `Tasks: Toggle task done`.
+- An indented sub-task is a real task. After an empty line, four or more columns
+  beyond the text of its parent read as code: that is refused, not guessed.
 - With a custom status such as `[/]` or `[-]`, a click may lead to another
   status first. The operation clicks until the task is done, or not done with
   `done: false`. If the statuses never lead there, `task_never_done` is returned.

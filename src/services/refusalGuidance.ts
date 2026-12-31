@@ -127,7 +127,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     // Bridge settings, grants and versions.
     "note_create_disabled", "file_create_disabled", "delete_bridge_grant_disabled", "move_bridge_grant_disabled",
     "move_update_links_disabled", "delete_trash_preference_permanent", "create_bridge_unsupported",
-    "tasks_plugin_required", "tasks_plugin_unusable", "task_never_done", "task_requires_obsidian", "task_toggle_bridge_upgrade_required",
+    "task_not_shown", "tasks_plugin_required", "tasks_plugin_unusable", "task_never_done", "task_requires_obsidian", "task_toggle_bridge_upgrade_required",
     "base_query_filter_bridge_upgrade_required", "date_preparation_bridge_upgrade_required",
     "note_write_bridge_upgrade_required", "canvas_atomic_capability_missing",
     "capability_pending_approval", "consent_required",

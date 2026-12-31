@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { bareTaskText, isOperonTaskLine, isTickedStatus, parseTaskItem } from "./taskLine.js";
+import { hiddenSpans } from "./taskVisibility.js";
 
 export type TextPatchOperation =
   | { op: "append_body"; text: string }
@@ -435,31 +436,25 @@ type NamedTask = {
   heading: string | null;
   ticked: boolean;
   text: string;
+  hidden: boolean;
 };
 
-/** Task lines a person can tick. A line shown as code, even inside a quote or a list, is not one. */
+/** Every checkbox line of the note. One that Obsidian shows as code, a comment, a formula or HTML is hidden. */
 function namedTasks(body: string, firstLine: number): NamedTask[] {
-  const real = new Set(taskLines(body).filter((task) => task.commonMarkReal && task.operonReal).map((task) => task.start));
+  const hidden = hiddenSpans(body);
   const tasks: NamedTask[] = [];
   let heading: string | null = null;
-  let nested: (CommonMarkFence & { quoted: boolean; column: number }) | undefined;
-  let start = 0;
+  let start = 0, next = 0;
   for (const [index, rawLine] of body.split("\n").entries()) {
     const raw = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    const container = /^[\s>]*(?:(?:[-*+]|[0-9]+[.)])[ \t]+)*/u.exec(raw)![0];
-    const content = raw.slice(container.length);
-    const indent = /^\s*/u.exec(raw)![0].length;
-    // A nested block also ends where its quote or its list item ends.
-    if (nested && (nested.quoted ? !raw.includes(">") : content !== "" && indent < nested.column)) nested = undefined;
-    if (nested) {
-      if (isCommonMarkFenceClose(content, nested)) nested = undefined;
-    } else {
-      const fence = container === "" ? undefined : commonMarkFenceOpen(content);
-      if (fence) nested = { ...fence, quoted: container.includes(">"), column: /^\s*$/u.test(container) ? 0 : container.length };
-      const title = /^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/u.exec(raw);
-      if (title) heading = title[1];
-      const item = real.has(start) ? parseTaskItem(raw) : undefined;
-      if (item) tasks.push({ start, raw, line: firstLine + index, heading, ticked: isTickedStatus(item.status), text: item.text });
+    const item = parseTaskItem(raw);
+    const title = item ? null : /^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/u.exec(raw);
+    if (item || title) {
+      const at = start + raw.search(/[^\s>]/u);
+      while (hidden.length > next && hidden[next].end <= at) next++;
+      const isHidden = next < hidden.length && hidden[next].start <= at;
+      if (title && !isHidden) heading = title[1];
+      if (item) tasks.push({ start, raw, line: firstLine + index, heading, ticked: isTickedStatus(item.status), text: item.text, hidden: isHidden });
     }
     start += rawLine.length + 1;
   }
@@ -475,8 +470,9 @@ function findTask(
 ): NamedTask {
   // The whole line may have been copied from the note, checkbox included.
   const wanted = parseTaskItem(operation.text.trim())?.text ?? operation.text.trim();
-  const same = tasks.filter((task) => task.text === wanted || bareTaskText(task.text) === wanted);
-  let found = same.length > 0 ? same : tasks.filter((task) => task.text.includes(wanted));
+  const shown = tasks.filter((task) => !task.hidden);
+  const same = shown.filter((task) => task.text === wanted || bareTaskText(task.text) === wanted);
+  let found = same.length > 0 ? same : shown.filter((task) => task.text.includes(wanted));
   if (operation.line !== undefined) found = found.filter((task) => task.line === operation.line);
   // Earlier occurrences of a repeated task keep its words: the one left to change is meant.
   const toChange = same.length > 0 ? found.filter((task) => task.ticked !== operation.done) : found;
@@ -484,6 +480,9 @@ function findTask(
   if (found.length === 0) {
     if (/^["']?operonId["']?[ \t]*:/mu.test(frontmatter)) {
       fail("This note is an Operon task.", "operon_task_refused");
+    }
+    if (tasks.some((task) => task.hidden && task.text.includes(wanted) && (operation.line ?? task.line) === task.line)) {
+      fail("Obsidian shows no checkbox at this place.", "task_not_shown");
     }
     fail("No task of this note has this text.", "task_not_found");
   }
