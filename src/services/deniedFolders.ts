@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
@@ -93,6 +94,8 @@ function parseFolders(value: string | undefined): string[] {
   return folders;
 }
 
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
 type DirectoryObservation = { at: number; real: string | undefined; links: ReadonlySet<string> };
 
 export class DeniedFolders {
@@ -107,6 +110,24 @@ export class DeniedFolders {
     this.active = folders.length > 0;
     this.denied = folders.map(folder => ({ folder, key: foldPath(folder) }));
     this.vaultKey = this.active ? foldPath(realpathSync.native(vault)) : [];
+  }
+
+  /** What a shared server tells its stdio proxies: enough to compare two settings, no name. */
+  get statement(): { folders: string; vault: string } | undefined {
+    return this.active ? { folders: digest(this.denied.map(({ key }) => key.join("/")).sort()), vault: digest(this.vaultKey) } : undefined;
+  }
+
+  /** Known without the setting too: a proxy may have to stay out of a vault whose shared server closes folders. */
+  get vaultDigest(): string | undefined {
+    try { return digest(foldPath(realpathSync.native(this.vault))); } catch { return undefined; }
+  }
+
+  /** Whether a folder contains the vault, or is inside it. */
+  overlapsVault(absolute: string): boolean {
+    try {
+      const vault = foldPath(realpathSync.native(this.vault)), other = foldPath(realpathSync.native(absolute));
+      return startsWith(vault, other) || startsWith(other, vault);
+    } catch { return true; }
   }
 
   /** gitignore patterns for the scanners that run in worker threads. */

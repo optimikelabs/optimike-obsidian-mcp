@@ -113,7 +113,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "asset_destination_exists", "asset_file_reference_changed", "asset_source_changed", "asset_source_policy_changed",
   ],
   ask_person: [
-    "denied_folder_missing",
+    "denied_folder_missing", "denied_folders_mismatch",
     // Obsidian Desktop, or a setting of this server.
     "tool_requires_obsidian", "listing_requires_obsidian", "frontmatter_requires_obsidian",
     "base_query_requires_obsidian", "base_schema_requires_obsidian", "base_row_selection_requires_desktop",

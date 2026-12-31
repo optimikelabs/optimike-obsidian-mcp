@@ -862,6 +862,7 @@ export class ExternalMoveCoordinator {
           "The idempotency key is already bound to another external move.",
         );
       }
+      await this.roots.assertOpenPlan(existing.plan);
       return this.status(existing.plan.planId, existing.plan);
     }
 
@@ -933,6 +934,7 @@ export class ExternalMoveCoordinator {
             winner.snapshot.targetRelativePath === input.targetRelativePath,
         },
       );
+      if (!created.created) await this.roots.assertOpenPlan(created.plan);
       return created.created
         ? projectExternalMovePlanForStatus(created.plan)
         : this.status(created.plan.planId, created.plan);

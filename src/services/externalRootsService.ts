@@ -1,4 +1,5 @@
 import { deniedFolders } from "./deniedFolders.js";
+import type { ExternalRootsPolicy } from "./deniedFoldersPeer.js";
 import { createHash, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import {
@@ -274,6 +275,8 @@ export class ExternalRootsService {
   private handoffLock: Promise<void> = Promise.resolve();
   private handoffSweepTimer?: ReturnType<typeof setInterval>;
   private readonly startupScavenge: Promise<void>;
+  /** Set by the stdio proxy: what the setting of the shared server imposes on these roots. */
+  policy: () => Promise<ExternalRootsPolicy> = async () => "open";
 
   private constructor(config: ExternalRootsConfig) {
     this.roots = new Map(
@@ -959,9 +962,13 @@ export class ExternalRootsService {
   }
 
   /** A receipt written before the folder was closed still carries its paths. */
-  assertOpenPlan({ snapshot, repairs, manualReview }: Pick<ExternalMovePlan, "snapshot" | "repairs" | "manualReview">): void {
-    const folders = deniedFolders();
-    if (!folders.active) return;
+  async assertOpenPlan(plan?: Pick<ExternalMovePlan, "snapshot" | "repairs" | "manualReview">): Promise<void> {
+    const folders = deniedFolders(), policy = await this.policy();
+    // Its repairs name vault notes, and this process cannot tell which ones are closed.
+    if (policy === "vault" || policy === "all")
+      throw new ExternalRootError("path_not_allowed", "The shared server closes folders to AI access. Make a new plan.");
+    if (!folders.active || !plan) return;
+    const { snapshot, repairs, manualReview } = plan;
     const root = this.roots.get(snapshot?.rootId)?.config.path;
     if (!root || !Array.isArray(repairs) || !Array.isArray(manualReview)) {
       throw new ExternalRootError("path_not_allowed", "This plan cannot be located while folders are closed to AI access.");
@@ -1005,6 +1012,13 @@ export class ExternalRootsService {
   }
 
   private async canonicalRoot(runtime: RootRuntime): Promise<string> {
+    const canonical = await this.locateRoot(runtime), policy = await this.policy();
+    if (policy === "all" || (policy === "vault" && deniedFolders().overlapsVault(canonical)))
+      throw new ExternalRootError("path_not_allowed", "The shared server closes folders to AI access, and this root may reach them.");
+    return canonical;
+  }
+
+  private async locateRoot(runtime: RootRuntime): Promise<string> {
     if (runtime.canonicalPath) return runtime.canonicalPath;
     try {
       const canonical = await realpath(runtime.config.path);

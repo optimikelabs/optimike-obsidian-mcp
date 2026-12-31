@@ -353,12 +353,15 @@ export async function startObsidian(vault, { secret = true } = {}) {
 const PATIENT = { timeout: 180_000 };
 
 /** Starts the real server on `vault`. Reusing `state` keeps the journals of an earlier launch. */
-export async function launch({ vault, state, logs, mode = "live", baseUrl, proxy = false, env = {} }) {
+export async function launch({ vault, state, logs, mode = "live", baseUrl, proxy = false, env = {}, backendEnv = {}, proxyEnv = {} }) {
   mkdirSync(state, { recursive: true });
   const inherited = Object.fromEntries(["PATH", "PATHEXT", "SYSTEMROOT", "TEMP", "TMP", "HOME", "USERPROFILE", "APPDATA", "COMSPEC", "WINDIR"]
     .flatMap((name) => process.env[name] ? [[name, process.env[name]]] : []));
   const roots = path.join(state, "roots.json"), capabilities = ["visible", "readable", "handoff", "move"];
+  mkdirSync(path.join(state, "voisin"), { recursive: true });
+  writeFileSync(path.join(state, "voisin/Facture.md"), "Facture ouverte\n", "utf8");
   writeFileSync(roots, JSON.stringify({ version: 1, roots: [
+    { id: "voisin", path: path.join(state, "voisin"), capabilities },
     { id: "coffre", path: vault, capabilities }, { id: "secret", path: path.join(vault, FOLDER), capabilities }] }));
   const smart = baseUrl ? { SMART_ENV_DIR: writeSmartIndex(vault, baseUrl), SMART_ENV_CACHE_TTL_MS: "0", ENABLE_QUERY_EMBEDDING: "true", QUERY_EMBEDDER: "auto" } : {};
   const witness = path.join(state, "witness.jsonl");
@@ -374,32 +377,40 @@ export async function launch({ vault, state, logs, mode = "live", baseUrl, proxy
       NODE_OPTIONS: `--import=${pathToFileURL(fileURLToPath(new URL("./denied-folders-witness.mjs", import.meta.url)))}` } : {}),
   };
   // External references exist only in the stdio proxy, in front of a shared HTTP server.
-  let backend;
+  let backend, startBackend;
+  const stopBackend = async () => {
+    if (!backend || backend.exitCode !== null || backend.signalCode !== null) return;
+    await new Promise((done) => { backend.once("exit", done); backend.kill(); });
+  };
   if (proxy) {
     const port = await new Promise((done) => { const probe = http.createServer().listen(0, "127.0.0.1", () => { const { port: free } = probe.address(); probe.close(() => done(free)); }); });
     Object.assign(variables, { MCP_HTTP_HOST: "127.0.0.1", MCP_HTTP_PORT: String(port), MCP_PROXY_REQUIRE_EXISTING_BACKEND: "true", MCP_PROXY_START_TIMEOUT_MS: "30000",
       MCP_EXTERNAL_MOVE_ENABLED: "true", MCP_EXTERNAL_MOVE_PROFILE_ID: "denied-folders", MCP_EXTERNAL_MOVE_JOURNAL_PATH: path.join(state, "move.sqlite") });
-    backend = spawn(process.execPath, ["dist/index.js"], { cwd: process.cwd(), env: { ...variables, MCP_TRANSPORT_TYPE: "http" }, stdio: "ignore" });
-    for (let attempt = 0; ; attempt += 1) {
-      if (await fetch(`http://127.0.0.1:${port}/healthz`).then((answer) => answer.ok, () => false)) break;
-      if (attempt > 200 || backend.exitCode !== null) { backend.kill(); throw new Error("The shared server did not start."); }
-      await new Promise((done) => setTimeout(done, 150));
-    }
+    startBackend = async (settings = {}) => {
+      await stopBackend();
+      backend = spawn(process.execPath, ["dist/index.js"], { cwd: process.cwd(), env: { ...variables, ...settings, MCP_TRANSPORT_TYPE: "http" }, stdio: "ignore" });
+      for (let attempt = 0; ; attempt += 1) {
+        if (await fetch(`http://127.0.0.1:${port}/healthz`).then((answer) => answer.ok, () => false)) return;
+        if (attempt > 600 || backend.exitCode !== null) { backend.kill(); throw new Error("The shared server did not start."); }
+        await new Promise((done) => setTimeout(done, 150));
+      }
+    };
+    await startBackend(backendEnv);
   }
   const transport = new StdioClientTransport({
     command: process.execPath, args: proxy ? ["dist/stdio-proxy.js"] : ["dist/index.js", "--tool-profile", "full"], cwd: process.cwd(), stderr: "pipe",
-    env: variables,
+    env: { ...variables, ...proxyEnv },
   });
   let stderr = "";
   transport.stderr?.on("data", (chunk) => (stderr += chunk));
   const client = new Client({ name: "denied-folders", version: "1" });
   try { await client.connect(transport, PATIENT); }
-  catch (error) { backend?.kill(); throw Object.assign(new Error(`The server did not start: ${error.message}`), { stderr }); }
+  catch (error) { await stopBackend(); throw Object.assign(new Error(`The server did not start: ${error.message}`), { stderr }); }
   return {
-    client, stderr: () => stderr,
+    client, stderr: () => stderr, startBackend,
     /** What the server and its workers opened in the vault, whatever they answered. */
     opened: () => existsSync(witness) ? readFileSync(witness, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [],
-    async close() { await client.close(); if (backend?.exitCode === null) await new Promise((done) => { backend.once("exit", done); backend.kill(); }); },
+    async close() { await client.close(); await stopBackend(); },
     async call(name, args = {}) {
       try {
         const result = await client.callTool({ name, arguments: args }, undefined, PATIENT);

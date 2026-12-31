@@ -1,8 +1,8 @@
 // OBSIDIAN_DENIED_FOLDERS: every public tool, on a vault whose denied folders
 // hold unique words. Usage: node scripts/test-denied-folders.mjs [part…]
-// Parts are independent and can run side by side: rules startup live headless readonly search plans proxy behaviour.
+// Parts are independent and can run side by side: rules startup live headless readonly search plans proxy proxy-unaware proxy-alone behaviour.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DENIED_FOLDER_RULES } from "../dist/mcp-server/deniedFoldersGate.js";
 import { configureDeniedFolders, deniedFolders } from "../dist/services/deniedFolders.js";
@@ -11,6 +11,9 @@ import { TOOL_SURFACE_REGISTRY } from "../dist/mcp-server/toolSurfaceRegistry.js
 import { createVault, FOLDER, launch, NESTED, PROBES, SECRETS, startObsidian } from "./fixtures/denied-folders.mjs";
 
 const SETTING = { OBSIDIAN_DENIED_FOLDERS: `${FOLDER}, ${NESTED}` };
+/** Such a server reads every folder, rightly: the witness does not watch it. */
+const OUTSIDE = { rootId: "voisin", relativePath: "Facture.md" };
+const UNSET = { OBSIDIAN_DENIED_FOLDERS: "", NODE_OPTIONS: "" };
 const DENIED = `${FOLDER}/Zorglub.md`, OPEN = "Notes/Ouverte.md";
 const reason = (answer) => /"reasonCode\\*":\s*\\*"([^"\\]+)/u.exec(answer.raw)?.[1];
 /** What only the denied folders contain, and their own path. A folder name the user wrote elsewhere is not a leak. */
@@ -20,15 +23,15 @@ function leaks(raw) {
 }
 const deniedWrites = (obsidian) => obsidian.writes.filter((write) => leaks(JSON.stringify(write)).length > 0);
 
-async function withServer({ mode = "live", secret = true, proxy = false, link = true, env = SETTING, before }, use) {
+async function withServer({ mode = "live", secret = true, proxy = false, link = true, env = SETTING, backendEnv, proxyEnv, before }, use) {
   const site = createVault({ secret, link });
   let obsidian, server;
   try {
     before?.(site.vault);
     obsidian = mode === "live" ? await startObsidian(site.vault, { secret }) : undefined;
-    const start = (settings) => launch({ vault: site.vault, state: path.join(site.root, "state"), logs: site.logs, mode, proxy, baseUrl: obsidian?.baseUrl, env: settings });
+    const start = (settings, theirs = { backendEnv, proxyEnv }) => launch({ vault: site.vault, state: path.join(site.root, "state"), logs: site.logs, mode, proxy, baseUrl: obsidian?.baseUrl, env: settings, ...theirs });
     server = await start(env);
-    const answer = await use(server, { ...site, obsidian, restart: async (settings) => { await server.close(); return server = await start(settings); } });
+    const answer = await use(server, { ...site, obsidian, restart: async (settings, theirs) => { await server.close(); return server = await start(settings, theirs); } });
     assertNothingOpened(server);
     return answer;
   } finally {
@@ -141,6 +144,8 @@ const parts = {
       assert.deepEqual(leaks(answer.raw), [], name);
     };
     await refused("external_move_status", { planId: before.planId });
+    // The same key would replay the receipt written before the folder was closed.
+    await refused("external_move_plan", move(DENIED));
     for (const [name, probe] of Object.entries(PROBES)) {
       if (!name.startsWith("external_") || typeof probe !== "function") continue;
       for (const args of probe().denied) await refused(name, args);
@@ -152,6 +157,49 @@ const parts = {
     }
     const open = JSON.parse((await server.call("external_move_plan", move(OPEN))).text);
     assert.equal(JSON.parse((await server.call("external_move_status", { planId: open.planId })).text).sourceRelativePath, OPEN);
+  }),
+
+  /** The shared server closes folders behind a proxy that knows nothing of them. */
+  "proxy-unaware": () => withServer({ mode: "headless-filesystem", proxy: true, env: UNSET }, async (server, { restart, vault }) => {
+    const answered = async (name, args) => { const answer = await server.call(name, args); assert.equal(answer.isError, false, `${name}: ${answer.text}`); return JSON.parse(answer.text); };
+    const available = async () => Object.fromEntries((await answered("external_roots_list")).roots.map((root) => [root.id, root.available]));
+    const inside = { rootId: "coffre", relativePath: OPEN }, closed = { rootId: "coffre", relativePath: DENIED };
+    const move = { rootId: "voisin", sourceRelativePath: OUTSIDE.relativePath, targetRelativePath: "Payée.md", idempotencyKey: "avant-fermeture" };
+    const plan = await answered("external_move_plan", move);
+    await answered("external_stat", closed); // no setting anywhere: nothing changes
+
+    await server.startBackend(SETTING);
+    await new Promise((done) => setTimeout(done, 1_100));
+    for (const [name, args] of [["external_read", closed], ["external_read", inside], ["external_stat", inside], ["external_handoff", inside], ["external_list", { rootId: "coffre" }],
+      ["external_list", { rootId: "secret" }], ["external_references_scan", inside], ["external_move_status", { planId: plan.planId }], ["external_move_plan", move]]) {
+      const answer = await server.call(name, args);
+      assert.equal(reason(answer), "EXTERNAL_ROOT_PATH_NOT_ALLOWED", `${name}: ${answer.text}`);
+      assert.deepEqual(leaks(answer.raw), [], name);
+    }
+    assert.equal((await answered("external_read", OUTSIDE)).text, "Facture ouverte\n");
+    assert.deepEqual(await available(), { coffre: false, secret: false, voisin: true });
+
+    // A proxy that names another vault cannot place any root relative to the closed folders.
+    const elsewhere = path.join(path.dirname(vault), "ailleurs");
+    mkdirSync(elsewhere, { recursive: true });
+    server = await restart(SETTING, { proxyEnv: { OBSIDIAN_DENIED_FOLDERS: "", OBSIDIAN_VAULT: elsewhere } });
+    assert.deepEqual(await available(), { coffre: false, secret: false, voisin: false });
+  }),
+
+  /** The setting is written next to the proxy, and the shared server does not apply it: nothing is answered. */
+  "proxy-alone": () => withServer({ mode: "headless-filesystem", proxy: true }, async (server, { restart }) => {
+    for (const [name, args] of [["external_read", OUTSIDE], ["obsidian_read_note", { filePath: OPEN }]]) assert.equal((await server.call(name, args)).isError, false, name);
+    await server.startBackend(UNSET);
+    await new Promise((done) => setTimeout(done, 1_100));
+    for (const [name, args] of [["obsidian_read_note", { filePath: DENIED }], ["obsidian_read_note", { filePath: OPEN }], ["external_read", OUTSIDE], ["obsidian_runtime_status", {}]]) {
+      const answer = await server.call(name, args);
+      assert.equal(reason(answer), "denied_folders_mismatch", `${name}: ${answer.text}`);
+      assert.deepEqual(leaks(answer.raw), [], name);
+    }
+    // A server that has another setting: the proxy does not start, and says why.
+    const failure = await restart(SETTING, { backendEnv: { ...UNSET, OBSIDIAN_DENIED_FOLDERS: "Notes" } }).then(() => undefined, (error) => error);
+    assert.match(failure?.stderr ?? "started", /^OBSIDIAN_DENIED_FOLDERS: this client closes folders, but the shared server/mu);
+    assert.deepEqual(leaks(failure.stderr), []);
   }),
 
   async behaviour() {

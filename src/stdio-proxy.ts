@@ -95,6 +95,9 @@ import { publicationToolRefusal } from "./mcp-server/toolErrorBoundary.js";
 import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessPublicationSession } from "./services/operations/headlessMarkdownPlanPolicy.js";
 import { config, profileExternalMoveJournalPath } from "./config/index.js";
 import { ensureLocalBackendRunning } from "./runtime/localBackend.js";
+import { DeniedFoldersSettingError } from "./services/deniedFolders.js";
+import { publicMcpToolErrorPayload } from "./utils/internal/errorHandler.js";
+import { DENIED_FOLDERS_STATEMENT_PATH, DeniedFoldersPeer } from "./services/deniedFoldersPeer.js";
 import {
   ExternalRootError,
   ExternalRootsService,
@@ -182,6 +185,10 @@ const port = Number(process.env.MCP_HTTP_PORT || "3010");
 const backendUrl = new URL(`http://${host}:${port}/mcp/full`);
 const healthUrl = new URL(`http://${host}:${port}/healthz`);
 const backendBearerToken = process.env.MCP_BACKEND_BEARER_TOKEN?.trim();
+const deniedFoldersPeer = new DeniedFoldersPeer(
+  new URL(DENIED_FOLDERS_STATEMENT_PATH, backendUrl),
+  backendBearerToken ? { Authorization: `Bearer ${backendBearerToken}` } : {},
+);
 // This client's vault-instructions choice travels to the shared backend as a
 // per-request header; it is never inherited by a backend this proxy starts.
 // The configuration module has already validated the value.
@@ -1333,6 +1340,11 @@ async function start() {
     : undefined;
 
   await ensureBackendConnected();
+  await deniedFoldersPeer.assertStartable();
+  if (externalRootsService) {
+    externalRootsService.policy = () => deniedFoldersPeer.externalRoots();
+    await deniedFoldersPeer.externalRoots();
+  }
   // Cache local endpoint visibility while the backend is reachable so their
   // fail-closed response remains available if it goes offline before a call.
   if ([...FAIL_CLOSED_EXTERNAL_MOVE_MUTATION_TOOLS].some((name) =>
@@ -1488,6 +1500,10 @@ async function start() {
       if (!(await toolIsExposed(request.params.name))) {
         return hiddenToolResult();
       }
+      const mismatch = await deniedFoldersPeer.mismatch();
+      if (mismatch) return { isError: true, content: [{ type: "text" as const, text: JSON.stringify(
+        publicMcpToolErrorPayload(mismatch, { operation: "deniedFoldersPeer", toolName: name, params: {} }),
+      ) }] };
 
       if (request.params.name === "external_runtime_status") {
         return externalRootsResult(request.params.name, {}, async () => ({
@@ -1649,11 +1665,13 @@ async function start() {
             config.externalMoveJournalPath === ":memory:" &&
             externalMoveCoordinator
           ) {
+            // Made by this process, under its own setting: only the server's may have changed.
+            await externalRootsService?.assertOpenPlan();
             return externalMoveCoordinator.status(parsed.data.planId);
           }
           const stored = getStoredExternalMovePlan(parsed.data.planId);
           if (!stored) return unknownExternalMovePlan();
-          externalRootsService?.assertOpenPlan(stored);
+          await externalRootsService?.assertOpenPlan(stored);
           const storedBinding = stored.bindingIdentity?.bindingFingerprint;
           if (
             externalMoveCoordinator &&
@@ -1765,7 +1783,8 @@ async function start() {
 process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
-start().catch(() => {
+start().catch((error: unknown) => {
+  if (error instanceof DeniedFoldersSettingError) console.error(error.guidance);
   console.error(`[${packageName}] stdio proxy failed to start.`);
   process.exit(1);
 });
