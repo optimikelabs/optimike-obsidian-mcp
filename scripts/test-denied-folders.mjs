@@ -315,15 +315,27 @@ const parts = {
   async startup() {
     const site = createVault();
     try {
+      for (const folder of ["Clients, anciens", "anciens"]) mkdirSync(path.join(site.vault, folder));
       const wrong = [
         ["Journal intimes", /"Journal intimes" is not a folder of this vault/u], ["Journal*", /plain folder name/u], ['"Journal intime"', /without wildcards or quotes/u],
         ["Clients/../Journal intime", /must not contain/u], [`C:/${FOLDER}`, /written from the vault root/u], [",", /names no folder/u],
+        ...["/", ".", "./", "\\", "//", "/.", `${FOLDER}, /`, `${FOLDER}, .`, '["/"]', '["Journal intime", "."]'].map((value) => [value, /would close the whole vault/u]),
+        ...["[", "[]x", '["Journal intime"', '["Journal intime", 3]', '["Journal intime", ""]', "[Journal intime]"].map((value) => [value, /not a JSON list of folder names/u]), ["[]", /names no folder/u],
+        // Two folders, or one whose name holds a comma? Both exist: the owner decides.
+        ...["Clients, anciens", "clients,anciens", "Clients , Anciens", `${FOLDER}, Clients, anciens`, "Clients, anciens, Notes"].map((value) => [value, /"Clients, anciens" is a folder of this vault, and a comma also separates two names.*\["Clients, anciens"\]/u]),
         [`${FOLDER}, ${OPEN}`, /is not a folder of this vault/u],
       ];
       for (const [value, message] of wrong) assert.throws(() => configureDeniedFolders(value, site.vault), message, value);
       assert.throws(() => configureDeniedFolders(FOLDER, undefined), /OBSIDIAN_VAULT must also give the vault folder/u);
       configureDeniedFolders(` journal intime ,Clients\\${"Santé".normalize("NFD")}/ `, site.vault);
       assert.ok(deniedFolders().denies(DENIED) && deniedFolders().denies(`${NESTED}/x.md`), "case, spaces, separators and Unicode forms do not matter");
+      for (const value of ['["Clients, anciens"]', ' [ "clients, ANCIENS/" , "Journal intime" ] ']) {
+        const denied = configureDeniedFolders(value, site.vault);
+        assert.deepEqual(["Clients, anciens/a.md", "Clients/a.md", "anciens/a.md"].map((file) => denied.denies(file)), [true, false, false], value);
+        assert.ok(createVaultExclusionMatcher(denied.excludePatterns).ignores("Clients, anciens/a.md"), value);
+      }
+      // A trailing separator is not a doubt, and "Clients" next to "Clients, anciens" is not one either.
+      assert.equal(configureDeniedFolders("Clients,\nanciens,", site.vault).summary.closedFolderCount, 2);
       // The search workers only know the patterns: they must hold the name on disk, however the owner wrote it.
       const patterns = configureDeniedFolders(`${FOLDER}.`, site.vault).excludePatterns;
       assert.ok(createVaultExclusionMatcher(patterns).ignores(DENIED), patterns.join(" "));

@@ -84,14 +84,25 @@ function invalid(message: string): never {
   throw new DeniedFoldersSettingError(`${SETTING}: ${message}`);
 }
 
+/** A JSON list says where each name stops. Undefined: the simple form, names separated by commas. */
+function parseList(value: string): string[] | undefined {
+  if (!value.trim().startsWith("[")) return undefined;
+  let list: unknown;
+  try { list = JSON.parse(value); } catch { /* refused below */ }
+  if (!Array.isArray(list) || !list.every(item => typeof item === "string" && item.trim() !== ""))
+    invalid('starts with "[" but is not a JSON list of folder names. Example: ["Journal intime", "Clients, anciens"].');
+  return list as string[];
+}
+
 /** Reads the setting. Every doubtful entry is an error: a typo must not leave a folder open. */
 function parseFolders(value: string | undefined): string[] {
   if (value === undefined || value.trim() === "") return [];
-  const folders = value.split(/[,\n]/u)
-    .map(item => item.trim().replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, ""))
-    .filter(Boolean);
-  if (folders.length === 0) invalid('names no folder. Example: "Journal intime, Clients/Santé".');
-  for (const folder of folders) {
+  const items = parseList(value) ?? value.split(/[,\n]/u).filter(item => item.trim() !== "");
+  if (items.length === 0) invalid('names no folder. Example: "Journal intime, Clients/Santé".');
+  const folders = items.map(item => item.trim().replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, ""));
+  for (const [index, folder] of folders.entries()) {
+    if (folder === "" || foldPath(folder).join("") === "")
+      invalid(`"${items[index]!.trim()}" would close the whole vault. Name the folders to close, or do not connect this vault.`);
     if (/[*?"<>|\x00-\x1f]/u.test(folder)) invalid(`"${folder}" must be a plain folder name, without wildcards or quotes.`);
     if (folder.includes(":")) invalid(`"${folder}" must be a folder of the vault, written from the vault root.`);
     if (folder.split("/").some(part => part.trim() === "" || part === "." || part === ".."))
@@ -156,13 +167,13 @@ export class DeniedFolders {
   }
 
   /** Case, Unicode or both can give several folders the same key on Linux. */
-  private onDisk(key: readonly string[]): string[] {
+  private onDisk(key: readonly string[], fold = foldSegment): string[] {
     let found = [""];
     for (const segment of key) {
       found = found.flatMap(parent => {
         try {
           return readdirSync(path.join(this.vault, parent))
-            .filter(name => foldSegment(name) === segment)
+            .filter(name => fold(name) === segment)
             .map(name => parent ? `${parent}/${name}` : name);
         } catch { return []; }
       });
@@ -187,6 +198,20 @@ export class DeniedFolders {
   /** Vault access is refused as a whole while a denied folder cannot be located. */
   assertLocated(): void {
     if (this.active && this.observeRoots(true).missing) throw missingFolderRefusal();
+  }
+
+  /** In the simple form, a comma that belongs to a real folder name would silently be read as a separator. */
+  assertUnambiguous(value: string): void {
+    if (parseList(value)) return;
+    const fold = (name: string) => foldSegment(name).replace(/\s*,\s*/gu, ",");
+    for (const line of value.split("\n")) {
+      const items = line.split(",");
+      for (let from = 0; from < items.length; from += 1) for (let to = from + 2; to <= items.length; to += 1) {
+        const joined = items.slice(from, to).join(",").trim().replace(/\\/gu, "/");
+        const [name] = this.onDisk(joined.split("/").filter(Boolean).map(fold), fold);
+        if (name) invalid(`"${name}" is a folder of this vault, and a comma also separates two names. Write the setting as a JSON list, one name per item. For this folder alone: ${JSON.stringify([name])}.`);
+      }
+    }
   }
 
   assertConfigured(): void {
@@ -270,6 +295,7 @@ export function configureDeniedFolders(value: string | undefined, vault: string 
   if (folders.length > 0 && (!vault || !existsSync(vault)))
     invalid("OBSIDIAN_VAULT must also give the vault folder, so that the names can be checked.");
   const next = new DeniedFolders(vault ?? "", folders);
+  if (next.active) next.assertUnambiguous(value!);
   next.assertConfigured();
   return current = next;
 }
