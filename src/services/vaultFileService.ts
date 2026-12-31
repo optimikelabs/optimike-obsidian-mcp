@@ -11,7 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { dump, load } from "js-yaml";
+import { JSON_SCHEMA, dump, load } from "js-yaml";
 import { config } from "../config/index.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
@@ -46,7 +46,8 @@ function splitFrontmatter(content: string): {
 } {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/u);
   const body = match ? content.slice(match[0].length) : content;
-  const parsed = match ? load(match[1]) : {};
+  // Dates stay the text the note holds: the default schema would read a local time as UTC and write it back so.
+  const parsed = match ? load(match[1], { schema: JSON_SCHEMA }) : {};
   return {
     frontmatter:
       parsed && typeof parsed === "object" && !Array.isArray(parsed)
@@ -60,7 +61,7 @@ function renderWithFrontmatter(
   frontmatter: Record<string, unknown>,
   body: string,
 ): string {
-  const yaml = dump(frontmatter, { lineWidth: -1, noRefs: true }).trim();
+  const yaml = dump(frontmatter, { schema: JSON_SCHEMA, lineWidth: -1, noRefs: true }).trim();
   return `---\n${yaml}\n---\n${body}`;
 }
 
