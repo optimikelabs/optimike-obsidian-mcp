@@ -402,11 +402,12 @@ function syncSetup(t) {
   const receipt = path.join(s.base, "sync", "receipt.json");
   fs.mkdirSync(path.dirname(receipt));
   const ago = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
+  const success = minutes => ({ startedAt: ago(minutes + 1), completedAt: ago(minutes) });
   const args = ["--sync-receipt", receipt, "--state", s.state];
   return {
-    ...s, receipt, ago, args,
+    ...s, receipt, ago, success, args,
     write: (state, minutes = 0, more = {}) => fs.writeFileSync(receipt, JSON.stringify({ version: 3, vaultBinding: "a".repeat(64),
-      clientBinding: "b".repeat(64), vaultRoot: null, heartbeatAt: ago(minutes), state, lastSuccessfulPull: null, ...more })),
+      clientBinding: "b".repeat(64), vaultRoot: null, heartbeatAt: ago(minutes), state, lastSuccessfulPull: state === "ok" ? success(minutes) : null, ...more })),
     watch: (options = [], sending) => s.start([...args, ...options], sending),
     /** Moves every date of the state into the past, as if nothing had run for these minutes. */
     pass(minutes) {
@@ -529,6 +530,73 @@ describe("notify-save-journal-alerts --sync-receipt", { concurrency: 3 }, () => 
     assert.match(s.sent()[2], /refused for safety/, "a new block is told at once");
   });
 
+  for (const [name, state, success] of [
+    ["none", "ok", () => null],
+    ["one before the block", "ok", s => s.success(2)],
+    ["one in the future", "ok", s => s.success(-10)],
+    ["one in the future, while a pass runs", "running", s => s.success(-10)],
+  ]) {
+    test(`only a success after the announced block proves the return to normal: ${name}`, async t => {
+      const s = syncSetup(t);
+      refuse(s);
+      await s.watch();
+      s.write(state, 0, { lastSuccessfulPull: success(s) });
+      assert.equal((await s.watch()).code, 0);
+      assert.equal(s.sent().length, 1);
+      s.write("ok");
+      await s.watch();
+      assert.match(s.sent()[1], /^Sync: working again\n/);
+    });
+  }
+
+  test("a success dated in the future hides no lasting error, and proves nothing once that date is past", async t => {
+    const s = syncSetup(t);
+    const future = Date.now() + 60 * 60_000;
+    let before = 0;
+    for (const minutes of [0, 10, 20, 30, 40, 50, 70]) {
+      if (minutes) s.pass(minutes - before);
+      before = minutes;
+      const at = new Date(future - minutes * 60_000).toISOString();
+      s.write(minutes === 70 ? "running" : "error", 0, { lastSuccessfulPull: { startedAt: at, completedAt: at } });
+      await s.watch(["--sync-error-minutes", "35"]);
+      assert.equal(s.sent().length, minutes > 30 ? 1 : 0, `${minutes} minutes`);
+    }
+    assert.match(s.sent()[0], /^Sync: failing/);
+  });
+
+  test("a clock set back neither hides a refusal nor holds back the return to normal", async t => {
+    const s = syncSetup(t);
+    refuse(s);
+    await s.watch();
+    s.pass(-600);
+    refuse(s);
+    await s.watch();
+    assert.equal(s.sent().length, 2);
+    s.pass(-600);
+    s.write("ok");
+    await s.watch();
+    s.write("ok");
+    await s.watch();
+    assert.match(s.sent()[2] ?? "", /^Sync: working again\n/);
+  });
+
+  test("another vault at the same place proves nothing about the first one, and its own refusal is told at once", async t => {
+    const s = syncSetup(t);
+    const other = { vaultBinding: "d".repeat(64) };
+    refuse(s);
+    await s.watch();
+    fs.rmSync(s.receipt);
+    await s.watch();
+    assert.equal(s.sent().length, 2, "refused, then no recent sign");
+    s.write("ok", 0, other);
+    await s.watch();
+    assert.equal(s.sent().length, 2, "no return to normal");
+    s.write("error", 0, { ...other, refusal: "any" });
+    await s.watch();
+    assert.match(s.sent()[2] ?? "", /refused for safety/);
+    assert.ok(!fs.readFileSync(s.state, "utf8").includes(other.vaultBinding), "only a digest is kept");
+  });
+
   test("a message that never leaves is tried at every run, however long that lasts", async t => {
     const s = syncSetup(t);
     s.write("ok");
@@ -548,12 +616,13 @@ describe("notify-save-journal-alerts --sync-receipt", { concurrency: 3 }, () => 
     s.write("running");
     await s.watch();
     s.pass(600);
-    s.write("running", 600);
-    await s.watch();
+    fs.rmSync(s.receipt);
+    const waiting = await s.watch();
+    assert.equal(waiting.code, 0, "3 would mean that the owner was told");
+    assert.match(waiting.output, /"sync":"waiting"/);
     assert.equal(s.sent().length, 0, "it wakes up at the same time as this check");
     s.pass(16); // also what a schedule slower than the delay looks like
-    s.write("running", 616);
-    await s.watch();
+    assert.equal((await s.watch()).code, 3);
     assert.match(s.sent()[0], /no recent sign/);
   });
 

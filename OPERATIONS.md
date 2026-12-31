@@ -965,7 +965,7 @@ node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
 | state `error` with a `refusal`, whatever its code | "refused for safety", at once |
 | older than `--sync-stale-minutes` (15 by default) in any state, `running` included; missing; unreadable; dated in the future by more than that delay | "no recent sign", at once |
 | no successful pass for `--sync-error-minutes` (30 by default) since the first check that saw none, without a refusal | "failing for more than 30 minutes" |
-| a successful pass after one of these messages | "working again", once |
+| a pass that succeeded after one of these messages; a missing, earlier or future success date proves nothing | "working again", once |
 
 - Each kind of message is sent once, then again every `--remind-hours` while it lasts.
   An isolated error sends nothing.
@@ -973,14 +973,19 @@ node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
   producer's `--timeout-seconds`. Otherwise a healthy Sync is reported as silent.
 - When the check itself did not run for longer than `--sync-stale-minutes` (a computer
   asleep), both delays start again, once until Sync is healthy: the producer wakes up
-  at the same time. A refusal is still told at once.
+  at the same time. A refusal is still told at once. Meanwhile, a missing or unreadable
+  receipt gives exit code `0` and `"sync":"waiting"`: nobody was told yet.
+- A refusal stays the one reported while the receipt shows it, even when the receipt is old.
+- When the receipt is for another vault (its folder moved, for example), the check starts
+  again from nothing: the end of the earlier block is not announced. Only an opaque digest
+  of the vault is kept.
 - The message and the output never hold the refusal code, a path or a name. Read the
   code in the receipt.
 - `--journal` and `--sync-receipt` can be given together, with one state file and one
   message for each subject, or in separate tasks. `--state` is refused at the place of
   the receipt and in a folder that holds `.obsidian`. The guarantees, `--dry-run`,
   `--test-message` and the exit codes are those of the section above. A missing or
-  unreadable receipt gives `3`; an announced refusal, error or old receipt gives `0`.
+  unreadable receipt gives `3` once announced; an announced refusal, error or old receipt gives `0`.
 
 **macOS**, every 5 minutes: `~/Library/LaunchAgents/local.sync-alerts.plist`, loaded with
 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.sync-alerts.plist`. The

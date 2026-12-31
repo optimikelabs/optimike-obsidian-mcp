@@ -1023,7 +1023,7 @@ node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
 | état `error` avec un champ `refusal`, quel que soit son code | « refusée par sécurité », tout de suite |
 | plus vieux que `--sync-stale-minutes` (15 par défaut) dans tout état, `running` compris ; absent ; illisible ; daté dans le futur au-delà de ce délai | « aucun signe récent », tout de suite |
 | aucune passe réussie depuis `--sync-error-minutes` (30 par défaut) à compter du premier contrôle qui n’en a pas vu, sans refus | « en échec depuis plus de 30 minutes » |
-| une passe réussie après un de ces messages | « elle a repris », une fois |
+| une passe réussie après un de ces messages ; une date de succès absente, antérieure ou future ne prouve rien | « elle a repris », une fois |
 
 - Chaque sorte de message part une fois, puis de nouveau toutes les `--remind-hours`
   tant que cela dure. Une erreur isolée n’envoie rien.
@@ -1033,14 +1033,19 @@ node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
 - Si la vérification elle-même n’a pas tourné pendant plus de `--sync-stale-minutes`
   (ordinateur en veille), les deux délais repartent, une seule fois jusqu’au retour à
   la normale : le producteur se réveille en même temps qu’elle. Un refus reste annoncé
-  tout de suite.
+  tout de suite. Pendant ce temps, un reçu absent ou illisible donne le code de sortie
+  `0` et `"sync":"waiting"` : personne n’a encore été prévenu.
+- Un refus reste ce qui est signalé tant que le reçu le montre, même si le reçu est vieux.
+- Quand le reçu concerne un autre coffre (son dossier a été déplacé, par exemple), le
+  suivi repart de zéro : la fin du blocage précédent n’est pas annoncée. Seule une
+  empreinte opaque du coffre est gardée.
 - Le message et la sortie ne contiennent jamais le code du refus, un chemin ni un nom.
   Le code se lit dans le reçu.
 - `--journal` et `--sync-receipt` peuvent être donnés ensemble, avec un seul fichier
   d’état et un message par sujet, ou dans des tâches séparées. `--state` est refusé à
   la place du reçu et dans un dossier qui contient `.obsidian`. Les garanties,
   `--dry-run`, `--test-message` et les codes de sortie sont ceux de la section
-  précédente. Un reçu absent ou illisible donne `3` ; un refus, une erreur ou un reçu
+  précédente. Un reçu absent ou illisible, une fois annoncé, donne `3` ; un refus, une erreur ou un reçu
   trop vieux annoncé donne `0`.
 
 **macOS**, toutes les 5 minutes : `~/Library/LaunchAgents/local.sync-alerts.plist`, chargé avec
