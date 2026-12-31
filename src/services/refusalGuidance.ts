@@ -114,7 +114,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "canvas_edge_changed_before_incident_removal", "canvas_edge_exists", "canvas_edge_missing",
     "canvas_node_exists", "canvas_node_missing",
     "asset_destination_exists", "asset_file_reference_changed", "asset_source_changed", "asset_source_policy_changed",
-    "undo_origin_uncertain", "move_note_changed", "move_note_missing",
+    "undo_origin_uncertain", "move_unannounced_file", "move_note_changed", "move_note_missing",
   ],
   ask_person: [
     "move_citing_file_unsupported",

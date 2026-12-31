@@ -1,5 +1,5 @@
 // Several notes moved behind one plan, on a disposable vault: `node scripts/test-note-move-batch.mjs [section...]`.
-// Sections: together-shortest, together-absolute, together-relative, stopped, cut-server-before-1 to -4, cut-server-after-1 to -4, cut-obsidian, order, refused, dates, links, changed, unfinished. Each starts its own server.
+// Sections: together-shortest, together-absolute, together-relative, stopped, cut-server-before-1 to -4, cut-server-after-1 to -4, cut-obsidian, order, refused, dates, links, changed, added, unfinished, taken-back. Each starts its own server.
 import { startServer, UndoVault } from "./test-support/undo-vault.mjs";
 import { EffectFence } from "../plugins/obsidian-atomic-write-bridge/src/effectFence.ts";
 import assert from "node:assert/strict";
@@ -360,6 +360,57 @@ sections.changed = async () => {
   await t.undo(rest.planRef);
   await t.undo(plan.planRef);
   assert.deepEqual(t.vault.bytes(), before);
+  await t.end();
+};
+sections.added = async () => {
+  const t = await setup("added");
+  t.reset(linked());
+  // Written after the plan, it cites the third note: Obsidian would rewrite a file nobody was told about.
+  const before = t.vault.bytes(), plan = await t.planned(moves(FOUR));
+  t.vault.set("Nouvelle.md", "voir [[Note 3]]\n");
+  const stop = async (file) => {
+    const view = await t.apply(plan);
+    assert.deepEqual([view.state, states(view), view.nextAction], ["stopped", ["done", "done", "refused", "pending"], "plan"], JSON.stringify(view));
+    assert.deepEqual([view.steps[2].reasonCode, view.steps[2].blockingPath], ["move_unannounced_file", file]);
+    assert.deepEqual(t.moved(), [1, 2].map(from), "stopped before the effect");
+  };
+  await stop("Nouvelle.md");
+  assert.equal(t.vault.notes.get("Nouvelle.md"), "voir [[Note 3]]\n");
+  assert.equal((await t.status(plan)).nextAction, "plan");
+  // A newcomer at a path the batch has just left is not the announced note.
+  t.vault.notes.delete("Nouvelle.md");
+  t.vault.set(from(1), "une autre note, voir [[Note 3]]\n");
+  await stop(from(1));
+  // The list may shorten: this page no longer cites anything.
+  t.vault.notes.delete(from(1));
+  t.vault.notes.set("Hub.md", "vide\n");
+  assert.equal((await t.apply(plan)).state, "done");
+  t.tidy({ ...before, "Hub.md": "vide\n" }, moves(FOUR), "shorter list");
+
+  // Planned again, the newcomer is announced, and the lines left are moved.
+  t.reset(linked());
+  const old = await t.planned(moves(FOUR));
+  t.vault.set("Nouvelle.md", "voir [[Note 3]]\n");
+  const all = t.vault.bytes();
+  await t.apply(old);
+  const rest = await t.planned(moves([3, 4]));
+  assert.ok(rest.affectedPaths.includes("Nouvelle.md"));
+  assert.equal((await t.apply(rest)).state, "done");
+  t.tidy(all, moves(FOUR), "in two plans");
+  await t.end();
+};
+sections["taken-back"] = async () => {
+  const t = await setup("taken-back");
+  t.reset(linked());
+  const plan = await t.planned(moves(FOUR));
+  t.vault.set(to(3), "quelqu'un\n");
+  assert.equal((await t.apply(plan)).state, "stopped");
+  const back = await t.undo(plan.planRef), view = await t.status(plan);
+  assert.deepEqual([view.nextAction, view.steps.map((step) => step.reasonCode)], ["none", ["undo_already_undone", "undo_already_undone", "move_destination_not_free", undefined]]);
+  const listed = async () => (await t.server.call("obsidian_undo_status", {})).changes.find((change) => change.changeRef === plan.planRef);
+  assert.equal((await listed()).unfinished, undefined, "nothing is left to do in a batch taken back");
+  await t.undo(back.planRef);
+  assert.deepEqual([(await listed()).unfinished, (await t.status(plan)).nextAction], [true, "apply"], "brought back, it can be finished");
   await t.end();
 };
 sections.unfinished = async () => {

@@ -180,7 +180,7 @@ export class UndoRunner implements StepRunner {
       try { prepared = await this.prepare(record.step, steps); }
       catch (error) { return this.refused(error, record); }
       if (!("operation" in prepared)) return prepared;
-      const end = await this.launch(runId, index, record, prepared.operation, save);
+      const end = await this.launch(runId, index, steps, prepared.operation, save);
       if (end.state === "done" && prepared.exact !== undefined) end.exact = prepared.exact;
       // The note moved between the reading and the write (a date plugin, an editor): judge the new text again.
       const passing = record.step.type === "restore_text" ? end.reasonCode === "undo_note_changed"
@@ -198,13 +198,15 @@ export class UndoRunner implements StepRunner {
     return { state: "refused", reasonCode: publicReason(reasonOf(error)), ...(typeof blockingPath === "string" ? { blockingPath } : {}), planRef: record.planRef };
   }
 
-  private async launch(runId: string, index: number, record: StepRecord, operation: UndoOperation, save: () => void): Promise<StepEnd> {
-    const key = `undo:${runId}:${index}:${record.attempt}`;
+  private async launch(runId: string, index: number, steps: readonly StepRecord[], operation: UndoOperation, save: () => void): Promise<StepEnd> {
+    const record = steps[index], key = `undo:${runId}:${index}:${record.attempt}`;
     record.state = "running";
     save();
     let receipt: UndoReceipt;
     try { receipt = await operation.plan(key); }
     catch (error) { return this.refused(error, record); } // A plan writes nothing, and an earlier one of this key would have answered.
+    const added = await this.unannounced(record.step, receipt.affectedPaths ?? [], steps);
+    if (added !== undefined) return { state: "refused", reasonCode: "move_unannounced_file", blockingPath: added, planRef: undefined };
     record.planRef = receipt.planRef;
     save();
     try { receipt = await operation.apply(receipt.planRef, key); }
@@ -217,6 +219,20 @@ export class UndoRunner implements StepRunner {
     if (ended) return ended;
     const known = await this.reconcile(record);
     return known === "absent" ? { state: "refused", reasonCode: "undo_step_refused", planRef: record.planRef } : known;
+  }
+
+  /** A file this move would rewrite although the plan of the batch named it nowhere. Notes the batch already moved go by their new path. */
+  private async unannounced(step: Step, affected: readonly string[], steps: readonly StepRecord[]): Promise<string | undefined> {
+    if (step.type !== "move" || !step.affects) return undefined;
+    const moves = steps.flatMap(({ step: other, state }) => other.type === "move" ? [{ ...other, done: state === "done" }] : []);
+    const announced = new Set(moves.flatMap((move) => move.affects ?? []).map((path) => moves.find((move) => move.done && move.from === path)?.to ?? path));
+    for (const path of affected) {
+      if (path === step.from || announced.has(path)) continue;
+      // A step taken back on its own put its note there again; any other note at this path is a newcomer.
+      const back = moves.find((move) => move.done && move.from === path);
+      if (!back || await this.sealMove(path) !== back.maskedSha256) return path;
+    }
+    return undefined;
   }
 
   /** `undefined`: the receipt does not settle the step. A write still watched for a date plugin says nothing either: a

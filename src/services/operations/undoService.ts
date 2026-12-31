@@ -83,7 +83,7 @@ export class UndoService {
         paths: paths.slice(0, 20), noteCount: run ? unique(members.map((item) => item.path)).length : change.kind === "other" ? paths.length : 1,
         at: new Date(change.at).toISOString(), thisConnection: connection !== undefined && members.some((item) => item.connection === connection),
         undo: reasonCode ? { state: "unavailable", reasonCode } : { state: "kept" },
-        undoneBy: undone ? UNDO_PREFIX + undone.runId : null, undoOf: run?.changeRef ?? null, ...(run?.kind === "moves" && run.state !== "done" ? { unfinished: true as const } : {}) });
+        undoneBy: undone ? UNDO_PREFIX + undone.runId : null, undoOf: run?.changeRef ?? null, ...(run?.kind === "moves" && run.state !== "done" && !undone ? { unfinished: true as const } : {}) });
     }
     const mine = views.filter((view) => view.thisConnection && view.undoneBy === null);
     return { contractVersion: UNDO_CONTRACT_VERSION, changes: views, truncated, nextAction: views.length === 0 ? "none" : mine.length === 1 ? "obsidian_undo_plan" : "ask_person" };

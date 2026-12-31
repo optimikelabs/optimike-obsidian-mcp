@@ -136,6 +136,7 @@ export function createNativeNoteMoveRoutes(
     const beforeMtime = entry.stat.mtime;
     const beforeResolved = resolved;
     const content = await app.vault.read(entry);
+    if (isCanvasPath(logical) && Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES) throw new NativeMoveBlockedByFile("citing_file_unsupported", logical);
     if (Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES || entry.path !== logical || entry.stat.mtime !== beforeMtime) {
       throw new Error("metadata_snapshot_unavailable");
     }
@@ -159,12 +160,12 @@ export function createNativeNoteMoveRoutes(
     });
     if (resolved !== beforeResolved) throw new Error("metadata_snapshot_unavailable");
     const refusal = linkCoverageRefusal(links.coverage);
-    if (refusal) throw new Error(refusal);
+    if (refusal) throw isCanvasPath(logical) && refusal === "move_reference_limit" ? new NativeMoveBlockedByFile("citing_file_unsupported", logical) : new Error(refusal);
     if (isCanvasPath(logical)) {
       const canvas = canvasReferences(content, metadata.resolvedLinks[logical] ?? {});
       if (!canvas) throw new NativeMoveBlockedByFile("citing_file_unsupported", logical);
       const references = [...canvas.cards, ...canvas.links];
-      if (references.length > NATIVE_MOVE_MAX_REFERENCES) throw new Error("move_reference_limit");
+      if (references.length > NATIVE_MOVE_MAX_REFERENCES) throw new NativeMoveBlockedByFile("citing_file_unsupported", logical);
       return { path: logical, sha256: sha256(content), references, backlinks: links.backlinks, unresolved: links.unresolved };
     }
     return { path: logical, sha256: sha256(content),

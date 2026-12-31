@@ -39,6 +39,7 @@ const REASONS: Readonly<Record<string, string>> = {
   undo_permission_missing: "move_bridge_grant_disabled", undo_requires_obsidian: "move_requires_obsidian",
   undo_step_refused: "move_step_refused", undo_step_uncertain: "move_step_uncertain",
 };
+const OUTDATED: ReadonlySet<string> = new Set(["undo_note_changed", "undo_note_missing", "move_unannounced_file"]);
 const fold = (path: string) => noteNameFoldKey(path);
 const unique = (values: readonly string[]) => [...new Set(values)];
 /** `A/B/c.md`: `A`, `A/B`. */
@@ -109,11 +110,11 @@ export class NoteMoveBatch {
       const view = this.runner.viewOf(known), asked = order.map((index) => moves[index]);
       if (refused.size || view.steps.length !== asked.length || view.steps.some((step, at) => step.path !== asked[at].sourcePath || step.newPath !== asked[at].destinationPath))
         refuseUndo("undo_key_mismatch");
-      return { ...this.worded(view), foldersToCreate: [], affectedPaths: unique(view.steps.flatMap((step) => [step.path, step.newPath!])) };
+      return { ...this.worded(view), foldersToCreate: [], affectedPaths: unique((JSON.parse(known.steps) as { step: Step }[]).flatMap(({ step }) => step.type === "move" ? [...step.affects ?? [], step.to] : [])) };
     }
 
     const sources = new Set(moves.map((move) => fold(move.sourcePath)));
-    const folders: string[] = [], affected: string[] = [], seals = new Map<number, string>();
+    const folders: string[] = [], affected = new Map<number, string[]>(), seals = new Map<number, string>();
     for (const index of order) {
       if (refused.has(index)) continue;
       const { sourcePath, destinationPath } = moves[index];
@@ -127,7 +128,7 @@ export class NoteMoveBatch {
         if (maskedSha256 === undefined) { refuse(index, "move_metadata_unavailable", { hint: NATIVE_MOVE_REFUSALS.metadata_snapshot_unavailable[2] }); continue; }
         seals.set(index, maskedSha256);
         folders.push(...sealed.createsFolders ?? []);
-        affected.push(...sealed.notes.map((note) => note.path), destinationPath);
+        affected.set(index, sealed.notes.map((note) => note.path));
       } catch (error) {
         const bridge = nativeMoveBridgeRefusal(error);
         const refusal = bridge === NATIVE_MOVE_REFUSALS.invalid_note_path ? NATIVE_MOVE_REFUSALS.citing_file_unsupported : bridge;
@@ -141,8 +142,8 @@ export class NoteMoveBatch {
     }
     if (refused.size) throw new MoveBatchRefusal([...refused.values()].sort((a, b) => a.index - b.index));
 
-    const steps = order.map((index): Step => ({ type: "move", from: moves[index].sourcePath, to: moves[index].destinationPath, maskedSha256: seals.get(index)! }));
-    return { ...this.worded(this.runner.seal("moves", key, steps)), foldersToCreate: unique(folders), affectedPaths: unique(affected) };
+    const steps = order.map((index): Step => ({ type: "move", from: moves[index].sourcePath, to: moves[index].destinationPath, maskedSha256: seals.get(index)!, affects: affected.get(index)! }));
+    return { ...this.worded(this.runner.seal("moves", key, steps)), foldersToCreate: unique(folders), affectedPaths: unique(order.flatMap((index) => [...affected.get(index)!, moves[index].destinationPath])) };
   }
 
   async apply(planRef: string, key: string) {
@@ -160,10 +161,11 @@ export class NoteMoveBatch {
   /** Undo counts texts given back; a batch gives none back. */
   private worded(view: RunView) {
     const { exactNotes: _exact, linksRepairedOnly: _links, ...rest } = view;
-    // Refused before any operation: the note is not the one of the plan, so calling again cannot move it.
-    const outdated = view.state === "stopped" && view.steps.some((step) => step.state === "refused" && !step.planRef && ["undo_note_changed", "undo_note_missing"].includes(step.reasonCode ?? ""));
-    return { ...rest, nextAction: outdated ? "plan" as const : view.nextAction, steps: view.steps.map((step) => {
-      if (step.state === "done" && step.planRef && this.undo?.isUndone(step.planRef)) return { ...step, reasonCode: "undo_already_undone" };
+    // Refused before any operation: the vault is not the one of the plan, so calling again cannot move this note.
+    const outdated = view.state === "stopped" && view.steps.some((step) => step.state === "refused" && !step.planRef && OUTDATED.has(step.reasonCode ?? ""));
+    const undone = this.undo?.isUndone(view.planRef) === true;
+    return { ...rest, nextAction: undone ? "none" as const : outdated ? "plan" as const : view.nextAction, steps: view.steps.map((step) => {
+      if (step.state === "done" && step.planRef && (undone || this.undo?.isUndone(step.planRef))) return { ...step, reasonCode: "undo_already_undone" };
       return step.reasonCode ? { ...step, reasonCode: REASONS[step.reasonCode] ?? step.reasonCode } : step;
     }) };
   }

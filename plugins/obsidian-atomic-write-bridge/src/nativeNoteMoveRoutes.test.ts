@@ -55,7 +55,7 @@ async function bridge() {
     const result = await call("apply", { ...operation, sourcePath: "A.md", destinationPath, bindingFingerprint });
     return { result, status: () => call("status", operation) };
   };
-  return { obsidian, plan, move, card, exists: (name: string) => existsSync(at(name)), close: () => rmSync(root, { recursive: true, force: true }) };
+  return { obsidian, plan, move, card, writeCanvas: (content: string) => writeFileSync(at("Board.canvas"), content), exists: (name: string) => existsSync(at(name)), close: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 test("a rename that fails leaves none of the folders created for it", async () => {
@@ -75,6 +75,17 @@ test("a card that Obsidian never updates is reported, not announced as repaired"
     b.obsidian.updatesCards = false;
     const { result, status } = await b.move("B.md");
     assert.deepEqual([result.outcome, b.card(), (await status()).graphPostflight], ["committed", "A.md", "failed"]);
+  } finally { b.close(); }
+});
+test("a Canvas too large to be checked is named", async () => {
+  const b = await bridge();
+  try {
+    const cards = (count: number, text = "") => JSON.stringify({ nodes: [...Array(count).keys()].map((i) => ({ id: String(i), type: "file", file: i ? `N${i}.md` : "A.md" })).concat({ id: "t", type: "text", text } as never), edges: [] });
+    for (const [content, refused] of [[cards(200), false], [cards(201), true], [cards(1, "x".repeat(5 * 1024 * 1024)), true]] as const) {
+      b.writeCanvas(content);
+      const { error } = await b.plan("B.md");
+      assert.deepEqual([error?.reasonCode, error?.blockingPath], refused ? ["citing_file_unsupported", "Board.canvas"] : [undefined, undefined]);
+    }
   } finally { b.close(); }
 });
 test("a Canvas with unsaved changes, or in front of the person, stops the move and is named", async () => {

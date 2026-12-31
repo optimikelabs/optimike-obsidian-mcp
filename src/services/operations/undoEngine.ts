@@ -9,6 +9,8 @@ export type UndoReceipt = {
   outcome: string | null;
   refusal?: { reasonCode: string };
   graph_postflight?: string;
+  /** Moves: the files Obsidian will rewrite, and the note itself. */
+  affectedPaths?: string[];
 };
 export type NoteText = { content: string; sha256: string };
 export type UndoOperation = {
