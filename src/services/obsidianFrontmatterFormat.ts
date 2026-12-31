@@ -115,7 +115,9 @@ export async function inspectNativeFrontmatter(backend: Pick<AtomicWriteBackend,
   const envelope = frontmatterEnvelope(content);
   if (!envelope) return { content, warnings: [] as FrontmatterTypeWarning[], normalized: false, bindingFingerprint: binding };
   let result: z.infer<typeof ResultSchema>;
-  try { result = ResultSchema.parse(await backend.inspectFrontmatterFormat(envelope.yaml)); } catch (error) {
+  // Obsidian reads a header of comments alone as null, which the Bridge refuses: it holds no property, like an empty one.
+  const hasProperties = envelope.yaml.split("\n").some(line => !/^\s*(?:#|$)/u.test(line));
+  try { result = ResultSchema.parse(await backend.inspectFrontmatterFormat(hasProperties ? envelope.yaml : "")); } catch (error) {
     if (error instanceof McpError && error.code === BaseErrorCode.VALIDATION_ERROR && error.details?.reasonCode === "invalid_frontmatter") {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The frontmatter must be a valid YAML mapping without duplicate keys.", { reasonCode: "invalid_frontmatter" });
     }

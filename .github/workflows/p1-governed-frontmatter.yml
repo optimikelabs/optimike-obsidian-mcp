@@ -49,7 +49,7 @@ jobs:
       - run: node scripts/test-governed-frontmatter-model.mjs
       - run: npm run build
       - run: node scripts/test-frontmatter-p1-compiler.mjs
-      - run: node scripts/test-frontmatter-bytes-kept.mjs
+      - run: node --experimental-strip-types scripts/test-frontmatter-bytes-kept.mjs
       - run: node scripts/test-frontmatter-p1-idempotency.mjs
       - run: node scripts/test-governed-frontmatter-mcp.mjs
       - run: node scripts/test-governed-frontmatter-http.mjs

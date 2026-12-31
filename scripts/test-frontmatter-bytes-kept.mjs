@@ -6,8 +6,9 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isMap, parseDocument } from "yaml";
+import { parse } from "yaml";
 import { nativeFormatFixture } from "./fixtures/native-frontmatter-format.mjs";
+import { inspectFrontmatterFormat } from "../plugins/obsidian-atomic-write-bridge/src/frontmatterFormat.ts";
 
 const root = mkdtempSync(path.join(os.tmpdir(), "frontmatter-bytes-"));
 Object.assign(process.env, { NODE_ENV: "test", MCP_WRITE_MODE: "full", OBSIDIAN_RUNTIME_MODE: "live", OBSIDIAN_API_KEY: "test",
@@ -55,10 +56,9 @@ const rest = {
       bindingFingerprint: binding, dateManagement: { managed: true } };
   },
   async inspectAtomicFrontmatterFormat({ yaml }) {
-    // As the Bridge does: only a mapping without duplicate keys has a form in Obsidian.
-    const document = parseDocument(yaml, { logLevel: "silent" });
-    if (document.errors.length || (yaml.trim() && !isMap(document.contents) && document.contents !== null))
-      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid frontmatter.", { reasonCode: "invalid_frontmatter" });
+    // The Bridge's own check decides what has a form in Obsidian: a header of comments alone has none.
+    try { inspectFrontmatterFormat(yaml, (input) => parse(input, { logLevel: "error" }), () => "", { getAssignedWidget: () => null }); }
+    catch { throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid frontmatter.", { reasonCode: "invalid_frontmatter" }); }
     return formatOverride?.(yaml) ?? native.inspectFrontmatterFormat(yaml);
   },
   async prepareAtomicWriteDate() { preparations++; throw new Error("not expected"); },
@@ -214,6 +214,16 @@ try {
     content = source;
     await run(text, { operations: body });
     assert.equal(content, source.replace("avant", "après"));
+  }
+
+  // The last property goes, the comment beside it stays; the same with Windows line endings.
+  for (const eol of ["\n", "\r\n"]) {
+    const lines = (...items) => items.join(eol) + eol;
+    content = lines("---", "# seul", "statut: ouvert", "---", "avant");
+    assert.equal((await run(properties, { operations: [{ op: "delete", key: "statut" }] })).result.outcome, "committed");
+    assert.equal(content, lines("---", "# seul", "---", "avant"));
+    assert.equal((await run(text, { operations: body })).result.outcome, "committed");
+    assert.equal(content, lines("---", "# seul", "---", "après"));
   }
 
   // What stays refused, before any write.
