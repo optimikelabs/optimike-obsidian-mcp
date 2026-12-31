@@ -8,12 +8,13 @@ import type { ScanBatch, ScannedNote, VaultScanJob } from "./vaultFolderScanWork
 import { inspectInstructionsRoot, instructionsRootProof } from "./vaultInstructionsRoot.js";
 
 // On Windows opening a file mostly waits, about a millisecond when an antivirus checks it.
-const MAX_WORKERS = process.platform === "win32" ? 12 : 4;
+// Each thread also takes 20 to 30 MB: a scan that starts beside another one gets half of them.
+const MAX_WORKERS = process.platform === "win32" ? 8 : 4;
 const NOTES_PER_WORKER = 256;
 // A busy Obsidian answers late, and searching through it would then take longer still.
 const PROOF_TIMEOUT_MS = 5_000;
-// Snippet text kept in memory by one search, in UTF-16 units.
-const MAX_SNIPPET_CHARS = 32 * 1024 * 1024;
+// Snippets kept in memory by one search: their text and their objects.
+const MAX_SNIPPET_BYTES = 16 * 1024 * 1024;
 // A note renamed or deleted between the listing and its reading fails the first attempt.
 const ATTEMPTS = 2;
 // For the whole server. Every scan keeps several threads busy, and the server needs its own.
@@ -122,14 +123,14 @@ function readNotes(
   timeLimit: AbortSignal,
 ): Promise<VaultFolderResult> {
   const result: VaultFolderResult = { files: files.length, read: 0, candidates: 0, notes: [] };
-  let snippetChars = 0;
+  let snippetBytes = 0;
 
   /** False when the snippets the answer needs are themselves too large. */
   function makeRoom(): boolean {
     result.notes.sort(scan.order);
-    for (const note of result.notes.slice(scan.shown)) note.matches = [];
-    snippetChars = result.notes.slice(0, scan.shown).reduce((sum, note) => sum + noteChars(note), 0);
-    return snippetChars <= MAX_SNIPPET_CHARS / 2;
+    for (const note of result.notes.slice(scan.shown)) Object.assign(note, { matches: [], snippetBytes: 0 });
+    snippetBytes = result.notes.slice(0, scan.shown).reduce((sum, note) => sum + note.snippetBytes, 0);
+    return snippetBytes <= MAX_SNIPPET_BYTES / 2;
   }
 
   return new Promise<VaultFolderResult>((resolve, reject) => {
@@ -137,27 +138,34 @@ function readNotes(
     signal.addEventListener("abort", cancel, { once: true });
     timeLimit.addEventListener("abort", () => resolve({ ...result, stopped: "time_budget" }), { once: true });
     const { pattern, flags, literal, words, snippets, contextLength } = scan;
+    const counter = () => new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+    const inFlight = counter();
     const job: VaultScanJob = {
-      files, pattern, flags, literal, words, snippets, contextLength, maxSnippetChars: MAX_SNIPPET_CHARS,
-      next: new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),
+      files, pattern, flags, literal, words, snippets, contextLength, maxSnippetBytes: MAX_SNIPPET_BYTES,
+      next: counter(), inFlight,
     };
-    let running = Math.min(MAX_WORKERS, Math.max(1, availableParallelism() - 1), Math.ceil(files.length / NOTES_PER_WORKER));
+    let running = Math.min(Math.ceil(MAX_WORKERS / scans), Math.max(1, availableParallelism() - 1), Math.ceil(files.length / NOTES_PER_WORKER));
     if (signal.aborted) return cancel();
     if (!running) return resolve(result);
     for (let count = running; count > 0; count--) {
-      const worker = new Worker(new URL("./vaultFolderScanWorker.js", import.meta.url), { workerData: job });
+      const worker = new Worker(new URL("./vaultFolderScanWorker.js", import.meta.url), {
+        workerData: job, resourceLimits: { maxYoungGenerationSizeMb: 4 },
+      });
       workers.push(worker);
       let finished = false;
-      worker.on("message", ({ read, candidates, notes, done, outOfMemory }: ScanBatch) => {
+      worker.on("message", (batch: ScanBatch) => {
+        const { read, candidates, notes, done, outOfMemory } = batch;
+        Atomics.sub(inFlight, 0, batch.snippetBytes);
+        Atomics.notify(inFlight, 0);
         finished = !!done;
         result.read += read;
         result.candidates += candidates;
         for (const note of notes) {
           if (!scan.keeps(note.numericMtime)) continue;
           result.notes.push(note);
-          snippetChars += noteChars(note);
+          snippetBytes += note.snippetBytes;
         }
-        if (outOfMemory || (snippetChars > MAX_SNIPPET_CHARS && !makeRoom())) resolve({ ...result, stopped: "memory_limit" });
+        if (outOfMemory || (snippetBytes > MAX_SNIPPET_BYTES && !makeRoom())) resolve({ ...result, stopped: "memory_limit" });
         else if (done && --running === 0) resolve(result);
       });
       worker.once("error", reject);
@@ -171,10 +179,6 @@ function readNotes(
       void worker.terminate();
     }
   });
-}
-
-function noteChars({ matches }: ScannedNote): number {
-  return matches.reduce((sum, { context, matchText }) => sum + context.length + matchText.length, 0);
 }
 
 /**

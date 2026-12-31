@@ -6,6 +6,8 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, unlink,
 import os from "node:os";
 import path from "node:path";
 import { after, beforeEach, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Worker } from "node:worker_threads";
 
 // The REST service is the only substitute: it serves the fixture folder the way
 // Local REST API and the Atomic Write Bridge serve the vault open in Obsidian.
@@ -292,9 +294,9 @@ test("endless regexes, from the folder or through Obsidian, leave the server res
 });
 
 test("snippets that the page does not show are not kept, and a page too large for the memory limit is partial", async () => {
-  // Each note gives 2 million characters of snippets, against a limit of 32 million.
+  // Each note gives about 1 MB of snippets, against a limit of 16 MB.
   await Promise.all(Array.from({ length: 40 }, async (_, i) => {
-    const file = await write(`${i}.md`, `${"mot ".repeat(5)}${"x".repeat(400_000)}`);
+    const file = await write(`${i}.md`, `${"mot ".repeat(5)}${"x".repeat(100_000)}`);
     await utimes(file, 1_700_000_000 + i, 1_700_000_000 + i);
   }));
   const params = { query: "mot", contextLength: 1_000_000 };
@@ -308,9 +310,40 @@ test("snippets that the page does not show are not kept, and a page too large fo
   bridge = true;
   assert.equal((await search(params)).result.coverage.reason, "memory_limit");
   await write("Une seule.md", "mot ".repeat(100_000));
-  const alone = await search({ ...params, maxMatchesPerFile: 100_000, modified_since: "2024-01-01" });
-  assert.equal(alone.usedObsidian, false);
-  assert.equal(alone.result.coverage.reason, "memory_limit");
+  // Little text, but as many objects as matches.
+  const alone = { ...params, contextLength: 1, modified_since: "2024-01-01" };
+  const many = await search({ ...alone, maxMatchesPerFile: 100_000 });
+  assert.equal(many.usedObsidian, false);
+  assert.equal(many.result.coverage.reason, "memory_limit");
+  const fewer = await search({ ...alone, maxMatchesPerFile: 20_000 });
+  assert.equal(fewer.result.coverage, undefined);
+  assert.equal(fewer.result.results[0].matches.length, 20_000);
+});
+
+test("the threads wait when the server receives their snippets too slowly", async () => {
+  const files = await Promise.all(Array.from({ length: 40 }, async (_, i) => ({
+    path: `${i}.md`, diskPath: await write(`${i}.md`, "mot ".repeat(500)),
+  })));
+  const counter = () => new Int32Array(new SharedArrayBuffer(4));
+  const inFlight = counter();
+  // About 100 KB per note.
+  const maxSnippetBytes = 1_000_000;
+  const worker = new Worker(new URL("../dist/services/vaultFolderScanWorker.js", import.meta.url), { workerData: {
+    files, pattern: "mot", flags: "g", literal: "mot", snippets: 500, contextLength: 0, maxSnippetBytes, next: counter(), inFlight,
+  } });
+  const batches = [];
+  worker.on("message", (batch) => batches.push(batch));
+  while (inFlight[0] <= maxSnippetBytes / 4) await sleep(10);
+  await sleep(200);
+  assert.ok(inFlight[0] < maxSnippetBytes / 2, `${inFlight[0]} bytes`);
+  worker.on("message", (batch) => {
+    Atomics.sub(inFlight, 0, batch.snippetBytes);
+    Atomics.notify(inFlight, 0);
+  });
+  Atomics.store(inFlight, 0, 0);
+  Atomics.notify(inFlight, 0);
+  await once(worker, "exit");
+  assert.equal(batches.flatMap(({ notes }) => notes).length, 40);
 });
 
 test("a note renamed after the folder was listed is found under its new name", async () => {

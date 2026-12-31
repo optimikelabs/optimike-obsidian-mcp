@@ -18,10 +18,12 @@ export type VaultScanJob = {
   words?: string[];
   snippets: number;
   contextLength: number;
-  /** More snippet text than this for one note stops the search. */
-  maxSnippetChars: number;
-  /** Index of the next file to read, shared by the workers of one search. */
+  /** The search stops when the snippets of one note exceed this size. */
+  maxSnippetBytes: number;
+  /** Shared by the workers of one search: index of the next file to read. */
   next: Int32Array;
+  /** Shared too: size of the snippets sent and not yet received. */
+  inFlight: Int32Array;
 };
 export type ScannedNote = {
   path: string;
@@ -29,12 +31,18 @@ export type ScannedNote = {
   ctime: number;
   matchCount: number;
   matches: { context: string; matchText: string; position: number }[];
+  /** Estimated size of `matches` in memory. */
+  snippetBytes: number;
 };
 type Outcome = { candidate: boolean; note?: ScannedNote };
 /** What a worker found since its last message. The last message has `done`. */
-export type ScanBatch = { read: number; candidates: number; notes: ScannedNote[]; done?: true; outOfMemory?: true };
+export type ScanBatch = {
+  read: number; candidates: number; notes: ScannedNote[]; snippetBytes: number; done?: true; outOfMemory?: true;
+};
+/** What a match costs besides its text: one object, two strings and three fields. */
+const MATCH_BYTES = 200;
 
-const { files, pattern, flags, literal, words, snippets, contextLength, maxSnippetChars, next } = workerData as VaultScanJob;
+const { files, pattern, flags, literal, words, snippets, contextLength, maxSnippetBytes, next, inFlight } = workerData as VaultScanJob;
 // Like Obsidian: invalid UTF-8 is replaced and one leading BOM is dropped.
 const decoder = new TextDecoder();
 
@@ -80,6 +88,8 @@ function readNote(diskPath: string) {
   throw new Error("The note kept changing while it was read.");
 }
 
+// One more than fits, so that a note above the limit is seen as such.
+const maxSnippets = Math.min(snippets, Math.floor(maxSnippetBytes / MATCH_BYTES) + 1);
 const outOfMemory = new Error("The snippets of one note exceed the memory limit.");
 
 function hasWords(content: string): boolean {
@@ -94,11 +104,22 @@ function search(notePath: string, { bytes, stat }: ReturnType<typeof readNote>):
   }
   const content = decoder.decode(bytes);
   if (severalWords && !hasWords(content)) return { candidate: false };
-  const [{ matchCount, spans }] = exactMatches({ pattern, flags, texts: [content], snippets });
+  const [{ matchCount, spans }] = exactMatches({ pattern, flags, texts: [content], snippets: maxSnippets });
   if (!matchCount) return { candidate: severalWords };
   // One word: checked after the match, which rules out nearly every note first.
   if (words?.length === 1 && !hasWords(content)) return { candidate: false };
-  let chars = 0;
+  let snippetBytes = 0;
+  const matches = spans.map(({ index, length }) => {
+    const start = Math.max(0, index - contextLength);
+    const end = Math.min(content.length, index + length + contextLength);
+    snippetBytes += MATCH_BYTES + 2 * (end - start + length);
+    if (snippetBytes > maxSnippetBytes) throw outOfMemory;
+    return {
+      context: content.substring(start, end),
+      matchText: content.substring(index, index + length),
+      position: index - start,
+    };
+  });
   return {
     candidate: true,
     note: {
@@ -107,28 +128,23 @@ function search(notePath: string, { bytes, stat }: ReturnType<typeof readNote>):
       numericMtime: Math.round(stat.mtimeMs),
       ctime: Math.round(stat.birthtimeMs),
       matchCount,
-      matches: spans.map(({ index, length }) => {
-        const start = Math.max(0, index - contextLength);
-        const end = Math.min(content.length, index + length + contextLength);
-        chars += end - start + length;
-        if (chars > maxSnippetChars) throw outOfMemory;
-        return {
-          context: content.substring(start, end),
-          matchText: content.substring(index, index + length),
-          position: index - start,
-        };
-      }),
+      matches,
+      snippetBytes,
     },
   };
 }
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
 const recent: number[] = [];
-let batch: ScanBatch = { read: 0, candidates: 0, notes: [] };
+const emptyBatch = (): ScanBatch => ({ read: 0, candidates: 0, notes: [], snippetBytes: 0 });
+let batch = emptyBatch();
 
 function send(last?: Pick<ScanBatch, "done" | "outOfMemory">): void {
+  Atomics.add(inFlight, 0, batch.snippetBytes);
   parentPort!.postMessage({ ...batch, ...last });
-  batch = { read: 0, candidates: 0, notes: [] };
+  batch = emptyBatch();
+  // The main thread receives more slowly than the workers find: wait for it.
+  for (let bytes; (bytes = Atomics.load(inFlight, 0)) > maxSnippetBytes / 4;) Atomics.wait(inFlight, 0, bytes);
 }
 
 function scan(index: number, lastRead: boolean): void {
@@ -148,7 +164,11 @@ function scan(index: number, lastRead: boolean): void {
   const { candidate, note } = search(path, read);
   batch.read++;
   if (candidate) batch.candidates++;
-  if (note) batch.notes.push(note);
+  if (note) {
+    batch.notes.push(note);
+    batch.snippetBytes += note.snippetBytes;
+    if (batch.snippetBytes > maxSnippetBytes / 16) send();
+  }
 }
 
 try {
