@@ -82,6 +82,7 @@ export type EffectFenceResolveResponse = {
 
 export type AtomicWriteStatusResponse<Backend extends "obsidian-vault-process" | "headless-filesystem" = "obsidian-vault-process"> = {
   frontmatterFormat?: { contractVersion: 1; supported: boolean };
+  taskToggle?: { contractVersion: number; supported: boolean };
   datePreparation?: { contractVersion: 1; supported: true; fileStatProvenance?: { contractVersion: 1 } };
   effectFence?: { contractVersion: 1; supported: true; epoch: string; requireFence: boolean; legacyQuiescent: boolean };
   noteCreate?: { supported: boolean; enabled: boolean; bindingFingerprint?: string };

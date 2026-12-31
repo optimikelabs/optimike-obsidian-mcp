@@ -43,6 +43,7 @@ import { operationDigest } from "../../../services/operations/contract.js";
 import { compileFrontmatterPatch, nativeFrontmatterPatchKeys, type FrontmatterPatchOperation } from "../../../services/frontmatterPatchCompiler.js";
 import { DatePreparationPlanFailure, frontmatterEnvelope, inspectNativeFrontmatter, rejectNonCanonical } from "../../../services/obsidianFrontmatterFormat.js";
 import { DatePreparationFileStatSchema, dateMatchesFileTime, type DatePreparationCheck } from "../../../services/datePreparationProvenance.js";
+import { requestTaskToggle } from "../../../services/taskToggleBackend.js";
 import { assertVisibleVaultWritePath } from "../../../services/hiddenVaultPath.js";
 import { z } from "zod/v3";
 import { config } from "../../../config/index.js";
@@ -430,6 +431,10 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
   inspectFrontmatterFormat(yaml: string) {
     if (!this.delegate.inspectFrontmatterFormat) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Native frontmatter format inspection is unavailable.", { reasonCode: "frontmatter_format_capability_missing" });
     return this.delegate.inspectFrontmatterFormat(yaml);
+  }
+
+  toggleTask(payload: Parameters<NonNullable<AtomicWriteBackend["toggleTask"]>>[0]) {
+    return requestTaskToggle(this.delegate, payload);
   }
 
   async read(payload: Parameters<AtomicWriteBackend["read"]>[0]) {
@@ -1020,6 +1025,11 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
 
   inspectFrontmatter(content: string, bindingFingerprint: string) {
     return inspectNativeFrontmatter(this.backend, content, bindingFingerprint);
+  }
+
+  /** The lines a click on this task gives. Computes only; the caller seals them in a plan. */
+  toggleTask(path: string, request: { line: string; done: boolean }, bindingFingerprint: string): Promise<string[]> {
+    return this.backend.toggleTask({ path, ...request, bindingFingerprint });
   }
 
   async renderFrontmatterEntries(content: string, operations: FrontmatterPatchOperation[], bindingFingerprint: string) {

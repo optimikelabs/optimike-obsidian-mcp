@@ -56,7 +56,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "headless_note_path_spelling", "headless_markdown_invalid_path", "headless_markdown_plan_protected_key",
     "move_destination_not_free", "move_path_invalid", "move_same_or_case_only_path", "delete_path_invalid",
     // Text and frontmatter patches.
-    "task_line_touched", "literal_not_unique", "frontmatter_touched", "replace_all_intent_required",
+    "task_line_touched", "operon_task_refused", "task_text_invalid", "task_ambiguous", "literal_not_unique", "frontmatter_touched", "replace_all_intent_required",
     "replace_all_intent_mismatch", "literal_occurrence_invalid", "literal_intent_invalid", "empty_literal_search",
     "empty_patch_text", "regex_unsupported", "too_many_authorized_ranges", "markdown_note_missing",
     "markdown_path_invalid", "markdown_note_too_large", "markdown_bom_unsupported", "markdown_validation_failed",
@@ -95,7 +95,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
   reread_state: [
     "vault_instructions_unread", "vault_instructions_changed_since_plan", "vault_instructions_plan_unsealed",
     "apply_confirmation_target_changed",
-    "literal_not_found", "frontmatter_key_missing", "frontmatter_format_changed", "note_replace_base_changed",
+    "literal_not_found", "task_not_found", "frontmatter_key_missing", "frontmatter_format_changed", "note_replace_base_changed",
     "note_source_proof_invalid", "atomic_write_status_not_sealed", "date_preparation_not_started",
     "proposal_authority_mismatch", "proposal_base_changed",
     "create_preflight_identity_mismatch", "note_create_target_exists", "file_create_target_exists",
@@ -127,6 +127,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     // Bridge settings, grants and versions.
     "note_create_disabled", "file_create_disabled", "delete_bridge_grant_disabled", "move_bridge_grant_disabled",
     "move_update_links_disabled", "delete_trash_preference_permanent", "create_bridge_unsupported",
+    "tasks_plugin_required", "tasks_plugin_unusable", "task_never_done", "task_requires_obsidian", "task_toggle_bridge_upgrade_required",
     "base_query_filter_bridge_upgrade_required", "date_preparation_bridge_upgrade_required",
     "note_write_bridge_upgrade_required", "canvas_atomic_capability_missing",
     "capability_pending_approval", "consent_required",
@@ -158,6 +159,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "headless_replace_previous_unsettled", "headless_replace_save_journal_unset", "headless_replace_vault_unmarked", "headless_vault_lock_path_too_long",
   ],
   stop: [
+    "task_already_in_state",
     "headless_search_cancelled", "cancelled", "apply_confirmation_declined", "consent_denied",
     "hidden_path_write_refused", "headless_note_too_large", "headless_base_file_too_large",
     "headless_note_unsupported_encoding", "markdown_bom_base_projection_unsupported",

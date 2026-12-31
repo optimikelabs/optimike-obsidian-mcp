@@ -455,6 +455,11 @@ export class ObsidianRestApiService {
     return this._request({ method: "POST", url: "/extensions/obsidian-atomic-write-bridge/frontmatter/format", data: payload }, context, "inspectAtomicFrontmatterFormat");
   }
 
+  /** The lines a click on this task gives in the open vault. Computes only. */
+  previewAtomicTaskToggle(payload: { contractVersion: 1; path: string; line: string; done: boolean; bindingFingerprint: string }, context: RequestContext): Promise<unknown> {
+    return this._request({ method: "POST", url: "/extensions/obsidian-atomic-write-bridge/tasks/toggle-preview", data: payload }, context, "previewAtomicTaskToggle");
+  }
+
   /** Inspect or irreversibly revoke recorded write attempts at the Bridge effect point. */
   resolveAtomicWriteEffectFence(
     payload: EffectFenceResolveRequest,

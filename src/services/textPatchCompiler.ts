@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
+import { bareTaskText, isOperonTaskLine, isTickedStatus, parseTaskItem } from "./taskLine.js";
 
 export type TextPatchOperation =
   | { op: "append_body"; text: string }
@@ -10,7 +11,14 @@ export type TextPatchOperation =
       replacement: string;
       occurrence?: "unique" | "all";
       intent?: "replace_all";
-    };
+    }
+  | { op: "complete_task"; text: string; done?: boolean; line?: number };
+
+/** One task to tick or untick. The compiler finds the line; its caller answers with the lines that replace it. */
+export type TaskToggleRequest = { line: string; done: boolean };
+
+/** What the plan shows before any write: the task line, and what replaces it (nothing when the task is deleted). */
+export type TaskChange = { operationIndex: number; line: number; before: string; after: string[] };
 
 export type TextPatchAuthorizedRange = {
   operationIndex: number;
@@ -46,6 +54,7 @@ export type CompiledTextPatch = {
   operations: TextPatchOperation[];
   nextContent: string;
   proof: TextPatchProof;
+  taskChanges: TaskChange[];
 };
 
 type ParsedMarkdown = {
@@ -224,6 +233,24 @@ function canonicalizeOperations(operations: unknown): TextPatchOperation[] {
         ...(operation.intent === "replace_all" ? { intent: "replace_all" as const } : {}),
       };
     }
+    if (operation.op === "complete_task") {
+      assertString(operation.text, "text");
+      assertOperationText(operation.text, "text");
+      if (operation.text.trim().length === 0 || /[\r\n]/u.test(operation.text)) {
+        fail("A task is named by the text of its one line.", "task_text_invalid", { index });
+      }
+      if (operation.done !== undefined && typeof operation.done !== "boolean" ||
+          operation.line !== undefined && (!Number.isSafeInteger(operation.line) || (operation.line as number) < 1)) {
+        fail("The task operation is invalid.", "text_patch_operation_invalid", { index });
+      }
+      totalTextBytes += byteLength(operation.text);
+      return {
+        op: "complete_task",
+        text: operation.text,
+        done: operation.done !== false,
+        ...(operation.line === undefined ? {} : { line: operation.line as number }),
+      };
+    }
     fail("The requested text patch operation is not supported.", "text_patch_operation_unsupported", { index });
   });
 
@@ -400,24 +427,160 @@ function occurrences(body: string, search: string): number[] {
   return offsets;
 }
 
+type NamedTask = {
+  start: number;
+  raw: string;
+  /** 1-based line in the note file. */
+  line: number;
+  heading: string | null;
+  ticked: boolean;
+  text: string;
+};
+
+/** Task lines a person can tick. A line shown as code, even inside a quote or a list, is not one. */
+function namedTasks(body: string, firstLine: number): NamedTask[] {
+  const real = new Set(taskLines(body).filter((task) => task.commonMarkReal && task.operonReal).map((task) => task.start));
+  const tasks: NamedTask[] = [];
+  let heading: string | null = null;
+  let nested: (CommonMarkFence & { quoted: boolean; column: number }) | undefined;
+  let start = 0;
+  for (const [index, rawLine] of body.split("\n").entries()) {
+    const raw = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const container = /^[\s>]*(?:(?:[-*+]|[0-9]+[.)])[ \t]+)*/u.exec(raw)![0];
+    const content = raw.slice(container.length);
+    const indent = /^\s*/u.exec(raw)![0].length;
+    // A nested block also ends where its quote or its list item ends.
+    if (nested && (nested.quoted ? !raw.includes(">") : content !== "" && indent < nested.column)) nested = undefined;
+    if (nested) {
+      if (isCommonMarkFenceClose(content, nested)) nested = undefined;
+    } else {
+      const fence = container === "" ? undefined : commonMarkFenceOpen(content);
+      if (fence) nested = { ...fence, quoted: container.includes(">"), column: /^\s*$/u.test(container) ? 0 : container.length };
+      const title = /^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/u.exec(raw);
+      if (title) heading = title[1];
+      const item = real.has(start) ? parseTaskItem(raw) : undefined;
+      if (item) tasks.push({ start, raw, line: firstLine + index, heading, ticked: isTickedStatus(item.status), text: item.text });
+    }
+    start += rawLine.length + 1;
+  }
+  return tasks;
+}
+
+const MAX_TASK_CANDIDATES = 20;
+
+function findTask(
+  tasks: NamedTask[],
+  operation: Extract<TextPatchOperation, { op: "complete_task" }>,
+  frontmatter: string,
+): NamedTask {
+  // The whole line may have been copied from the note, checkbox included.
+  const wanted = parseTaskItem(operation.text.trim())?.text ?? operation.text.trim();
+  const same = tasks.filter((task) => task.text === wanted || bareTaskText(task.text) === wanted);
+  let found = same.length > 0 ? same : tasks.filter((task) => task.text.includes(wanted));
+  if (operation.line !== undefined) found = found.filter((task) => task.line === operation.line);
+  // Earlier occurrences of a repeated task keep its words: the one left to change is meant.
+  const toChange = same.length > 0 ? found.filter((task) => task.ticked !== operation.done) : found;
+  if (toChange.length > 0) found = toChange;
+  if (found.length === 0) {
+    if (/^["']?operonId["']?[ \t]*:/mu.test(frontmatter)) {
+      fail("This note is an Operon task.", "operon_task_refused");
+    }
+    fail("No task of this note has this text.", "task_not_found");
+  }
+  if (found.length > 1 && toChange.length === 0) fail("The task is already in this state.", "task_already_in_state");
+  if (found.length > 1) {
+    fail("Several tasks have this text.", "task_ambiguous", {
+      taskCandidates: found.slice(0, MAX_TASK_CANDIDATES).map(({ line, heading, ticked }) => ({
+        line, heading: heading === null ? null : Array.from(heading).slice(0, 200).join(""), ticked,
+      })),
+      taskCandidateCount: found.length,
+    });
+  }
+  if (isOperonTaskLine(found[0].raw)) fail("This line is an Operon task.", "operon_task_refused");
+  return found[0];
+}
+
 function patchDigest(operations: TextPatchOperation[]): string {
   return sha256(JSON.stringify({ operations }));
 }
 
+/** Compiles operations that tick no task. */
 export function compileTextPatch(
   content: string,
   operations: TextPatchOperation[],
   path?: string,
 ): CompiledTextPatch {
+  const step = compileSteps(content, operations, path).next();
+  if (!step.done) fail("Ticking a task needs the vault.", "task_requires_obsidian");
+  return step.value;
+}
+
+/** Compiles any operation. `toggle` gives the lines that replace a task line; nothing is written. */
+export async function compileTextPatchWithTasks(
+  content: string,
+  operations: TextPatchOperation[],
+  path: string | undefined,
+  toggle: (request: TaskToggleRequest) => Promise<string[]>,
+): Promise<CompiledTextPatch> {
+  const steps = compileSteps(content, operations, path);
+  let step = steps.next();
+  while (!step.done) step = steps.next(await toggle(step.value));
+  return step.value;
+}
+
+function* compileSteps(
+  content: string,
+  operations: TextPatchOperation[],
+  path?: string,
+): Generator<TaskToggleRequest, CompiledTextPatch, string[]> {
   validatePath(path);
   const markdown = parseMarkdown(content);
   const canonicalOperations = canonicalizeOperations(operations);
   let body = markdown.body;
   const authorizedRanges: TextPatchAuthorizedRange[] = [];
+  const taskChanges: TaskChange[] = [];
+  // Tasks are named as in the note that was read. Each step says where they are now.
+  let tasks: NamedTask[] | undefined;
+  const moveTasks = (edits: SourceEdit[]) => {
+    tasks = tasks?.map((task) => ({ ...task, start: mappedTaskStart(task.start, edits) }));
+  };
+  if (canonicalOperations.some((operation) => operation.op === "complete_task")) {
+    tasks = namedTasks(markdown.body, (markdown.frontmatter.match(/\n/gu) ?? []).length + 1);
+  }
 
   for (const [operationIndex, operation] of canonicalOperations.entries()) {
     const stepBeforeBody = body;
     const stepBeforeBodySha256 = sha256(body);
+    if (operation.op === "complete_task") {
+      const task = findTask(tasks!, operation, markdown.frontmatter);
+      const lines = yield { line: task.raw, done: operation.done !== false };
+      if (lines.length > 2 || lines.some((line) => /[\r\n]/u.test(line) || !TASK_LINE.test(line))) {
+        fail("The Tasks plugin returned something else than tasks.", "tasks_plugin_unusable");
+      }
+      const start = task.start;
+      let end = start + task.raw.length;
+      const eol = /^\r?\n/u.exec(body.slice(end, end + 2))?.[0];
+      const replacement = lines.join(eol ?? (body.includes("\r\n") ? "\r\n" : "\n"));
+      // A deleted task leaves no empty line.
+      if (lines.length === 0 && eol) end += eol.length;
+      const before = body.slice(start, end);
+      body = body.slice(0, start) + replacement + body.slice(end);
+      tasks = tasks!.filter((candidate) => candidate !== task);
+      moveTasks([{ start, end, replacement }]);
+      taskChanges.push({ operationIndex, line: task.line, before: task.raw, after: lines });
+      authorizedRanges.push({
+        operationIndex,
+        coordinateSpace: "operation-input-content",
+        op: operation.op,
+        start: markdown.bodyStart + start,
+        end: markdown.bodyStart + end,
+        beforeSha256: sha256(before),
+        afterSha256: sha256(replacement),
+        stepBeforeBodySha256,
+        stepAfterBodySha256: sha256(body),
+      });
+      continue;
+    }
     if (operation.op === "append_body") {
       if (
         bodyEndsWithTaskLine(body) &&
@@ -470,6 +633,7 @@ export function compileTextPatch(
         end: 0,
         replacement: operation.text,
       }]);
+      moveTasks([{ start: 0, end: 0, replacement: operation.text }]);
       body = candidate;
       authorizedRanges.push({
         operationIndex,
@@ -535,6 +699,7 @@ export function compileTextPatch(
       body = candidate;
     }
     assertTaskIdentityPreserved(stepBeforeBody, body, sourceEdits);
+    moveTasks(sourceEdits);
     const stepAfterBodySha256 = sha256(body);
     authorizedRanges.push(
       ...stepRanges.map((range) => ({
@@ -568,6 +733,7 @@ export function compileTextPatch(
   return {
     operations: canonicalOperations,
     nextContent,
+    taskChanges,
     proof: {
       contractVersion: 1,
       compilerVersion: 1,

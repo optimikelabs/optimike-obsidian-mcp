@@ -150,8 +150,8 @@ présence n’ouvre aucune écriture. `obsidian_note_replace_plan`,
 MCP courante, frontmatter protégé, write gate du Bridge, identité backend et CAS
 SHA-256. `obsidian_text_patch_plan/apply/status/recover` projette les append,
 prepend et remplacements littéraux bornés sur cette même autorité durable, sans
-nouveau journal, et refuse frontmatter, lignes de tâches, regex et chemins
-ambigus.
+nouveau journal, et refuse frontmatter, regex et chemins ambigus. Sur une ligne de tâche, il ne fait que cocher ou
+décocher une case ordinaire (`complete_task`).
 `obsidian_list_pending_operations` est enregistré sur la même frontière live,
 mais reste read-only dans chaque profil et write mode. Il inventorie uniquement
 les journaux possédés par ce processus, sans appel backend ni transition.

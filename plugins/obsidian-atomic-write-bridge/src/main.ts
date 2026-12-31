@@ -43,6 +43,7 @@ import { createVaultFileCreateRoutes } from "./vaultFileCreateRoutes.js";
 import { createNativeNoteMoveRoutes } from "./nativeNoteMoveRoutes.js";
 import { createNoteDeleteRoutes } from "./noteDeleteRoutes.js";
 import { inspectFrontmatterFormat, InvalidFrontmatter } from "./frontmatterFormat.js";
+import { parseTaskToggleRequest, TASK_TOGGLE_CONTRACT_VERSION, toggleTaskLine } from "./taskToggle.js";
 import {
   EFFECT_FENCE_CONTRACT_VERSION,
   EFFECT_FENCE_MAX_ATTEMPTS_PER_REQUEST,
@@ -545,6 +546,7 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
             effectFence: this.effectFence.capability(),
             frontmatterFormat: { contractVersion: 1, supported: typeof (this.app as any).metadataTypeManager?.getAssignedWidget === "function" },
             noteInspect: { contractVersion: NOTE_INSPECT_CONTRACT_VERSION, supported: true },
+            taskToggle: { contractVersion: TASK_TOGGLE_CONTRACT_VERSION, supported: true },
             nativeMove: this.nativeMove?.capabilities() ?? { supported: false, enabled: false },
             noteCreate: this.noteCreate?.capabilities() ?? { supported: false, enabled: false },
             baseCreate: this.baseCreate?.capabilities() ?? { supported: false, enabled: false },
@@ -623,6 +625,31 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
             // Parser diagnostics can contain private frontmatter; never return them.
             const invalid = safeInstanceOf(error, InvalidFrontmatter);
             sendJson(res, invalid ? 400 : 503, errorPayload(invalid ? "invalid_frontmatter" : "read_error"));
+          }
+        });
+
+      api
+        .addRoute(`${ATOMIC_WRITE_REST_PREFIX}/tasks/toggle-preview`)
+        .post(async (req: any, res: any) => {
+          let request: ReturnType<typeof parseTaskToggleRequest>;
+          try {
+            request = parseTaskToggleRequest(req?.body);
+          } catch {
+            sendJson(res, 400, errorPayload("invalid_request"));
+            return;
+          }
+          try {
+            assertBindingFingerprint(request.bindingFingerprint, this.bindingFingerprint);
+            // Computes the lines only. The caller seals them in a plan, applied by /notes/cas.
+            sendJson(res, 200, {
+              ok: true,
+              contractVersion: TASK_TOGGLE_CONTRACT_VERSION,
+              bindingFingerprint: this.bindingFingerprint,
+              ...await toggleTaskLine(this.app, request),
+            });
+          } catch (error) {
+            const conflict = safeInstanceOf(error, BindingConflictError);
+            sendJson(res, conflict ? 409 : 500, errorPayload(conflict ? "binding_conflict" : "read_error"));
           }
         });
 

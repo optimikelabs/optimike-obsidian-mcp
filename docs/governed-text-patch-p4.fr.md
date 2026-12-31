@@ -22,14 +22,55 @@ hash avant écriture et le contenu privé, puis ne retourne qu’un reçu opaque
 - `prepend_body` l’ajoute au début du corps ;
 - `replace_literal` remplace par défaut une occurrence exacte unique ;
 - le remplacement de toutes les occurrences exige `occurrence: all` et
-  l’intention explicite scellée `intent: replace_all`.
+  l’intention explicite scellée `intent: replace_all` ;
+- `complete_task` coche une case, ou la décoche avec `done: false`. Voir
+  [Cocher une tâche](#cocher-une-tâche).
 
 Les opérations sont ordonnées et bornées. Regex, cible active, création de
 fichier, ressource non Markdown, frontmatter mal fermé et correspondance
 ambiguë sont refusés avant la création du plan enfant. Un frontmatter existant
 non canonique est normalisé et annoncé, même sans `frontmatterOperations`.
 Les vraies lignes de tâches Markdown sont
-protégées ; les exemples placés dans un bloc de code fenced restent du texte.
+protégées contre toute autre opération ; les exemples placés dans un bloc de code fenced restent du texte.
+
+## Cocher une tâche
+
+`complete_task` désigne la tâche par ses mots, tels qu’ils sont dans la note :
+
+```json
+{ "op": "complete_task", "text": "Arroser les plantes" }
+```
+
+Le plan renvoie `taskChanges` : la ligne de la tâche, et les lignes qui la
+remplacent. Rien n’est écrit avant `apply`, et une note modifiée depuis le plan
+est refusée.
+
+| Tâche | Résultat |
+| --- | --- |
+| Case ordinaire, plugin Tasks inactif | Le clic d’Obsidian : `[ ]` devient `[x]`, aucun autre caractère ne change |
+| Plugin Tasks actif | Le plugin calcule la ligne, avec les réglages de la personne : occurrence suivante, date de fin, action à la fin, états personnalisés, format emoji ou Dataview |
+| Champs que seul le plugin Tasks traite (`🔁`, `📅 2026-01-31`, `⏫`, `[repeat:: …]`…), plugin inactif | Refus : `tasks_plugin_required` |
+| Tâche Operon, en ligne ou dans sa propre note | Refus : `operon_task_refused`. Utiliser `operon_transition_task` |
+| Tâche dans un bloc de code | Ce n’est pas une tâche : `task_not_found` |
+
+- Listes à puces et numérotées, sous-tâches, citations et callouts sont pris en
+  charge. Une tâche et ses sous-tâches sont indépendantes, comme dans Obsidian.
+- Avec un état personnalisé comme `[/]` ou `[-]`, un clic peut d’abord mener à
+  un autre état. L’opération clique jusqu’à ce que la tâche soit faite, ou non
+  faite avec `done: false`. Si les états n’y mènent jamais, elle renvoie
+  `task_never_done`.
+- Le texte peut être la ligne entière, ou les mots sans les champs, les dates et
+  les étiquettes finales. Si plusieurs tâches encore à changer l’ont,
+  `task_ambiguous` donne dans `taskCandidates` la ligne, le titre de section et
+  l’état de chacune. Passer `line` pour choisir. `line` est la ligne dans la
+  note telle qu’elle a été lue.
+- La date de fin est celle du plan.
+- Avec Obsidian, il faut un Atomic Write Bridge qui possède la route
+  `/tasks/toggle-preview`. Un Bridge plus ancien donne
+  `task_toggle_bridge_upgrade_required`.
+- Sans Obsidian, seuls `[ ]` et `[x]` changent, sur une ligne sans champ de
+  Tasks, dans un coffre qui ne liste pas ce plugin dans
+  `.obsidian/community-plugins.json`. Sinon : `task_requires_obsidian`.
 
 ## Représentation du texte et protection des tâches
 

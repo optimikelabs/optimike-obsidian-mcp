@@ -15,7 +15,8 @@ import {
 } from "../mcp-server/tools/governedNoteReplaceTools/runtime.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import {
-  compileTextPatch,
+  compileTextPatchWithTasks,
+  type TaskChange,
   type TextPatchOperation,
   type TextPatchProof,
 } from "./textPatchCompiler.js";
@@ -57,7 +58,7 @@ const TextPatchProofSchema = z.object({
       z.object({
         operationIndex: z.number().int().nonnegative().max(31),
         coordinateSpace: z.literal("operation-input-content"),
-        op: z.enum(["append_body", "prepend_body", "replace_literal"]),
+        op: z.enum(["append_body", "prepend_body", "replace_literal", "complete_task"]),
         start: z.number().int().nonnegative(),
         end: z.number().int().nonnegative(),
         beforeSha256: z.string().regex(SHA256),
@@ -93,6 +94,12 @@ const StoredProjectionSchema = z.object({
     })
     .optional(),
   nextContentLength: z.number().int().nonnegative(),
+  taskChanges: z.array(z.object({
+    operationIndex: z.number().int().nonnegative().max(31),
+    line: z.number().int().positive(),
+    before: z.string(),
+    after: z.array(z.string()).max(2),
+  })).max(32).optional(),
 });
 
 type StoredProjection = z.infer<typeof StoredProjectionSchema>;
@@ -110,6 +117,8 @@ export type TextPatchProjectionReceipt = Omit<
   "idempotencyKey"
 > & {
   idempotencyKey?: string;
+  /** Plan only: each task line and the lines that replace it. */
+  taskChanges?: TaskChange[];
   projection: {
     kind: typeof OPERATION_KIND;
     sourcePreservation:
@@ -205,6 +214,10 @@ function canonicalIntentOperations(
   operations: TextPatchOperation[],
 ): TextPatchOperation[] {
   return operations.map((operation) => {
+    if (operation.op === "complete_task") {
+      return { op: operation.op, text: operation.text, done: operation.done !== false,
+        ...(operation.line === undefined ? {} : { line: operation.line }) };
+    }
     if (operation.op !== "replace_literal") return { ...operation };
     const occurrence = operation.occurrence ?? "unique";
     return {
@@ -390,6 +403,12 @@ function projectedReceipt(
   };
 }
 
+/** The caller did not write these lines: the plan shows them. Status, apply and recover never return note text. */
+function planReceipt(child: OperationReceipt, view: GovernedNoteReplacePlanView): TextPatchProjectionReceipt {
+  const { taskChanges } = storedProjection(view);
+  return { ...projectedReceipt(child, view, true), ...(taskChanges ? { taskChanges } : {}) };
+}
+
 export class GovernedTextPatchRuntime {
   constructor(private readonly noteRuntime: GovernedNoteReplaceRuntime) {}
 
@@ -405,11 +424,7 @@ export class GovernedTextPatchRuntime {
     const child = await this.noteRuntime.status(
       `${CHILD_PLAN_REF_PREFIX}${existing.operationId}`,
     );
-    return projectedReceipt(
-      child,
-      this.noteRuntime.inspect(child.planRef),
-      true,
-    );
+    return planReceipt(child, this.noteRuntime.inspect(child.planRef));
   }
 
   async plan(
@@ -462,7 +477,8 @@ export class GovernedTextPatchRuntime {
     let frontmatter;
     let normalized;
     try {
-      compiled = compileTextPatch(source.content, input.operations, path);
+      compiled = await compileTextPatchWithTasks(source.content, input.operations, path,
+        (request) => this.noteRuntime.toggleTask(path, request, source.bindingFingerprint));
       normalized = await this.noteRuntime.inspectFrontmatter(compiled.nextContent, source.bindingFingerprint);
       if (input.frontmatterOperations) {
         assertWriteAllowed({
@@ -512,6 +528,7 @@ export class GovernedTextPatchRuntime {
           }
         : {}),
       nextContentLength: nextContent.length,
+      ...(compiled.taskChanges.length > 0 ? { taskChanges: compiled.taskChanges } : {}),
     };
     assertDomainWritePolicy("plan", { path }, projection);
     const child = await this.noteRuntime.plan({
@@ -528,7 +545,7 @@ export class GovernedTextPatchRuntime {
     const view = this.noteRuntime.inspect(child.planRef);
     if (source.datePreparation?.kind === "date-manager-before-plan" && view.beforeSha256 !== source.sha256) throw new DatePreparationPlanFailure(source.datePreparation);
     storedProjection(view, publicKey, intentDigest);
-    return projectedReceipt(child, view, true);
+    return planReceipt(child, view);
     } catch (error) {
       if (source.datePreparation?.kind === "date-manager-before-plan") throw new DatePreparationPlanFailure(source.datePreparation);
       throw error;

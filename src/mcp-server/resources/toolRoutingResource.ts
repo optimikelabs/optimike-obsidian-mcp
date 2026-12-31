@@ -25,8 +25,9 @@ runtime- and profile-dependent; never infer that an absent tool can be emulated 
   call status before recover; never issue a new blind mutation.
 - Deterministic append/prepend/literal replacement in the Markdown body: prefer
   \`obsidian_text_patch_plan\`, then its matching apply/status/recover tools. It
-  compiles to the same durable note CAS and refuses frontmatter, task lines and
-  ambiguous targets. Use \`obsidian_update_note\` or \`obsidian_search_replace\`
+  compiles to the same durable note CAS and refuses frontmatter and ambiguous
+  targets. Its \`complete_task\` operation ticks an ordinary checkbox (Tasks
+  plugin included); an Operon task goes through \`operon_transition_task\`. Use \`obsidian_update_note\` or \`obsidian_search_replace\`
   only for an intentional direct compatibility/create path when the governed
   family is unavailable; they have no durable receipt.
 - Top-level frontmatter set/delete in live/hybrid mode: prefer

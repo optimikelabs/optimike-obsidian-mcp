@@ -129,8 +129,9 @@ automations. No generic public `operation_*` surface is introduced.
 ## Governed Markdown Body Text Patch (P4)
 
 Available on the same live/hybrid Atomic Write boundary. P4 compiles ordered
-`append_body`, `prepend_body`, and exact `replace_literal` intentions into a
-complete next note, announces normalization of noncanonical frontmatter, refuses real Markdown task lines,
+`append_body`, `prepend_body`, exact `replace_literal` and `complete_task` (tick
+one checkbox) intentions into a complete next note, announces normalization of
+noncanonical frontmatter, refuses any other change of a real Markdown task line,
 and delegates one sealed child plan to the existing note runtime.
 
 - `obsidian_text_patch_plan`: compile and seal one body patch; the requested

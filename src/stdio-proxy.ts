@@ -92,6 +92,7 @@ import {
   vaultInstructionsToolRole,
 } from "./mcp-server/vaultInstructionsGate.js";
 import { publicationToolRefusal } from "./mcp-server/toolErrorBoundary.js";
+import { refusalForListedTools } from "./mcp-server/refusalToolNames.js";
 import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessPublicationSession } from "./services/operations/headlessMarkdownPlanPolicy.js";
 import { config, profileExternalMoveJournalPath } from "./config/index.js";
 import { ensureLocalBackendRunning } from "./runtime/localBackend.js";
@@ -1694,9 +1695,11 @@ async function start() {
             // even if another request reconnects while the response is pending.
             const exposed = toolAllowlist || backendEnforcesToolAllowlist ? allowedToolNames : undefined;
             searchSignal?.throwIfAborted();
-            const result = await (relaying
+            const listed = allowedToolNames;
+            const answer = await (relaying
               ? client.callTool(params, { allowInputRequired: true })
               : client.callTool(params, searchSignal && { signal: searchSignal }));
+            const result = listed ? refusalForListedTools(answer, (tool) => listed.has(tool)) : answer;
             if (!exposed || isInputRequiredResult(result)) return result;
             if (request.params.name === "obsidian_runtime_status") return restrictRuntimeStatusResult(result, exposed);
             const role = vaultInstructionsToolRole(request.params.name);

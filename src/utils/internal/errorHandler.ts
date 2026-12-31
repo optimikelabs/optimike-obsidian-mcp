@@ -30,7 +30,7 @@ import {
   OPERON_REFUSAL_CODES, OPERON_REFUSAL_MESSAGES, isOperonRefusalCode,
 } from "../../services/operon/refusalCodes.js";
 import {
-  TEXT_PATCH_REFUSAL_CODES, TEXT_PATCH_REFUSAL_MESSAGES, isTextPatchRefusalCode,
+  TEXT_PATCH_REFUSAL_CODES, TEXT_PATCH_REFUSAL_MESSAGES, isPublicTaskCandidates, isTextPatchRefusalCode, type PublicTaskCandidates,
 } from "../../services/textPatchRefusals.js";
 import {
   activeRequestCorrelationId,
@@ -256,6 +256,9 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "hint",
   "suggestedPath",
   "suggestedName",
+  // Tasks with the same text: line, section title and state of each one. Never their text.
+  "taskCandidates",
+  "taskCandidateCount",
   // Asset host refusal: the hostname the caller itself supplied, nothing more.
   "refusedHost",
   "retryable",
@@ -273,9 +276,9 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "outcome",
 ]);
 
-type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck | UnknownWorkflowFilters;
+type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck | UnknownWorkflowFilters | PublicTaskCandidates;
 
-const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName", "refusedHost", "unknownFilters"]);
+const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName", "refusedHost", "unknownFilters", "taskCandidates"]);
 
 // A reasonCode is released only from the server's own closed catalogue
 // (SAFE_PUBLIC_REASON_CODES), so it carries no caller content. It must survive
@@ -812,6 +815,7 @@ function isSafeDiagnosticValue(
   if (field === "validationIssues") return isPublicToolInputIssues(value);
   if (field === "unknownFilters") return isPublicUnknownWorkflowFilters(value);
   if (field === "formulaCheck") return isPublicFormulaCheck(value);
+  if (field === "taskCandidates") return isPublicTaskCandidates(value);
   if (typeof value === "string") return isSafeDiagnosticString(field, value);
   if (typeof value === "boolean") {
     return new Set([
@@ -824,7 +828,7 @@ function isSafeDiagnosticValue(
   if (typeof value === "number") {
     if (field === "targetBaseOffset") return Number.isInteger(value) && value >= 0 && value <= 4096;
     if (field === "declaredBaseOffset") return Number.isInteger(value) && value >= 0 && value <= 4096;
-    if (field === "affectedNoteCount") return Number.isInteger(value) && value >= 0 && value <= 1_000_000;
+    if (field === "affectedNoteCount" || field === "taskCandidateCount") return Number.isInteger(value) && value >= 0 && value <= 1_000_000;
     return (
       field === "httpStatus" &&
       Number.isInteger(value) &&

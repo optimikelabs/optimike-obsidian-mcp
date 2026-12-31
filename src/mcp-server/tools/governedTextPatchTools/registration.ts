@@ -40,6 +40,12 @@ const OperationSchema = z.discriminatedUnion("op", [
     occurrence: z.enum(["unique", "all"]).optional(),
     intent: z.literal("replace_all").optional(),
   }),
+  z.object({
+    op: z.literal("complete_task"),
+    text: z.string().min(1).max(4096).describe("Words of the task, as in the note."),
+    done: z.boolean().optional().describe("Default true; false unticks."),
+    line: z.number().int().min(1).optional().describe("Line in the file; only to choose between identical tasks."),
+  }).describe("Tick one checkbox as a click in Obsidian does (Tasks plugin recurrence and dates included). Not for Operon tasks."),
 ]);
 
 const PlanSchema = z.object({
@@ -62,7 +68,7 @@ const PlanSchema = z.object({
     .min(1)
     .max(32)
     .describe(
-      "Ordered body-only append_body, prepend_body, or replace_literal intentions. All-occurrence replacement needs occurrence=all and intent=replace_all. Literal values are sealed privately and never returned.",
+      "Ordered body-only append_body, prepend_body, replace_literal, or complete_task intentions. All-occurrence replacement needs occurrence=all and intent=replace_all. Literal values are sealed privately and never returned.",
     ),
   idempotencyKey: z
     .string()
@@ -151,7 +157,7 @@ export async function registerGovernedTextPatchTools(
     {
       description:
         noteRuntime.planningOnly ? "Seal a bounded Markdown text patch against the exact path and base. Dates are prepared in the sealed bytes. The vault is unchanged." :
-        "Plan one bounded body text patch, optionally combined with frontmatterOperations, of an existing Markdown note. Noncanonical existing frontmatter is normalized in the sealed plan and announced in frontmatterFormat.normalization; type issues are warnings. After normalization the plan preserves bytes outside authorized body and frontmatter ranges, binds the before proof and vault identity, and does not apply the requested patch. Templates and date-manager-excluded paths are never dated. Otherwise missing creation dates may be prepared by the active vault date manager and any preparation normalization is reported. If preparation is unavailable or fails its preconditions, the plan is refused; ask the vault owner to resolve the missing date. A Bridge that cannot prove the added creation date refuses with date_preparation_bridge_upgrade_required before any change (ask the vault owner to update the Atomic Write Bridge); date_preparation_unverified names the failed check in preparationCheck.",
+        "Plan one bounded body text patch (append, prepend, replace, tick a checkbox), optionally combined with frontmatterOperations, of an existing Markdown note. Noncanonical existing frontmatter is normalized in the sealed plan and announced in frontmatterFormat.normalization; type issues are warnings. After normalization the plan preserves bytes outside authorized body and frontmatter ranges, binds the before proof and vault identity, and does not apply the requested patch. Templates and date-manager-excluded paths are never dated. Otherwise missing creation dates may be prepared by the active vault date manager and any preparation normalization is reported. If preparation is unavailable or fails its preconditions, the plan is refused; ask the vault owner to resolve the missing date. A Bridge that cannot prove the added creation date refuses with date_preparation_bridge_upgrade_required before any change (ask the vault owner to update the Atomic Write Bridge); date_preparation_unverified names the failed check in preparationCheck.",
       inputSchema: mcpSchema(noteRuntime.planningOnly ? {
         ...PlanSchema.shape,
         proposal: TextPatchProposalSchema.optional().describe(

@@ -1264,6 +1264,9 @@ line. Each is named on its own, also in
 | `text-patch` | `obsidian_text_patch_apply`, `obsidian_text_patch_recover` | The body |
 | `frontmatter-patch` | `obsidian_frontmatter_patch_apply`, `obsidian_frontmatter_patch_recover` | The properties |
 
+Without Obsidian, only an ordinary checkbox can be ticked: see
+[Ticking a task](governed-text-patch-p4.md#ticking-a-task).
+
 A text patch that also carries `frontmatterOperations` needs both families. With
 one of them only, its plan has `applyAllowed: false` and its apply is refused
 with `headless_markdown_plan_forbidden`, without any effect.

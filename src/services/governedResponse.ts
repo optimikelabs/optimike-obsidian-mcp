@@ -55,6 +55,7 @@ function compactReceipt(value: unknown, toolName: string): unknown {
     "refusal",
     "idempotencyKey",
     "target",
+    "taskChanges",
     "postflight",
     "datePreparation",
     "dateRewrite",

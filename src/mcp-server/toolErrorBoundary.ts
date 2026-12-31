@@ -19,6 +19,7 @@ import {
 } from "./toolCallRefusals.js";
 import { modernShadowCapture } from "./transports/shadowTransport.js";
 import { activeHttpRequestId } from "./transports/httpRequestState.js";
+import { refusalForListedTools } from "./refusalToolNames.js";
 import { refusalGuidance } from "../services/refusalGuidance.js";
 import { deferToolInputValidation } from "./mcpSchema.js";
 import { parseToolInputAsync } from "../utils/internal/toolInputValidation.js";
@@ -223,7 +224,7 @@ export function installMcpToolPublicErrorBoundary(
       }
       const state = toolInvocation.getStore();
       if (state) state.applicationError = result?.isError === true;
-      return result;
+      return surface ? refusalForListedTools(result, (tool) => handles.get(tool)?.enabled === true) : result;
     });
     if (surface) handles.set(name, handle);
     return handle;

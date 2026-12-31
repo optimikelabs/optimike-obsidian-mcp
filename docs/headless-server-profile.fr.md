@@ -1382,6 +1382,9 @@ ligne. Chacune se nomme séparément, et aussi dans
 | `text-patch` | `obsidian_text_patch_apply`, `obsidian_text_patch_recover` | Le corps |
 | `frontmatter-patch` | `obsidian_frontmatter_patch_apply`, `obsidian_frontmatter_patch_recover` | Les propriétés |
 
+Cocher une tâche sans Obsidian se limite à une case ordinaire : voir
+[Cocher une tâche](governed-text-patch-p4.fr.md#cocher-une-tâche).
+
 Un patch de texte qui porte aussi `frontmatterOperations` exige les deux
 familles. Avec une seule, son plan indique `applyAllowed: false` et son apply est
 refusé avec `headless_markdown_plan_forbidden`, sans aucun effet.

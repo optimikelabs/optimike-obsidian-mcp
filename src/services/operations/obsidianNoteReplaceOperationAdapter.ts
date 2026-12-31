@@ -231,6 +231,8 @@ export interface AtomicWriteBackend {
   status(): Promise<AtomicWriteStatusResponse<"obsidian-vault-process" | "headless-filesystem">>;
   read(payload: AtomicWriteReadRequest): Promise<AtomicWriteReadResponse>;
   inspectFrontmatterFormat?(yaml: string): Promise<unknown>;
+  /** The lines that replace one task line, or a refusal. Never writes. */
+  toggleTask?(payload: { path: string; line: string; done: boolean; bindingFingerprint: string }): Promise<unknown>;
   prepareDate?(payload: { contractVersion: 1; path: string; expectedSha256: string; bindingFingerprint: string;
     fence?: { contractVersion: 1; epoch: string; attemptId: string } }): Promise<AtomicWriteReadResponse>;
   resolveEffectFence?(payload: EffectFenceResolveRequest): Promise<EffectFenceResolveResponse>;
