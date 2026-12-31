@@ -223,6 +223,11 @@ sections["cut-obsidian"] = async () => {
     await t.finish(plan, label);
     t.tidy(before, moves(FOUR), label);
     assert.deepEqual(t.moved(), FOUR.map(from), `${label}: each note moved once`);
+    // Done is done: the note that answered for its lost receipt goes back with the others, or alone.
+    const last = when === "after" && index === 3 ? (await t.status(plan)).steps[3] : undefined;
+    if (last) { await t.undo(last.planRef); assert.ok(t.vault.notes.has(from(4)) && !t.vault.notes.has(to(4)), label); }
+    await t.undo(plan.planRef);
+    assert.deepEqual(t.vault.bytes(), before, `${label}: back to the byte`);
   }
   await t.end();
 };

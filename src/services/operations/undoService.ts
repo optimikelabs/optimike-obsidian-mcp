@@ -172,6 +172,9 @@ export class UndoService {
   private async wasApplied(change: StoredChange): Promise<boolean> {
     if (change.outcome === "committed") return true;
     if (change.outcome === "not_applied") return false;
+    // Obsidian closed before answering: the receipt will never know, but the run that made this change has since found the note where it belongs.
+    const run = change.runId === null ? undefined : this.store.getRun(change.runId);
+    if (run && this.runner.viewOf(run).steps.some((step) => step.state === "done" && step.planRef === change.changeRef)) return true;
     let outcome: string | null = null, phase = "";
     try { ({ outcome, phase } = await this.engine.operationStatus(change.changeRef!)); } catch { /* The note itself may answer. */ }
     if (outcome === "committed") return true;
