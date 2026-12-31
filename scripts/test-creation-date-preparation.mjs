@@ -383,13 +383,12 @@ try {
     );
     assert.equal(content, humanEdit);
   }
-  // The source date is protected. Its native representation can change during
-  // announced normalization without changing the value owned by the manager.
+  // The source date is protected: its spelling stays as it is when another property changes.
   content = "---\ncréation: \"2026-10-21\"\nstatut: 'actif'\n---\nbody\n";
   const quotedDate = await frontmatter.plan({ path: "Test.md", operations: [{ op: "set", key: "statut", value: "clos" }], idempotencyKey: "quoted-protected-date" });
-  assert.equal(quotedDate.frontmatterFormat.normalization.applied, true);
+  assert.equal(quotedDate.frontmatterFormat.normalization.applied, false);
   assert.equal((await frontmatter.apply(quotedDate.planRef, "quoted-protected-date", "verified")).outcome, "committed");
-  assert.equal(content, "---\ncréation: 2026-10-21\nstatut: clos\n---\nbody\n");
+  assert.equal(content, "---\ncréation: \"2026-10-21\"\nstatut: clos\n---\nbody\n");
   managed = true;
   createdKey = "création";
   modifiedKey = "modification";

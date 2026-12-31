@@ -4,6 +4,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { requireAtomicBridgeVersion } from "./atomicBridgeVersion.js";
 import type { AtomicWriteBackend } from "./operations/obsidianNoteReplaceOperationAdapter.js";
 import type { OperationReceipt } from "./operations/contract.js";
+import { clipComments, describeFrontmatterLoss, type FrontmatterLoss } from "./frontmatterSource.js";
 
 const WarningSchema = z.object({
   key: z.string().max(1024),
@@ -20,6 +21,29 @@ export type FrontmatterAssessment = {
   normalization: { applied: boolean; reason?: string; sourceSha256?: string; normalizedSha256?: string; beforeFrontmatterSha256?: string; afterFrontmatterSha256?: string };
   typeWarnings: FrontmatterTypeWarning[];
 };
+
+/** What a plan changes in the header beyond the requested values, in words, before the caller applies it.
+ * - requested_property: comments inside the lines of a property the caller changes or deletes;
+ * - server_rewrite: a header the compiler cannot edit in place is written in Obsidian's own format;
+ * - date_plugin_rewrite: the active date plugin may write the header again after this write. */
+export type FrontmatterChange = FrontmatterLoss & {
+  cause: "requested_property" | "server_rewrite" | "date_plugin_rewrite";
+  plugins?: string[];
+};
+
+export function requestedPropertyChange(removedComments: string[]): FrontmatterChange[] {
+  return removedComments.length ? [{ cause: "requested_property", ...clipComments(removedComments), reformattedProperties: [] }] : [];
+}
+
+export function frontmatterLoss(before: string, after: string): FrontmatterLoss {
+  return describeFrontmatterLoss(frontmatterEnvelope(before)?.yaml ?? "", frontmatterEnvelope(after)?.yaml ?? "");
+}
+
+/** The same note with another header text between its delimiters. */
+export function withFrontmatter(content: string, yaml: string): string {
+  const envelope = frontmatterEnvelope(content);
+  return envelope ? content.slice(0, envelope.start) + yaml + content.slice(envelope.end) : content;
+}
 
 export function frontmatterAssessment(source: string, normalized: string, warnings: FrontmatterTypeWarning[]): FrontmatterAssessment {
   const digest = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");

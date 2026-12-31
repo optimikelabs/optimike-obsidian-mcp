@@ -25,6 +25,8 @@ export type ModifiedTimeSettlementEvidence = {
   observedSha256: string;
   observedAt: string;
   authorizedFrontmatterFormatKeys?: string[];
+  /** The plugin wrote the header again, exactly in the form sealed with the plan. */
+  frontmatterRewritten?: true;
 };
 
 const STRICT_LOCAL_DATETIME =

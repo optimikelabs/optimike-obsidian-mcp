@@ -40,7 +40,7 @@ import { isDeepStrictEqual } from "node:util";
 import { load } from "js-yaml";
 import { operationDigest } from "../../../services/operations/contract.js";
 import { compileFrontmatterPatch, nativeFrontmatterPatchKeys, type FrontmatterPatchOperation } from "../../../services/frontmatterPatchCompiler.js";
-import { DatePreparationPlanFailure, frontmatterEnvelope, inspectNativeFrontmatter, rejectNonCanonical } from "../../../services/obsidianFrontmatterFormat.js";
+import { DatePreparationPlanFailure, frontmatterEnvelope, frontmatterLoss, inspectNativeFrontmatter, withFrontmatter } from "../../../services/obsidianFrontmatterFormat.js";
 import { DatePreparationFileStatSchema, dateMatchesFileTime, type DatePreparationCheck } from "../../../services/datePreparationProvenance.js";
 import { assertVisibleVaultWritePath } from "../../../services/hiddenVaultPath.js";
 import { z } from "zod/v3";
@@ -97,7 +97,7 @@ type CallContext =
       callerExpectedBeforeSha256?: string;
       atomicWriteStatus?: unknown;
     }
-  | { kind: "apply" | "recover"; path: string; requireNativeFormat?: boolean; atomicWriteStatus?: unknown };
+  | { kind: "apply" | "recover"; path: string; requireNativeFormat?: boolean; pluginFrontmatter?: string; atomicWriteStatus?: unknown };
 
 type FrontmatterRecord = Record<string, unknown>;
 
@@ -316,6 +316,8 @@ function validateReplacement(
     unsupportedModifiedPropertyNames: [],
     unsupportedIntegrations: [],
   },
+  // Both notes as Obsidian reads them, when the Bridge can tell: the spelling of a value is not a change.
+  asRead: { current: string; next: string } = { current: currentContent, next: nextContent },
 ): void {
   // Frontmatter and settlement comparisons are line-structural. Reject inputs
   // that those parsers cannot interpret unambiguously before any policy or CAS
@@ -353,7 +355,7 @@ function validateReplacement(
   let changed: string[];
   try {
     assertDateIntegrationsSupported(dateProtection);
-    const currentFrontmatter = parseFrontmatter(currentContent);
+    const currentFrontmatter = parseFrontmatter(asRead.current);
     const missingCreated = dateProtection.createdPropertyNames.filter(
       (key) =>
         entriesForKey(currentFrontmatter, normalizeKey(key)).length !== 1,
@@ -370,8 +372,8 @@ function validateReplacement(
     }
     assertModifiedDatesSupported(dateProtection);
     changed = changedProtectedKeys(
-      currentContent,
-      nextContent,
+      asRead.current,
+      asRead.next,
       effectiveProtectedKeys,
     );
   } catch (error) {
@@ -459,9 +461,9 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
           { reason: "atomic_write_status_not_sealed" },
         );
       }
-      const comparison = context.requireNativeFormat ? (await inspectNativeFrontmatter(this.delegate, result.content, result.bindingFingerprint)).content : result.content;
+      const asRead = context.requireNativeFormat ? await this.asObsidianReads(result.content, context.nextContent, result.bindingFingerprint) : undefined;
       validateReplacement(
-        comparison,
+        result.content,
         context.nextContent,
         "plan",
         effectiveAtomicWriteProtectedFrontmatterKeys(
@@ -469,9 +471,15 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
           config.mcpProtectedFrontmatterKeys,
         ),
         result.dateManagement?.managed === false ? undefined : effectiveAtomicWriteDateProtection(context.atomicWriteStatus),
+        asRead,
       );
     }
     return result;
+  }
+
+  private async asObsidianReads(current: string, next: string, bindingFingerprint: string) {
+    return { current: (await inspectNativeFrontmatter(this.delegate, current, bindingFingerprint)).content,
+      next: (await inspectNativeFrontmatter(this.delegate, next, bindingFingerprint)).content };
   }
 
   async prepareForPlan(path: string, {
@@ -562,6 +570,12 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     // caller requires it or the Bridge offers it, only sets the comparison
     // baseline; without it the raw source bytes are the (stricter) baseline.
     const baselineFormat = originalFormat ?? await inspectNativeFrontmatter(this.delegate, source.content, source.bindingFingerprint).catch(() => undefined);
+    // The date plugin would write the header again before the caller has agreed to anything: never at the cost of a comment.
+    const preparationLoss = baselineFormat?.normalized ? frontmatterLoss(source.content, baselineFormat.content) : undefined;
+    if (preparationLoss?.removedComments.length)
+      throw new McpError(BaseErrorCode.CONFLICT,
+        "La note n'a pas encore de date de création, et la faire dater par le plugin de dates supprimerait les commentaires de ses propriétés. Rien n'a été modifié.",
+        { reasonCode: "date_preparation_would_remove_comments", mutationMayHaveApplied: false });
     let prepared;
     // The lock attempt id is also the Bridge effect-fence token (durable before dispatch).
     const fenceEpoch = effectFenceEpoch(status);
@@ -609,7 +623,8 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
       kind: "date-manager-before-plan" as const, message: "Note datée par le gestionnaire de dates avant le plan." + (prepared.datePreparation.lineEndingsNormalized === true
         ? " fins de ligne normalisées par Obsidian pendant la datation." : ""),
       ...(prepared.datePreparation.lineEndingsNormalized === true ? { lineEndingsNormalized: true as const } : {}),
-      ...(originalFormat?.normalized ? { frontmatterNormalization: { applied: true as const, reason: "date_preparation" as const, sourceSha256: source.sha256, preparedSha256: current.sha256 } } : {})
+      ...(originalFormat?.normalized ? { frontmatterNormalization: { applied: true as const, reason: "date_preparation" as const, sourceSha256: source.sha256, preparedSha256: current.sha256,
+        ...(preparationLoss?.reformattedProperties.length ? { reformattedProperties: preparationLoss.reformattedProperties } : {}) } } : {})
     }} : {}) };
     if (requireNativeFormat) this.preparationFences.set(result, { key: fenceKey, attempt });
     else {
@@ -766,11 +781,13 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
           { reason: "atomic_write_status_not_sealed" },
         );
       }
-      const comparison = context.requireNativeFormat ? (await inspectNativeFrontmatter(this.delegate, current.content, current.bindingFingerprint)).content : current.content;
-      if (context.requireNativeFormat && (await inspectNativeFrontmatter(this.delegate, payload.nextContent, current.bindingFingerprint)).normalized)
+      const asRead = context.requireNativeFormat || context.pluginFrontmatter !== undefined
+        ? await this.asObsidianReads(current.content, payload.nextContent, current.bindingFingerprint) : undefined;
+      // The form the date plugin would leave was sealed with the plan: if Obsidian now writes another, the result could not be verified.
+      if (context.pluginFrontmatter !== undefined && asRead!.next !== withFrontmatter(payload.nextContent, context.pluginFrontmatter))
         throw new McpError(BaseErrorCode.CONFLICT, "The sealed note no longer matches the native frontmatter format.", { reasonCode: "frontmatter_format_changed" });
       validateReplacement(
-        comparison,
+        current.content,
         payload.nextContent,
         "effect",
         effectiveAtomicWriteProtectedFrontmatterKeys(
@@ -778,6 +795,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
           config.mcpProtectedFrontmatterKeys,
         ),
         current.dateManagement?.managed === false ? undefined : effectiveAtomicWriteDateProtection(context.atomicWriteStatus),
+        asRead,
       );
     } catch (error) {
       throw markAtomicWritePreDispatchError(error);
@@ -811,6 +829,7 @@ export type GovernedNoteReplacePlanView = {
   status: ObsidianNoteReplacePlan["status"];
   projection?: ObsidianNoteReplacePlan["projection"];
   frontmatterFormat?: ObsidianNoteReplacePlan["frontmatterFormat"];
+  frontmatterChanges?: ObsidianNoteReplacePlan["frontmatterChanges"];
 };
 
 export class GovernedNoteReplaceRuntime {
@@ -1120,7 +1139,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     if (plan.status === "planned") {
       assertCurrentWritePolicy("apply", plan.path, plan.nextContent);
     }
-    const operation = this.backend.withContext({ kind: "apply", path: plan.path, requireNativeFormat: !!plan.frontmatterFormat }, () =>
+    const operation = this.backend.withContext({ kind: "apply", path: plan.path, requireNativeFormat: !!plan.frontmatterFormat, pluginFrontmatter: plan.pluginFrontmatter }, () =>
       this.adapter.apply(reference, idempotencyKey, completionMode),
     );
     return this.refreshCacheAfterCommit(plan, operation, true);
@@ -1169,8 +1188,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     const keys = effectiveAtomicWriteProtectedFrontmatterKeys(status, config.mcpProtectedFrontmatterKeys);
     const beforeFormat = await inspectNativeFrontmatter(this.backend, before.content, before.bindingFingerprint);
     const format = await inspectNativeFrontmatter(this.backend, input.nextContent, before.bindingFingerprint);
-    rejectNonCanonical(format);
-    validateReplacement(beforeFormat.content, input.nextContent, "plan", keys);
+    validateReplacement(before.content, input.nextContent, "plan", keys, undefined, { current: beforeFormat.content, next: format.content });
     const source = await this.backend.prepareForPlan(path, {
       expectedSource: before,
       requireNativeFormat: true,
@@ -1190,10 +1208,9 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
         if (!value) throw new McpError(BaseErrorCode.CONFLICT, "The date manager returned an unsupported date value.");
         return {op: "set" as const, key, value};
       }));
-      if (operations.length) nextContent = compileFrontmatterPatch(nextContent, operations).nextContent;
-      // The date manager owns these inserted fields; render them using the
-      // same native serializer after preserving the caller's canonical input.
-      nextContent = (await inspectNativeFrontmatter(this.backend, nextContent, source.bindingFingerprint)).content;
+      // The date manager owns these fields: they take Obsidian's own spelling, the caller's other lines keep theirs.
+      if (operations.length) nextContent = compileFrontmatterPatch(nextContent, operations,
+        await this.renderFrontmatterEntries(nextContent, operations, source.bindingFingerprint)).nextContent;
     }
     const result = await this.plan({ ...input, nextContent, idempotencyIdentity: identity,
       frontmatterFormat: { normalization: { applied: false }, typeWarnings: format.warnings },
@@ -1239,7 +1256,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     if (plan.status === "outcome_unknown") {
       assertCurrentWritePolicy("recover", plan.path, plan.nextContent);
     }
-    const operation = this.backend.withContext({ kind: "recover", path: plan.path, requireNativeFormat: !!plan.frontmatterFormat }, () =>
+    const operation = this.backend.withContext({ kind: "recover", path: plan.path, requireNativeFormat: !!plan.frontmatterFormat, pluginFrontmatter: plan.pluginFrontmatter }, () =>
       this.adapter.recover(reference, idempotencyKey, completionMode),
     );
     return this.refreshCacheAfterCommit(plan, operation, true);
@@ -1290,6 +1307,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     return {
       operationId: plan.operationId,
       ...(plan.frontmatterFormat ? { frontmatterFormat: plan.frontmatterFormat } : {}),
+      ...(plan.frontmatterChanges ? { frontmatterChanges: plan.frontmatterChanges } : {}),
       idempotencyKey: plan.idempotencyKey,
       ...(plan.idempotencyIdentity
         ? { idempotencyIdentity: plan.idempotencyIdentity }

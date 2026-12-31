@@ -39,7 +39,7 @@ const expected = [
   "---",
   "# header remains",
   "création: 2026-08-13",
-  'statut: "pause"',
+  'statut: "pause" # targeted inline comment',
   "# separator remains",
   "meta:",
   "  nested: true",
@@ -251,6 +251,31 @@ assert.equal(
   "a grouped insertion range must use a fixed non-secret marker instead of concatenating key names",
 );
 
+// Anchors, quoted keys, neighbouring comments and strings on several lines: only the requested lines change.
+for (const [source, operations, expected] of [
+  ["a: &base 1\n", [{ op: "set", key: "a", value: 2 }], "a: 2\n"],
+  ["title: Mike's note\na: &base 1\n", [{ op: "set", key: "title", value: "replacement" }], 'title: "replacement"\na: &base 1\n'],
+  ['"quoted key": 1\n', [{ op: "set", key: "a", value: 2 }], '"quoted key": 1\na: 2\n'],
+  ["a: 1\n# footer\n", [{ op: "set", key: "b", value: 2 }], "a: 1\nb: 2\n# footer\n"],
+  ["a: 1\n# between\nb: 2\n", [{ op: "delete", key: "a" }], "# between\nb: 2\n"],
+  ["a: 1\n# between\nb: 2\n", [{ op: "delete", key: "b" }], "a: 1\n# between\n"],
+  ["a: 1\n  # indented\nb: 2\n", [{ op: "delete", key: "b" }], "a: 1\n  # indented\n"],
+  ["secret: |-\n  first line\n  # text\nnext: true\n", [{ op: "set", key: "secret", value: "replacement" }], 'secret: "replacement"\nnext: true\n'],
+  ['secret: "first\n  # text"\nnext: true\n', [{ op: "set", key: "secret", value: "replacement" }], 'secret: "replacement"\nnext: true\n'],
+  ["meta:\n  secret: 'first\n    # text'\nnext: true\n", [{ op: "delete", key: "meta" }], "next: true\n"],
+  ['meta: {secret: "first\n  # text"}\nnext: true\n', [{ op: "set", key: "meta", value: { replacement: true } }], 'meta: {"replacement":true}\nnext: true\n'],
+  ["meta:\n  secret: |\n    value\n    # text\nnext: true\n", [{ op: "set", key: "meta", value: { replacement: true } }], 'meta: {"replacement":true}\nnext: true\n'],
+]) {
+  const { nextContent, removedComments } = compileFrontmatterPatch(`---\n${source}---\nbody\n`, operations);
+  assert.equal(nextContent, `---\n${expected}---\nbody\n`);
+  assert.deepEqual(removedComments, [], "text that looks like a comment is not one");
+}
+
+// The written frontmatter is read again: a rendering that says something else than the request is never sealed.
+for (const rendered of ["a: 3\n", "a: 2\nextra: 1\n", "a: 2\nb: 9\n", "a: [\n"])
+  assert.match(errorReason(() => compileFrontmatterPatch("---\na: 1\nb: 2\n---\n", [{ op: "set", key: "a", value: 2 }], { a: rendered })),
+    /^(frontmatter_native_render_invalid|frontmatter_yaml_invalid|duplicate_frontmatter_key)$/u, rendered);
+
 const failures = [
   [
     "frontmatter_missing",
@@ -267,22 +292,7 @@ const failures = [
       ]),
   ],
   [
-    "yaml_anchor_unsupported",
-    () =>
-      compileFrontmatterPatch("---\na: &base 1\n---\n", [
-        { op: "set", key: "a", value: 2 },
-      ]),
-  ],
-  [
-    "yaml_anchor_unsupported",
-    () =>
-      compileFrontmatterPatch(
-        "---\ntitle: Mike's note\na: &base 1\n---\n",
-        [{ op: "set", key: "title", value: "replacement" }],
-      ),
-  ],
-  [
-    "yaml_alias_unsupported",
+    "frontmatter_yaml_invalid",
     () =>
       compileFrontmatterPatch("---\na: 1\nb: *base\n---\n", [
         { op: "set", key: "a", value: 2 },
@@ -301,85 +311,6 @@ const failures = [
       compileFrontmatterPatch("---\na: !custom value\n---\n", [
         { op: "set", key: "a", value: 2 },
       ]),
-  ],
-  [
-    "unsupported_top_level_yaml",
-    () =>
-      compileFrontmatterPatch('---\n"quoted key": 1\n---\n', [
-        { op: "set", key: "a", value: 2 },
-      ]),
-  ],
-  [
-    "ambiguous_trailing_comment",
-    () =>
-      compileFrontmatterPatch(
-        "---\na: 1\n# footer ownership is ambiguous\n---\n",
-        [{ op: "set", key: "b", value: 2 }],
-      ),
-  ],
-  [
-    "ambiguous_delete_comment",
-    () =>
-      compileFrontmatterPatch(
-        "---\na: 1\n# could belong to a or b\nb: 2\n---\n",
-        [{ op: "delete", key: "a" }],
-      ),
-  ],
-  [
-    "ambiguous_delete_comment",
-    () =>
-      compileFrontmatterPatch(
-        "---\na: 1\n# could belong to a or b\nb: 2\n---\n",
-        [{ op: "delete", key: "b" }],
-      ),
-  ],
-  [
-    "ambiguous_delete_comment",
-    () =>
-      compileFrontmatterPatch(
-        "---\na: 1\n  # indented but still ambiguous\nb: 2\n---\n",
-        [{ op: "delete", key: "b" }],
-      ),
-  ],
-  [
-    "target_block_scalar_unsupported",
-    () =>
-      compileFrontmatterPatch(
-        "---\nsecret: |-\n  first line\n  # retained scalar text\nnext: true\n---\nbody\n",
-        [{ op: "set", key: "secret", value: "replacement" }],
-      ),
-  ],
-  [
-    "target_multiline_quoted_scalar_unsupported",
-    () =>
-      compileFrontmatterPatch(
-        '---\nsecret: "first\n  # retained"\nnext: true\n---\nbody\n',
-        [{ op: "set", key: "secret", value: "replacement" }],
-      ),
-  ],
-  [
-    "target_multiline_quoted_scalar_unsupported",
-    () =>
-      compileFrontmatterPatch(
-        "---\nmeta:\n  secret: 'first\n    # retained'\nnext: true\n---\nbody\n",
-        [{ op: "delete", key: "meta" }],
-      ),
-  ],
-  [
-    "target_multiline_quoted_scalar_unsupported",
-    () =>
-      compileFrontmatterPatch(
-        '---\nmeta: {secret: "first\n  # retained"}\nnext: true\n---\nbody\n',
-        [{ op: "set", key: "meta", value: { replacement: true } }],
-      ),
-  ],
-  [
-    "target_block_scalar_unsupported",
-    () =>
-      compileFrontmatterPatch(
-        "---\nmeta:\n  secret: |\n    value\n    # retained scalar text\nnext: true\n---\nbody\n",
-        [{ op: "set", key: "meta", value: { replacement: true } }],
-      ),
   ],
   [
     "frontmatter_key_missing",

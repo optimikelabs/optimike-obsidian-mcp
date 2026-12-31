@@ -26,8 +26,9 @@ hash avant écriture et le contenu privé, puis ne retourne qu’un reçu opaque
 
 Les opérations sont ordonnées et bornées. Regex, cible active, création de
 fichier, ressource non Markdown, frontmatter mal fermé et correspondance
-ambiguë sont refusés avant la création du plan enfant. Un frontmatter existant
-non canonique est normalisé et annoncé, même sans `frontmatterOperations`.
+ambiguë sont refusés avant la création du plan enfant. Un patch du corps
+ne change pas un octet du frontmatter ; ce qu’un plugin de dates actif réécrira est nommé
+dans [`frontmatterChanges`](governed-frontmatter-p1.fr.md#quand-autre-chose-doit-changer).
 Les vraies lignes de tâches Markdown sont
 protégées ; les exemples placés dans un bloc de code fenced restent du texte.
 
@@ -203,11 +204,9 @@ deux politiques d'écriture et la protection des dates s'appliquent. Un échec
 YAML ou un conflit refuse l'ensemble ; aucune moitié du patch n'est appliquée.
 
 La preuve distingue les plages du corps (coordonnées de chaque opération) et
-celles du frontmatter (entrée = sortie du compilateur corps après normalisation
-native annoncée). `composition` lie les hash intermédiaire et final. Hors de
-ces plages et de la normalisation annoncée, les octets sont préservés. Même
-sans cette option, un ancien frontmatter non canonique est normalisé et annoncé
-dans `frontmatterFormat.normalization` ; les écarts de type sont des avertissements.
+celles du frontmatter (entrée = sortie du compilateur corps). `composition` lie les
+hash intermédiaire et final. Hors de ces plages, les octets sont préservés. Les écarts
+de type sont des avertissements.
 
 ## Taille des reçus et diagnostic
 

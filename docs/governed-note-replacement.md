@@ -67,13 +67,13 @@ contract. The server validates the replacement and protected frontmatter,
 seals the target, backend binding, before/after hashes, request digest, key and
 private recovery content, then returns an opaque `planRef`.
 
-The caller's frontmatter must already match Obsidian's native canonical form.
-The Bridge's read-only `frontmatter/format` capability is mandatory and bound
-to its vault identity. A noncanonical input is refused with the closed reason
-`frontmatter_not_obsidian_canonical` and a dedicated `expectedFrontmatter`
-field derived only from the caller's own frontmatter; no body or parser error
-is returned. The caller can resend that form. Type discrepancies are warnings,
-not admission failures. The capability and sealed form are checked again before CAS.
+The caller's frontmatter is written exactly as sent, comments, quotes and lists
+included. Invalid or ambiguous YAML, such as a duplicate key, is refused. The Bridge's
+read-only `frontmatter/format` capability is mandatory and bound to its vault identity.
+With an active date plugin, the plan names in
+[`frontmatterChanges`](governed-frontmatter-p1.md#when-something-else-must-change) what
+the plugin will rewrite, and the sealed form is checked again before CAS. Type
+discrepancies are warnings, not admission failures.
 
 The same key and canonical request return the same plan. Changing the expected
 hash or the replacement requires a new key once a plan exists. Planning creates
@@ -190,7 +190,8 @@ all of these facts are proven:
 - the observed timestamp falls inside the real, at-most-five-minute apply and
   settlement window recorded by the durable attempt;
 - replacing that one observed line with its sealed value makes the whole note
-  byte-identical to the sealed after content.
+  byte-identical to the sealed after content, or to that content with the frontmatter
+  form Obsidian gives it, sealed with the plan and announced in `frontmatterChanges`.
 
 The receipt records both the sealed target SHA-256 and the actual settled
 SHA-256. Any body, YAML, second-line, non-monotonic, out-of-window, unprotected,

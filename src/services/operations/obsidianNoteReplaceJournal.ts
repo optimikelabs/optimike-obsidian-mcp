@@ -69,6 +69,9 @@ export type ObsidianNoteReplacePlan = {
   headlessMarkdown?: import("./headlessMarkdownPlanner.js").HeadlessMarkdownSeal;
   datePreparation?: import("./contract.js").OperationReceipt["datePreparation"];
   frontmatterFormat?: import("./contract.js").OperationReceipt["frontmatterFormat"];
+  frontmatterChanges?: import("./contract.js").OperationReceipt["frontmatterChanges"];
+  /** The header the active date plugin leaves when it writes this note again: Obsidian's own format of the sealed one. */
+  pluginFrontmatter?: string;
   idempotencyIdentity?: string;
   projection?: ObsidianNoteReplaceProjection;
   path: string;

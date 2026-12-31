@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { FrontmatterAssessment } from "../obsidianFrontmatterFormat.js";
+import type { FrontmatterAssessment, FrontmatterChange } from "../obsidianFrontmatterFormat.js";
 
 export const OPERATION_RUNTIME_CONTRACT_VERSION = 1 as const;
 
@@ -58,8 +58,11 @@ export type OperationReceipt = {
     mutationMayHaveApplied: boolean;
   };
   datePreparation?: { kind: "date-manager-before-plan" | "outside-date-management"; message: string; lineEndingsNormalized?: true;
-    frontmatterNormalization?: { applied: true; reason: "date_preparation"; sourceSha256: string; preparedSha256: string } };
+    frontmatterNormalization?: { applied: true; reason: "date_preparation"; sourceSha256: string; preparedSha256: string;
+      reformattedProperties?: Array<{ before: string; after: string }> } };
   frontmatterFormat?: FrontmatterAssessment;
+  /** What the header loses or may lose beyond the requested values, with its text. Absent when nothing is lost. */
+  frontmatterChanges?: FrontmatterChange[];
   /** Headless sealed writes only: what the date policy changed between the
    * submitted content and the content it describes. With `datesSetAt: "apply"`,
    * the date values are set by the application: before it, the sealed preview;

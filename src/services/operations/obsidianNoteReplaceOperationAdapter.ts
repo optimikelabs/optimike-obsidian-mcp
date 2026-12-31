@@ -37,6 +37,7 @@ import {
   type ModifiedTimeSettlementEvidence,
   type ModifiedTimeSettlementPolicy,
 } from "./modifiedTimeSettlement.js";
+import { frontmatterEnvelope, frontmatterLoss, inspectNativeFrontmatter, withFrontmatter } from "../obsidianFrontmatterFormat.js";
 
 const SHA256 = /^[a-f0-9]{64}$/u;
 const DatePluginIdSchema = z.enum([
@@ -243,6 +244,7 @@ export type ObsidianNoteReplacePlanInput = {
   idempotencyKey: string;
   datePreparation?: OperationReceipt["datePreparation"];
   frontmatterFormat?: OperationReceipt["frontmatterFormat"];
+  frontmatterChanges?: OperationReceipt["frontmatterChanges"];
   expectedBeforeSha256?: string;
   expectedBindingFingerprint?: string;
   idempotencyIdentity?: string;
@@ -516,6 +518,7 @@ function planDigest(
   return operationDigest({
     ...(plan.datePreparation ? { datePreparation: plan.datePreparation } : {}),
     ...(plan.frontmatterFormat ? { frontmatterFormat: plan.frontmatterFormat } : {}),
+    ...(plan.frontmatterChanges ? { frontmatterChanges: plan.frontmatterChanges } : {}),
     ...(plan.headlessMarkdown ? { headlessMarkdown: plan.headlessMarkdown } : {}),
     contractVersion: OPERATION_RUNTIME_CONTRACT_VERSION,
     operationKind: profile.operationKind,
@@ -571,6 +574,7 @@ function receipt(
     planDigest: digest,
     ...(plan.datePreparation ? { datePreparation: plan.datePreparation } : {}),
     ...(plan.frontmatterFormat ? { frontmatterFormat: plan.frontmatterFormat } : {}),
+    ...(plan.frontmatterChanges ? { frontmatterChanges: plan.frontmatterChanges } : {}),
     ...(receiptDateRewrite(plan) ? { dateRewrite: receiptDateRewrite(plan) } : {}),
     phase: current.phase,
     outcome: current.outcome,
@@ -625,6 +629,8 @@ function receipt(
                       plan.modifiedTimeSettlementEvidence.pluginId,
                     settlementObservedAt:
                       plan.modifiedTimeSettlementEvidence.observedAt,
+                    ...(plan.modifiedTimeSettlementEvidence.frontmatterRewritten
+                      ? { settlementFrontmatterRewritten: true } : {}),
                     ...(plan.modifiedTimeSettlementEvidence
                       .authorizedFrontmatterFormatKeys
                       ? {
@@ -819,6 +825,10 @@ export class ObsidianNoteReplaceOperationAdapter
       status,
       this.options.modifiedTimeProtectedKeys ?? [],
     );
+    const pluginRewrite = this.profile === NOTE_PROFILE && modifiedTimeSettlementPolicy?.integrations.length
+      ? await this.pluginRewrite(input.nextContent, read.bindingFingerprint) : undefined;
+    const frontmatterChanges = [...(input.frontmatterChanges ?? []), ...(pluginRewrite
+      ? [{ cause: "date_plugin_rewrite" as const, plugins: modifiedTimeSettlementPolicy!.integrations.map(item => item.pluginId), ...pluginRewrite.loss }] : [])];
     // Bind every configured/dynamic protected date/key at admission. Older
     // plans without this sealed list keep their original strict settlement.
     const allowsProjectedFormatting =
@@ -850,6 +860,7 @@ export class ObsidianNoteReplaceOperationAdapter
       beforeSha256: read.sha256,
       afterSha256: finalSha256,
       ...(input.frontmatterFormat ? { frontmatterFormat: input.frontmatterFormat } : {}),
+      ...(pluginRewrite ? { pluginFrontmatter: pluginRewrite.yaml } : {}),
       bindingFingerprint: read.bindingFingerprint,
       ...(input.idempotencyIdentity
         ? { idempotencyIdentity: input.idempotencyIdentity }
@@ -870,6 +881,8 @@ export class ObsidianNoteReplaceOperationAdapter
         requestDigest,
         ...(input.datePreparation ? { datePreparation: input.datePreparation } : {}),
         ...(input.frontmatterFormat ? { frontmatterFormat: input.frontmatterFormat } : {}),
+        ...(frontmatterChanges.length ? { frontmatterChanges } : {}),
+        ...(pluginRewrite ? { pluginFrontmatter: pluginRewrite.yaml } : {}),
         ...(input.idempotencyIdentity
           ? { idempotencyIdentity: input.idempotencyIdentity }
           : {}),
@@ -1561,6 +1574,22 @@ export class ObsidianNoteReplaceOperationAdapter
     return plan;
   }
 
+  /** An active date plugin writes the whole header again through Obsidian, which drops comments and spelling.
+   * That exact form is sealed next to the requested one; undefined when both are the same. */
+  private async pluginRewrite(content: string, bindingFingerprint: string) {
+    if (!this.backend.inspectFrontmatterFormat || !frontmatterEnvelope(content)) return undefined;
+    let format;
+    try {
+      format = await inspectNativeFrontmatter(this.backend as Required<Pick<AtomicWriteBackend, "status" | "inspectFrontmatterFormat">>, content, bindingFingerprint);
+    } catch (error) {
+      // A Bridge without the format capability: only the date line may differ after the write, as before.
+      if (error instanceof McpError && error.details?.reasonCode === "frontmatter_format_capability_missing") return undefined;
+      throw error;
+    }
+    if (!format.normalized) return undefined;
+    return { yaml: frontmatterEnvelope(format.content)!.yaml, loss: frontmatterLoss(content, format.content) };
+  }
+
   private modifiedTimeSettlement(
     plan: ObsidianNoteReplacePlan,
     observedContent: string,
@@ -1579,7 +1608,18 @@ export class ObsidianNoteReplaceOperationAdapter
       applyStartedAtEpochMs: plan.executionStartedAtEpochMs,
       settlementObservedAtEpochMs: (this.options.now ?? Date.now)(),
     };
-    return resolveModifiedTimeSettlement(plan.nextContent, observedContent, plan.modifiedTimeSettlementPolicy, window);
+    const exact = resolveModifiedTimeSettlement(plan.nextContent, observedContent, plan.modifiedTimeSettlementPolicy, window);
+    if (exact || plan.pluginFrontmatter === undefined) return exact;
+    const rewritten = withFrontmatter(plan.nextContent, plan.pluginFrontmatter);
+    const dated = resolveModifiedTimeSettlement(rewritten, observedContent, plan.modifiedTimeSettlementPolicy, window);
+    if (dated) return { ...dated, frontmatterRewritten: true };
+    // The plugin may write the header again and leave the same date (same minute).
+    const integration = plan.modifiedTimeSettlementPolicy.integrations[0];
+    return integration && observedContent === rewritten
+      ? { contractVersion: 1, kind: "modified-time-frontmatter", pluginId: integration.pluginId, propertyName: integration.propertyName,
+        observedSha256: createHash("sha256").update(observedContent, "utf8").digest("hex"),
+        observedAt: new Date(window.settlementObservedAtEpochMs).toISOString(), frontmatterRewritten: true }
+      : undefined;
   }
 
   private async awaitModifiedTimeSettlementObservation(

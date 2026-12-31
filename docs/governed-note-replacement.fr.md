@@ -67,13 +67,13 @@ la cible, l’identité du backend, les empreintes avant/après, le condensat de
 requête, la clé et le contenu privé de récupération, puis renvoie un `planRef`
 opaque.
 
-Le frontmatter fourni doit déjà être au format canonique natif d’Obsidian. La
-capacité de contrôle du Bridge est obligatoire et liée à l’identité du coffre.
-Si la forme diffère, le plan est refusé avec `frontmatter_not_obsidian_canonical`
-et `expectedFrontmatter`, construit uniquement depuis le frontmatter de la
-requête. L’appelant peut le renvoyer ; le corps et les diagnostics du parseur
-ne sont pas exposés. Les écarts de type sont signalés sans refus. La capacité
-et la forme scellée sont revérifiées avant le CAS.
+Le frontmatter fourni est écrit exactement comme il est envoyé, commentaires, guillemets
+et listes compris. Un YAML invalide ou ambigu, comme une clé en double, est refusé. La
+capacité de contrôle du Bridge est obligatoire et liée à l’identité du coffre. Avec un
+plugin de dates actif, le plan nomme dans
+[`frontmatterChanges`](governed-frontmatter-p1.fr.md#quand-autre-chose-doit-changer) ce que
+le plugin réécrira, et la forme scellée est revérifiée avant le CAS. Les écarts de type
+sont signalés sans refus.
 
 La même clé et la même requête canonique retournent le même plan. Changer
 l’empreinte attendue ou le remplacement exige une nouvelle clé dès qu’un plan

@@ -107,7 +107,6 @@ try {
   };
   for (const [kind, initial] of Object.entries(notes)) {
     const name = `${kind}.md`;
-    const canonical = initial.replace("---\n---", "---\n{}\n---");
     const done = ({ plan, result }, expected, label) => {
       assert.equal(plan.planRef !== undefined, true, `${label}: ${JSON.stringify(plan)}`);
       assert.equal(result.outcome, "committed", label);
@@ -116,9 +115,9 @@ try {
       assert.equal(JSON.stringify([plan, result]).includes("datePreparation"), false, `${label}: no date is promised`);
     };
     write(name, initial);
-    done(await patchBody(name), canonical.replace("before", "after"), `text patch, ${kind}`);
+    done(await patchBody(name), initial.replace("before", "after"), `text patch, ${kind}`);
     write(name, initial);
-    done(await replace(name, canonical.replace("before", "replaced")), canonical.replace("before", "replaced"), `replacement, ${kind}`);
+    done(await replace(name, initial.replace("before", "replaced")), initial.replace("before", "replaced"), `replacement, ${kind}`);
     if (initial.includes("status:")) {
       write(name, initial);
       done(await setKey(name, "status", "done"), initial.replace("open", "done"), `property, ${kind}`);
@@ -126,7 +125,7 @@ try {
     // The protected dates stay out of reach, whether the note has them or not.
     write(name, initial);
     const before = writes;
-    const forged = initial.startsWith("---") ? canonical.replace(/\ncréation:.*|\n\{\}/u, "").replace("---\n", "---\ncréation: 2020-01-01\n") : `---\ncréation: 2020-01-01\n---\n${initial}`;
+    const forged = initial.startsWith("---") ? initial.replace(/\ncréation:.*/u, "").replace("---\n", "---\ncréation: 2020-01-01\n") : `---\ncréation: 2020-01-01\n---\n${initial}`;
     const attempts = [await replace(name, forged)];
     if (initial.includes("status:")) attempts.push(await setKey(name, "création", "2020-01-01"), await setKey(name, "modification", "2020-01-01"));
     for (const { plan } of attempts) assert.equal(plan.error?.details.reasonCode, "write_protected_frontmatter_key", `${kind}: ${JSON.stringify(plan)}`);
