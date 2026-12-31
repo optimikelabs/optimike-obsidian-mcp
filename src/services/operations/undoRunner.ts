@@ -10,7 +10,8 @@ import { refuseUndo as refuse } from "./undoRefusal.js";
 import { textSha256, type StoredRun, type UndoStore } from "./undoStore.js";
 import { withCurrentDates, withoutDates } from "./undoText.js";
 
-const LEASE_MS = 60_000;
+/** How long a run stays with a server that died while executing it. */
+const LEASE_MS = 30_000;
 /** A preview older than this describes a vault that has moved on. */
 export const RUN_PLAN_LIFETIME_MS = 24 * 60 * 60 * 1000;
 /** Obsidian finishes repairing links after the rename returns. */
@@ -81,7 +82,8 @@ export class UndoRunner implements StepRunner {
         ...(reasonCode ? { reasonCode } : {}), ...(planRef ? { planRef } : {}) })),
       exactNotes: [...texts.values()].filter(Boolean).length,
       linksRepairedOnly: [...texts].filter(([, exact]) => !exact).map(([path]) => path),
-      nextAction: state === "planned" || state === "in_progress" || state === "stopped" ? "apply" : state === "uncertain" ? "status" : "none",
+      // Calling again is always safe: a step is launched again only once its earlier attempt is proven without effect.
+      nextAction: state === "done" ? "none" : "apply",
     };
   }
 
@@ -203,12 +205,11 @@ export class UndoRunner implements StepRunner {
     return known === "absent" ? { state: "refused", reasonCode: "undo_step_refused", planRef: record.planRef } : known;
   }
 
-  /** `undefined`: the receipt does not settle the step. */
+  /** `undefined`: the receipt does not settle the step. A write still watched for a date plugin says nothing either: a
+   * server that died before its request leaves the same receipt, so the note itself is read. */
   private endOf(receipt: UndoReceipt, record: StepRecord): StepEnd | undefined {
     const planRef = record.planRef ?? receipt.planRef;
     if (receipt.outcome === "committed") return { state: "done", planRef };
-    // The write returned; only a date plugin is still being watched.
-    if (receipt.phase === "applying" && receipt.postflight?.status === "pending") return { state: "done", planRef };
     if (!settledWithoutEffect(receipt.outcome)) return undefined;
     const reason = receipt.refusal?.reasonCode;
     return { state: "refused", planRef, reasonCode: reason ?? (receipt.outcome === "conflict" ? "undo_note_changed" : "undo_step_refused") };

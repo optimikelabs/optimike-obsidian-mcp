@@ -371,6 +371,132 @@ sections.redo = async () => {
   await t.end();
 };
 
+// --- 7. The server dies around each write of an undo: the same call finishes it, and nothing is written twice ------------
+/** `before`: the request never reaches the vault. `after`: it does, its answer is lost. `late`: it reaches it once another server took over. */
+const cuts = async (when, only) => {
+  const t = await setup(`cuts-${when}`);
+  const notes = { "A/Idée.md": "ancien [[Idée]]\n", "B/Loin.md": "[[Idée#^x]]\n" };
+  const undone = {
+    edit: [["obsidian_text_patch", { path: "A/Idée.md", ...patch("ancien", "nouveau") }], ["/notes/cas"]],
+    create: [["obsidian_note_create", { path: "A/Neuve.md", content: "neuve\n" }], ["/note-delete/apply"]],
+    delete: [["obsidian_note_delete", { path: "A/Idée.md", acknowledgeBacklinks: true }], ["/note-create/apply"]],
+    move: [["obsidian_note_move", { sourcePath: "A/Idée.md", destinationPath: "Archives/Neuve.md" }], ["/native-note-move/apply", "/notes/cas", "/notes/cas"]],
+  };
+  for (const [kind, [[family, args], effects]] of Object.entries(undone)) if (only.includes(kind)) for (const [index, route] of effects.entries()) {
+    t.reset(notes, ["Archives"]);
+    t.vault.linkFormat = "absolute"; // So the moved note itself needs its text back too.
+    const before = t.vault.bytes(), receipt = await t.server.write(family, args), label = `${kind}, step ${index}, cut ${when}`;
+    const plan = await t.plan(receipt.planRef);
+    t.vault.effects = [];
+    let seen = 0, release;
+    const held = new Promise((resolve) => { release = resolve; });
+    const reached = new Promise((resolve) => {
+      t.vault[when === "after" ? "after" : "before"] = async (actual) => {
+        if (seen++ !== index) return;
+        assert.equal(actual, route, label);
+        await t.server.kill();
+        resolve();
+        if (when === "late") await held;
+        return when === "late" ? undefined : "drop";
+      };
+    });
+    t.apply(plan).catch(() => {});
+    await reached;
+    await t.start();
+    // The dead server still holds the run for a while: nobody else executes it meanwhile.
+    const waiting = await t.apply(plan);
+    assert.deepEqual([waiting.state, waiting.nextAction], ["in_progress", "status"], label);
+    // Its leases end (30 s, for the run and for the operation it had started).
+    const file = new DatabaseSync(t.server.undoFile), journal = new DatabaseSync(t.server.journal);
+    file.exec("UPDATE runs SET lease_until = 0"); file.close();
+    journal.exec("UPDATE obsidian_note_replace_runtime_leases SET expires_at = '2020-01-01T00:00:00.000Z' WHERE heartbeat_at = (SELECT min(heartbeat_at) FROM obsidian_note_replace_runtime_leases)");
+    journal.close();
+    let view = await t.apply(plan);
+    for (let turn = 0; view.state !== "done" && turn < 40; turn++) {
+      assert.equal(view.nextAction, "apply", label);
+      await wait(200);
+      view = await t.apply(plan);
+    }
+    assert.equal(view.state, "done", `${label}: ${JSON.stringify(view)}`);
+    release();
+    await wait(when === "late" ? 100 : 0);
+    assert.deepEqual(t.vault.bytes(), before, label);
+    assert.deepEqual(t.vault.effects.map((effect) => effect.route), effects, `${label}: each write happened once`);
+  }
+  await t.end();
+};
+for (const when of ["before", "after", "late"]) {
+  sections[`cuts-${when}`] = () => cuts(when, ["edit", "create", "delete"]);
+  sections[`cuts-${when}-move`] = () => cuts(when, ["move"]);
+}
+
+// --- 7 again. Lost answers, two executions at once, Obsidian closed or restarted in the middle ------------------------------
+sections.faults = async () => {
+  const t = await setup("faults");
+  const notes = { "A/Idée.md": "ancien [[Idée]]\n", "B/Loin.md": "[[Idée#^x]]\n" };
+  const effects = ["/native-note-move/apply", "/notes/cas", "/notes/cas"];
+  const prepare = async () => {
+    t.reset(notes, ["Archives"]);
+    t.vault.linkFormat = "absolute";
+    const before = t.vault.bytes(), receipt = await t.server.write("obsidian_note_move", { sourcePath: "A/Idée.md", destinationPath: "Archives/Neuve.md" });
+    const plan = await t.plan(receipt.planRef);
+    t.vault.effects = [];
+    return { before, plan, receipt };
+  };
+  const finish = async (plan) => {
+    let view = await t.apply(plan);
+    for (let turn = 0; view.state !== "done" && turn < 5; turn++) { await wait(300); view = await t.apply(plan); }
+    assert.equal(view.state, "done", JSON.stringify(view));
+  };
+  const at = (index, action) => { let seen = 0; return () => seen++ === index ? action() : undefined; };
+
+  for (const when of ["before", "after"]) for (const index of [0, 1, 2]) {
+    const { before, plan } = await prepare();
+    t.vault[when] = at(index, () => "drop");
+    await finish(plan);
+    assert.deepEqual(t.vault.bytes(), before, `answer ${index} lost ${when}`);
+    assert.deepEqual(t.vault.effects.map((effect) => effect.route), effects, `answer ${index} lost ${when}: each write happened once`);
+  }
+
+  // Twice at the same moment: in one server, then in two servers sharing the files.
+  const twin = await startServer(t.vault, { name: t.name });
+  for (const other of [t.server, twin]) {
+    const { before, plan } = await prepare();
+    t.vault.before = () => wait(100);
+    const both = await Promise.all([t.apply(plan), other.call("obsidian_undo_apply", { planRef: plan.planRef, idempotencyKey: plan.key })]);
+    assert.deepEqual(both.map((view) => view.state).sort(), ["done", "in_progress"]);
+    assert.deepEqual(t.vault.bytes(), before);
+    assert.deepEqual(t.vault.effects.map((effect) => effect.route), effects);
+    // Two previews of the same change, one executed: the other one finds nothing left to do, and writes nothing.
+    assert.equal((await other.call("obsidian_undo_apply", { planRef: plan.planRef, idempotencyKey: plan.key })).state, "done");
+    assert.equal(t.vault.effects.length, effects.length);
+  }
+  const { receipt, plan: first } = await prepare(), late = await t.plan(receipt.planRef);
+  await finish(first);
+  const count = t.vault.effects.length, useless = await t.apply(late);
+  assert.deepEqual([useless.state, useless.steps[0].reasonCode, t.vault.effects.length], ["stopped", "undo_note_missing", count]);
+  await twin.close();
+
+  // Obsidian is closed in the middle of the undo, then opened again: another instance, which knows nothing of the request.
+  for (const [when, index] of [["before", 1], ["after", 1], ["before", 0]]) {
+    t.reset(notes);
+    const other = await t.server.write("obsidian_text_patch", { path: "B/Loin.md", ...patch("x", "y") });
+    const { before, plan } = await prepare();
+    t.vault[when] = at(index, () => { t.vault.closed = true; return "drop"; });
+    const stopped = await t.apply(plan);
+    assert.notEqual(stopped.state, "done");
+    assert.equal(stopped.nextAction, "apply", JSON.stringify(stopped));
+    assert.equal((await t.plan(other.planRef)).error.details.reasonCode, "undo_requires_obsidian");
+    assert.equal((await t.server.call("obsidian_undo_status", {})).isError, false, "the list answers without Obsidian");
+    t.vault.closed = false;
+    t.vault.restart();
+    await finish(plan);
+    assert.deepEqual(t.vault.bytes(), before, `closed ${when} write ${index}`);
+    assert.deepEqual(t.vault.effects.map((effect) => effect.route), effects, `closed ${when} write ${index}: once`);
+  }
+  await t.end();
+};
+
 for (const name of wanted.length ? wanted : Object.keys(sections)) {
   const started = Date.now();
   await sections[name]();

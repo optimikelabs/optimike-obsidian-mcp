@@ -8,7 +8,6 @@ export type UndoReceipt = {
   phase: string;
   outcome: string | null;
   refusal?: { reasonCode: string };
-  postflight?: { status?: string } | null;
   graph_postflight?: string;
 };
 export type NoteText = { content: string; sha256: string };
@@ -28,7 +27,7 @@ export interface UndoEngine {
   recreate(path: string, text: string, dateKeys: readonly string[]): UndoOperation;
   /** Status of any operation of the four families, reconciled with Obsidian. */
   operationStatus(planRef: string): Promise<UndoReceipt>;
-  /** True once the Bridge proved that no attempt of this uncertain operation had or will have an effect. */
+  /** Asked when the vault does not show the effect: true once the Bridge guarantees that no attempt can still produce it. */
   proveAbsent(planRef: string): Promise<boolean>;
   /** Read-only checks of Obsidian itself. Throw its refusal. */
   checkMove(from: string, to: string): Promise<{ paths: string[] }>;

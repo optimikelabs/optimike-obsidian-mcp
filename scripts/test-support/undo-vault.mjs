@@ -40,6 +40,9 @@ export class UndoVault {
   effects = [];
   requests = [];
 
+  /** Obsidian was closed and opened again: receipts and fence start over. `closed` cuts every request. */
+  restart() { this.receipts.clear(); this.fence.dispose(); this.fence = new EffectFence({ requireFence: () => false, registry: { epochs: [] } }); }
+
   set(note, content) {
     this.notes.set(note, content);
     const parts = note.split("/").slice(0, -1);
@@ -253,6 +256,7 @@ export class UndoVault {
       for await (const chunk of req) chunks.push(chunk);
       const text = Buffer.concat(chunks).toString("utf8");
       const send = (status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
+      if (this.closed) return req.socket.destroy();
       try {
         const json = /json/u.test(req.headers["content-type"] ?? "");
         const result = await this.route(req.method, new URL(req.url, "http://127.0.0.1"), text && json ? JSON.parse(text) : text);

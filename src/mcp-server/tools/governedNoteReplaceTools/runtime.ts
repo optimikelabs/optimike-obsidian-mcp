@@ -1307,7 +1307,9 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
       }),
       proveAbsent: async (planRef) => {
         const closed = await this.closure.closeOperation(planRef, { dryRun: false, reasonCode: "operator_review" });
-        const proven = ["closed", "already_closed"].includes(closed.result) && (closed.evidence as { priorEffect?: unknown } | undefined)?.priorEffect === "none";
+        // `unknown`: Obsidian restarted since, so nothing can still arrive; the caller has just read that nothing did.
+        const prior = (closed.evidence as { priorEffect?: unknown } | undefined)?.priorEffect;
+        const proven = ["closed", "already_closed"].includes(closed.result) && (prior === "none" || prior === "unknown");
         if (proven) this.undoRecorder?.settled(planRef.slice(planRef.lastIndexOf(":") + 1), "not_applied");
         return proven;
       },
