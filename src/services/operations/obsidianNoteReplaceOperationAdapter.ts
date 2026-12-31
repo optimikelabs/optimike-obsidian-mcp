@@ -541,6 +541,18 @@ function planDigest(
 
 export type SettlementCompletionMode = "deferred" | "verified";
 
+/** Epochs seen for operations whose completion is still awaited. */
+const observedCompletionEpochs = new Map<string, string>();
+const CURRENT_COMPLETION_ADD_ON = 3;
+/** The add-on for Frontmatter Date Manager writes its version in its epoch, a version 8 UUID. A random UUID comes from an earlier one. */
+function completionAddOnNotice(plan: ObsidianNoteReplacePlan): Pick<OperationReceipt["postflight"], "completionAddOn"> {
+  const proved = plan.effectProof?.kind === "fdm-completion-v1" ? plan.effectProof.details?.epoch : undefined;
+  const epoch = typeof proved === "string" ? proved : observedCompletionEpochs.get(plan.operationId);
+  if (!epoch || (epoch[14] === "8" && Number.parseInt(epoch.slice(15, 18), 16) >= CURRENT_COMPLETION_ADD_ON)) return {};
+  return { completionAddOn: { state: "outdated",
+    message: "Le module de fin de traitement installé dans Frontmatter Date Manager est ancien : une modification de propriété seule peut rester en attente cinq minutes. Demandez au propriétaire du coffre de le remplacer : node scripts/install-fdm-completion.mjs install (docs/fdm-completion.md)." } };
+}
+
 function receipt(
   profile: AtomicResourceProfile,
   plan: ObsidianNoteReplacePlan,
@@ -661,6 +673,7 @@ function receipt(
             : terminal
               ? "unverified"
               : "not_started",
+      ...completionAddOnNotice(plan),
     },
     admittedAt: plan.createdAt,
     updatedAt: plan.updatedAt,
@@ -1468,6 +1481,10 @@ export class ObsidianNoteReplaceOperationAdapter
       try {
         const read = ReadSchema.parse(await this.backend.read({contractVersion: 1, path: plan.path, completionToken: token}));
         if (!sameBackendTarget(plan, read) || read.sha256 !== createHash('sha256').update(read.content, 'utf8').digest('hex')) return plan;
+        if (read.completion?.token === token) {
+          observedCompletionEpochs.set(plan.operationId, read.completion.epoch);
+          if (observedCompletionEpochs.size > 512) observedCompletionEpochs.delete(observedCompletionEpochs.keys().next().value!);
+        }
         // A known outstanding effect never becomes safe merely because the old delay elapsed.
         if (read.completion?.token === token && read.completion.state === 'pending') return plan;
         if (read.completion?.token === token && read.completion.state === 'complete') completionRead = read;

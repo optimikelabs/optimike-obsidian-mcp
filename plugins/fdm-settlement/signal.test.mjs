@@ -87,4 +87,9 @@ test('only initial modify debounce on a live checkpoint is shortened; proof/canc
   assert.equal(f.api.modifyDebounceMs(f.file),2000);
   f.api.begin(f.file.path);f.cleanup.forEach(fn=>fn());assert.equal(f.api.modifyDebounceMs(f.file),2000);
 });
-
+test('the epoch carries the version of the add-on, and changes at each load',()=>{
+  const {api}=fixture();
+  assert.equal(api.version,3);
+  assert.match(api.epoch,/^[0-9a-f]{8}-[0-9a-f]{4}-8003-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(api.epoch,fixture().api.epoch);
+});

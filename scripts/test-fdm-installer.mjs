@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { runFdmInstaller, buildFdmCompletionPatch } from './install-fdm-completion.mjs';
@@ -33,4 +34,53 @@ test('installer requires explicit scope and rejects ambiguous or incomplete CLI 
     assert.throws(() => runFdmInstaller(args), assert.AssertionError);
   }
   assert.throws(() => runFdmInstaller(['rollback', '--receipt', 'not-read-without-apply']), /Rollback requires/);
+});
+
+test('installer replaces an earlier add-on without its receipt, and gives back what it found when it fails', () => {
+  const temp = temporary(), sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+  try {
+    const vault = path.join(temp, 'vault'), dir = path.join(vault, '.obsidian/plugins/frontmatter-date-manager'), backups = path.join(temp, 'backups');
+    mkdirSync(dir, { recursive: true });
+    const main = path.join(dir, 'main.js'), data = path.join(dir, 'data.json');
+    writeFileSync(path.join(dir, 'manifest.json'), '{"version":"1.6.0"}');
+    const original = Buffer.from(['class Plugin {', '  async onload() {', '    await this.loadSettings();', '    this.setupOnEditHandler();', '  }', '  onModify(file) {',
+      '        const timer = setTimeout(() => {', '        }, MODIFY_DEBOUNCE_MS);', '        this.modifyTimers.set(file.path, timer);', '  }', '}', '// été', ''].join('\r\n'));
+    const audited = { originalSha256: sha256(original) }, signal = readFileSync(new URL('../plugins/fdm-settlement/signal.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const addOn = change => buildFdmCompletionPatch(original, { ...audited, signal: change(signal.replace('export function', 'function')) });
+    const second = addOn(text => text.replace(/^  const version = 3;\n/mu, '').replace(' version, epoch,', ' epoch,'));
+    const install = (test = {}) => runFdmInstaller(['install', '--vault', vault, '--backup-root', backups, '--apply', '--confirm-obsidian-closed'], { ...audited, ...test });
+    const plan = () => runFdmInstaller(['plan', '--vault', vault], audited);
+
+    // The settings changed since the first installation, whose receipt is gone.
+    writeFileSync(main, second); writeFileSync(data, '{"changed":true}');
+    assert.deepEqual([plan().state, plan().replacesAddOnVersion, plan().addOnVersion], ['planned', 2, 3]);
+    assert.ok(readFileSync(main).equals(second)); assert.deepEqual(readdirSync(temp), ['vault']);
+
+    // Every failure after the write gives back the add-on that was there, and says so.
+    for (const afterWrite of [() => { throw new Error('disk'); }, () => writeFileSync(data, '{"changed":"again"}')]) {
+      assert.throws(() => install({ afterWrite }), /main\.js is back to its previous state/);
+      assert.ok(readFileSync(main).equals(second));
+    }
+    // A file replaced by another program meanwhile is left as found.
+    assert.throws(() => install({ afterWrite: () => writeFileSync(main, 'other') }), /left as found/);
+    assert.equal(readFileSync(main, 'utf8'), 'other');
+    writeFileSync(main, second);
+
+    const done = install(), folder = path.dirname(done.receipt);
+    assert.equal(done.state, 'committed'); assert.equal(done.replacesAddOnVersion, 2);
+    assert.ok(readFileSync(main).equals(addOn(text => text)));
+    assert.ok(readFileSync(path.join(folder, 'main.previous.js')).equals(second)); assert.ok(readFileSync(path.join(folder, 'main.before.js')).equals(original));
+    const kept = readdirSync(backups).length;
+    assert.equal(install().state, 'current'); assert.equal(readdirSync(backups).length, kept);
+    assert.equal(runFdmInstaller(['rollback', '--receipt', done.receipt, '--apply', '--confirm-obsidian-closed'], audited).state, 'rolled_back');
+    assert.ok(readFileSync(main).equals(original));
+
+    // A newer add-on, or any other change to the file, is refused before a backup is made.
+    for (const [bytes, reason] of [[addOn(text => text.replace('const version = 3;', 'const version = 4;')), /newer than this package/],
+      [Buffer.concat([Buffer.from('// mine\r\n'), second]), /Unknown FDM build/]]) {
+      writeFileSync(main, bytes);
+      assert.throws(() => install(), reason);
+      assert.ok(readFileSync(main).equals(bytes)); assert.equal(readdirSync(backups).length, kept);
+    }
+  } finally { rmSync(temp, { recursive: true, force: true }); }
 });

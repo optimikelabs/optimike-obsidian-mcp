@@ -50,6 +50,8 @@ export type OperationReceipt = {
       | "verified"
       | "compensated"
       | "unverified";
+    /** The optional completion add-on installed in Frontmatter Date Manager is older than this server expects. */
+    completionAddOn?: { state: "outdated"; message: string };
   };
   refusal?: {
     observedVaultPath?: string;
