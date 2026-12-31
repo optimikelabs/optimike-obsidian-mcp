@@ -38,6 +38,7 @@ export const EARLIER_CHANGES_LOST = "The file of previous texts was damaged and 
 /** Keeps the replaced texts. The store is opened again after a failure, so a passing problem heals by itself. */
 export class UndoRecorder implements ChangeRecorder {
   private opened: UndoStore | undefined;
+  private lossesTold = 0;
   private closed = false;
   private readonly purge: NodeJS.Timeout | undefined;
   readonly enabled: boolean;
@@ -56,6 +57,22 @@ export class UndoRecorder implements ChangeRecorder {
     return this.opened ??= new UndoStore(this.file, this.options);
   }
 
+  /** For the runtime status, which never gives a path. */
+  get summary(): string {
+    const { retentionDays, maxBytes } = this.options;
+    return this.enabled
+      ? `Previous texts of changed notes, deleted ones included, are kept ${retentionDays} days for undo (${Math.round(maxBytes / 1024 / 1024)} MB at most): compressed, not encrypted, outside the vault, next to the operation journal. The server prints the file at startup. MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0 keeps none and erases them.`
+      : "No previous text is kept for undo (MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0).";
+  }
+  /** For the person who starts the server, on stderr. */
+  get startupLine(): string | undefined {
+    return this.enabled ? `Undo: previous texts of changed notes are kept ${this.options.retentionDays} days, not encrypted, in ${this.file}` : undefined;
+  }
+
+  /** What the next successful write must say, once: a damaged file was left since the last answer. */
+  get untoldLoss(): string | undefined { return (this.opened?.replacements ?? 0) > this.lossesTold ? EARLIER_CHANGES_LOST : undefined; }
+  lossTold(): void { this.lossesTold = this.opened?.replacements ?? 0; }
+
   isDenied(path: string): boolean { return this.denied(path); }
 
   prepare(change: PreparedChange, images: readonly ChangeImage[]): void {
@@ -72,6 +89,7 @@ export class UndoRecorder implements ChangeRecorder {
       }, images.filter((image) => !this.denied(image.path)));
     } catch (error) {
       this.warn("undoCapture", error);
+      if (undoCaptureFailure(error)) throw error;
       throw new McpError(BaseErrorCode.FORBIDDEN, CAPTURE_MESSAGE, { reasonCode: UNDO_CAPTURE_FAILED, mutationMayHaveApplied: false });
     }
     if (trace) trace.recorded = true;
@@ -89,7 +107,6 @@ export class UndoRecorder implements ChangeRecorder {
       this.store.putOther({
         operationId: reference ?? randomUUID(), changeRef: reference ?? null, kind: "other", tool, path: null, newPath: null,
         otherPaths: paths.filter((path) => !this.denied(path)).slice(0, 50), connection: changeTrace.getStore()?.connection ?? null,
-      if (undoCaptureFailure(error)) throw error;
         client: null, runId: null, runIndex: null, outcome, binding: null, dateKeys: [], afterUndatedSha256: null,
         unavailableReason: "undo_not_recorded",
       });

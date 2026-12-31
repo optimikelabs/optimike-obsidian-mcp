@@ -1,7 +1,7 @@
 import { maskedLinksSha256 } from "./linkForms.js";
 import { MOVE_BATCH_PREFIX, RUN_PREFIXES, UNDO_CONTRACT_VERSION, UNDO_PREFIX, type RunView, type Step, type UndoReasonCode } from "./undoContract.js";
 import { isUnavailable, reasonOf, type UndoEngine } from "./undoEngine.js";
-import type { UndoRecorder } from "./undoRecorder.js";
+import { EARLIER_CHANGES_LOST, type UndoRecorder } from "./undoRecorder.js";
 import { refuseUndo as refuse, type UndoFacts } from "./undoRefusal.js";
 import { RUN_PLAN_LIFETIME_MS, unchangedSince, UndoRunner } from "./undoRunner.js";
 import type { StoredChange, StoredRun, UndoStore } from "./undoStore.js";
@@ -58,7 +58,7 @@ export class UndoService {
     return run.state === "done" || this.store.changesOfRun(run.runId).some((change) => change.outcome === "committed");
   }
 
-  list(input: { path?: string; limit?: number }, connection: string | undefined): { contractVersion: 1; changes: ChangeView[]; truncated: boolean; nextAction: string } {
+  list(input: { path?: string; limit?: number }, connection: string | undefined): { contractVersion: 1; changes: ChangeView[]; truncated: boolean; nextAction: string; undoNotice?: string } {
     const limit = input.limit ?? 10, views: ChangeView[] = [], seen = new Set<string>();
     let truncated = false, mineBeyond = false;
     for (const change of this.store.changes()) {
@@ -86,7 +86,7 @@ export class UndoService {
         undoneBy: undone ? UNDO_PREFIX + undone.runId : null, undoOf: run?.changeRef ?? null });
     }
     const mine = views.filter((view) => view.thisConnection && view.undoneBy === null);
-    return { contractVersion: UNDO_CONTRACT_VERSION, changes: views, truncated, nextAction: views.length === 0 ? "none"
+    return { contractVersion: UNDO_CONTRACT_VERSION, changes: views, truncated, ...(this.store.earlierLost ? { undoNotice: EARLIER_CHANGES_LOST } : {}), nextAction: views.length === 0 ? "none"
       : mine.length === 1 && !mineBeyond && mine[0].undo.state === "kept" ? "obsidian_undo_plan" : "ask_person" };
   }
 

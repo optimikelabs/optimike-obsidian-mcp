@@ -31,7 +31,8 @@ type StepRecord = {
 };
 type StepEnd = Pick<StepRecord, "state" | "reasonCode" | "exact" | "planRef">;
 class TakenOver extends Error {}
-
+/** One call of `run`: how it records its steps, and whether it sent anything to the vault. */
+type Execution = { save(): void; sent: boolean };
 
 /** Reason codes of the launched operations that have an undo wording. */
 const REASONS: Readonly<Record<string, string>> = {
@@ -128,17 +129,19 @@ export class UndoRunner implements StepRunner {
     const started = this.now();
     const renewal = setInterval(() => { try { this.store().claimRun(runId, this.owner, LEASE_MS); } catch { /* Tried again. */ } }, LEASE_MS / 4);
     renewal.unref?.();
+    let steps: StepRecord[] = [];
+    const execution: Execution = { save: () => save("in_progress"), sent: false };
+    const save = (state: RunState) => {
+      if (!this.store().saveRun(runId, this.owner, JSON.stringify(steps), state, LEASE_MS)) throw new TakenOver();
+    };
     try {
       run = this.require(runId);
-      const steps = JSON.parse(run.steps) as StepRecord[];
-      const save = (state: RunState) => {
-        if (!this.store().saveRun(runId, this.owner, JSON.stringify(steps), state, LEASE_MS)) throw new TakenOver();
-      };
+      steps = JSON.parse(run.steps) as StepRecord[];
       let state: RunState = "in_progress";
       for (const [index, record] of steps.entries()) {
         if (record.state === "done") continue;
         if (this.now() - started > budgetMs) return this.viewOf({ ...run, steps: JSON.stringify(steps), state: "in_progress" });
-        const end = await runTrace.run({ runId, index }, () => this.execute(runId, index, steps, () => save("in_progress")));
+        const end = await runTrace.run({ runId, index }, () => this.execute(runId, index, steps, execution));
         Object.assign(record, { reasonCode: undefined }, end);
         if (end.state === "done") { save("in_progress"); continue; }
         state = end.state === "uncertain" ? "uncertain" : "stopped";
@@ -149,10 +152,19 @@ export class UndoRunner implements StepRunner {
       save(state);
       return this.viewOf(this.require(runId));
     } catch (error) {
-      if (!(error instanceof TakenOver)) throw error;
+      let stored: StoredRun | undefined;
+      try { stored = this.store().getRun(runId); } catch { /* A full disk, or a file held by another program. */ }
       // Another server continues this undo, and this one may already have written: say what is recorded, not "nothing".
-      const view = this.viewOf(this.require(runId));
-      return view.state === "done" ? view : { ...view, state: "in_progress", nextAction: "status" };
+      if (error instanceof TakenOver && stored) {
+        const view = this.viewOf(stored);
+        return view.state === "done" ? view : { ...view, state: "in_progress", nextAction: "status" };
+      }
+      if (!execution.sent) return error instanceof TakenOver ? refuse("undo_plan_unavailable") : Promise.reject(error);
+      // This call wrote, and can no longer record it: only its own memory says how far it went.
+      for (const record of steps) if (record.state === "running") Object.assign(record, { state: "uncertain", reasonCode: "undo_step_uncertain" });
+      const state = steps.every((record) => record.state === "done") ? "done" : "uncertain";
+      const view = this.viewOf({ ...run, steps: JSON.stringify(steps), state });
+      return stored || state === "done" ? view : { ...view, nextAction: "none" };
     } finally {
       clearInterval(renewal);
       this.active.delete(runId);
@@ -160,7 +172,7 @@ export class UndoRunner implements StepRunner {
     }
   }
 
-  private async execute(runId: string, index: number, steps: StepRecord[], save: () => void): Promise<StepEnd> {
+  private async execute(runId: string, index: number, steps: StepRecord[], execution: Execution): Promise<StepEnd> {
     const record = steps[index];
     if (record.planRef && ["running", "uncertain"].includes(record.state)) {
       const known = await this.reconcile(record);
@@ -176,7 +188,7 @@ export class UndoRunner implements StepRunner {
       try { prepared = await this.prepare(record.step, steps); }
       catch (error) { return this.refused(error, record); }
       if (!("operation" in prepared)) return prepared;
-      const end = await this.launch(runId, index, record, prepared.operation, save);
+      const end = await this.launch(runId, index, record, prepared.operation, execution);
       if (end.state === "done" && prepared.exact !== undefined) end.exact = prepared.exact;
       // The note moved between the reading and the write (a date plugin, an editor): judge the new text again.
       if (!["restore_text", "trash"].includes(record.step.type) || end.reasonCode !== "undo_note_changed" || retry >= CONFLICT_RETRIES) return end;
@@ -191,15 +203,16 @@ export class UndoRunner implements StepRunner {
     return { state: "refused", reasonCode: publicReason(reasonOf(error)), planRef: record.planRef };
   }
 
-  private async launch(runId: string, index: number, record: StepRecord, operation: UndoOperation, save: () => void): Promise<StepEnd> {
+  private async launch(runId: string, index: number, record: StepRecord, operation: UndoOperation, execution: Execution): Promise<StepEnd> {
     const key = `undo:${runId}:${index}:${record.attempt}`;
     record.state = "running";
-    save();
+    execution.save();
     let receipt: UndoReceipt;
     try { receipt = await operation.plan(key); }
     catch (error) { return this.refused(error, record); } // A plan writes nothing, and an earlier one of this key would have answered.
     record.planRef = receipt.planRef;
-    save();
+    execution.save();
+    execution.sent = true;
     try { receipt = await operation.apply(receipt.planRef, key); }
     catch (error) {
       try { receipt = await this.engine.operationStatus(receipt.planRef); }
