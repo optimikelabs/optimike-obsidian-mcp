@@ -80,7 +80,7 @@ import { NATIVE_MOVE_PREFIX, isCanvasPath, verifyNativeMovePreflight } from "../
 import type { EffectFenceResolveRequest } from "../../../services/obsidianRestAPI/types.js";
 import type { OperationReceipt } from "../../../services/operations/contract.js";
 import { UndoCapture, undoFileOf, UndoRecorder } from "../../../services/operations/undoRecorder.js";
-import { textSha256 } from "../../../services/operations/undoStore.js";
+import { sealsText, textSha256 } from "../../../services/operations/undoStore.js";
 import { resolveLinksThroughBridge, type UndoEngine, type UndoReceipt } from "../../../services/operations/undoEngine.js";
 import { NoteMoveBatch } from "../../../services/operations/noteMoveBatch.js";
 import { UndoRunner } from "../../../services/operations/undoRunner.js";
@@ -1288,8 +1288,10 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
           const { content, sha256 } = isCanvasPath(path) && moves.readCanvas ? await moves.readCanvas(path) : await this.backend.read({ contractVersion: 1, path });
           return { content, sha256 };
         } catch (error) {
-          if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) return undefined;
-          throw error;
+          if (!(error instanceof McpError) || error.code !== BaseErrorCode.NOT_FOUND) throw error;
+          if (["resource_not_found", "note_not_found"].includes(String(error.details?.reasonCode))) return undefined;
+          // Local REST API answers 404 by itself while the Bridge is not loaded: this says nothing about the note.
+          throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The Atomic Write Bridge does not answer.");
         }
       },
       restoreText: ({ path, text, expectedSha256 }) => ({
@@ -1306,8 +1308,14 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
         plan: (idempotencyKey) => move.plan({ sourcePath: from, destinationPath: to, idempotencyKey }),
         apply: (planRef, key) => move.apply(planRef, key),
       }),
-      trash: (path) => ({
-        plan: (idempotencyKey) => trash.plan({ path, acknowledgeBacklinks: true, idempotencyKey }),
+      trash: (path, text) => ({
+        plan: async (idempotencyKey) => {
+          const receipt = await trash.plan({ path, acknowledgeBacklinks: true, idempotencyKey });
+          // Someone wrote between the check and this seal: their text must not go to the trash.
+          if (!sealsText(receipt.beforeProof.sha256, text))
+            throw new McpError(BaseErrorCode.CONFLICT, "The note changed before its deletion was sealed.", { reasonCode: "undo_note_changed" });
+          return receipt;
+        },
         apply: (planRef, key) => trash.apply(planRef, key),
       }),
       recreate: (path, content, dateKeys) => ({

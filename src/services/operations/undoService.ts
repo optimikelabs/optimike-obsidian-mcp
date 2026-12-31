@@ -1,7 +1,7 @@
 import { maskedLinksSha256 } from "./linkForms.js";
 import { MOVE_BATCH_PREFIX, RUN_PREFIXES, UNDO_CONTRACT_VERSION, UNDO_PREFIX, type RunView, type Step, type UndoReasonCode } from "./undoContract.js";
 import { isUnavailable, reasonOf, type UndoEngine } from "./undoEngine.js";
-import type { UndoRecorder } from "./undoRecorder.js";
+import { EARLIER_CHANGES_LOST, type UndoRecorder } from "./undoRecorder.js";
 import { refuseUndo as refuse, type UndoFacts } from "./undoRefusal.js";
 import { RUN_PLAN_LIFETIME_MS, unchangedSince, UndoRunner } from "./undoRunner.js";
 import type { StoredChange, StoredRun, UndoStore } from "./undoStore.js";
@@ -65,9 +65,9 @@ export class UndoService {
     return run.state === "done" || this.store.changesOfRun(run.runId).some((change) => change.outcome === "committed");
   }
 
-  list(input: { path?: string; limit?: number }, connection: string | undefined): { contractVersion: 1; changes: ChangeView[]; truncated: boolean; nextAction: string } {
+  list(input: { path?: string; limit?: number }, connection: string | undefined): { contractVersion: 1; changes: ChangeView[]; truncated: boolean; nextAction: string; undoNotice?: string } {
     const limit = input.limit ?? 10, views: ChangeView[] = [], seen = new Set<string>();
-    let truncated = false;
+    let truncated = false, mineBeyond = false;
     for (const change of this.store.changes()) {
       if (change.outcome === "not_applied" || (change.runId !== null && seen.has(change.runId))) continue;
       const run = change.runId === null ? undefined : this.store.getRun(change.runId);
@@ -75,18 +75,26 @@ export class UndoService {
       const members = run ? this.store.changesOfRun(run.runId).filter((item) => item.outcome !== "not_applied") : [change];
       const paths = unique(members.flatMap(pathsOf));
       if (paths.some((path) => this.recorder.isDenied(path)) || (input.path !== undefined && !paths.includes(input.path))) continue;
-      if (views.length === limit) { truncated = true; break; }
       const changeRef = run ? RUN_PREFIXES[run.kind] + run.runId : change.changeRef;
+      const thisConnection = connection !== undefined && members.some((item) => item.connection === connection);
+      if (views.length === limit) {
+        truncated = true;
+        // A second candidate left out of the page still makes the request ambiguous.
+        if (thisConnection && (changeRef === null || !this.undoneBy(changeRef))) mineBeyond = true;
+        if (mineBeyond || connection === undefined) break;
+        continue;
+      }
       const reasonCode = members.map((item) => this.unavailable(item)).find((reason) => reason !== undefined);
       const undone = changeRef === null ? undefined : this.undoneBy(changeRef);
       views.push({ changeRef: change.kind === "other" ? null : changeRef, kind: run ? run.kind === "undo" ? "undo" : "moves" : change.kind, tool: run?.kind === "undo" ? "obsidian_undo" : change.tool,
         paths: paths.slice(0, 20), noteCount: run ? unique(members.map((item) => item.path)).length : change.kind === "other" ? paths.length : 1,
-        at: new Date(change.at).toISOString(), thisConnection: connection !== undefined && members.some((item) => item.connection === connection),
+        at: new Date(change.at).toISOString(), thisConnection,
         undo: reasonCode ? { state: "unavailable", reasonCode } : { state: "kept" },
         undoneBy: undone ? UNDO_PREFIX + undone.runId : null, undoOf: run?.changeRef ?? null, ...(run?.kind === "moves" && run.state !== "done" && !undone ? { unfinished: true as const } : {}) });
     }
     const mine = views.filter((view) => view.thisConnection && view.undoneBy === null);
-    return { contractVersion: UNDO_CONTRACT_VERSION, changes: views, truncated, nextAction: views.length === 0 ? "none" : mine.length === 1 ? "obsidian_undo_plan" : "ask_person" };
+    return { contractVersion: UNDO_CONTRACT_VERSION, changes: views, truncated, ...(this.store.earlierLost ? { undoNotice: EARLIER_CHANGES_LOST } : {}), nextAction: views.length === 0 ? "none"
+      : mine.length === 1 && !mineBeyond && mine[0].undo.state === "kept" ? "obsidian_undo_plan" : "ask_person" };
   }
 
   private unavailable(change: StoredChange): string | undefined {

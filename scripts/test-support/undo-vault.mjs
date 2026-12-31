@@ -17,6 +17,8 @@ const { createPolicyDigest } = await import("../../dist/services/noteCreateContr
 export const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 const PREFIX = "/extensions/obsidian-atomic-write-bridge";
 const LINK = /\[\[([^\[\]|#\n]+)((?:#[^\[\]|\n]*)?)((?:\|[^\[\]\n]*)?)\]\]/gu;
+/** `Vault.read`, which deletions and moves hash, drops one leading BOM; `/notes/read` keeps it. */
+const decoded = (text) => text.replace(/^\uFEFF/u, "");
 const bare = (note) => note.replace(/\.md$/u, "");
 const refuse = (status, code, reasonCode = code) => { throw Object.assign(new Error(code), { status, code, reasonCode }); };
 
@@ -72,7 +74,7 @@ export class UndoVault {
   semantic(note) {
     const links = this.links(note), unresolved = new Map();
     for (const link of links) if (!link.to) unresolved.set(link.target, (unresolved.get(link.target) ?? 0) + 1);
-    return { path: note, sha256: sha256(this.notes.get(note)), backlinks: this.backlinks(note),
+    return { path: note, sha256: sha256(decoded(this.notes.get(note))), backlinks: this.backlinks(note),
       references: links.map((link) => ({ kind: "link", targetPath: link.to, unresolvedPath: link.to ? null : link.target, subpath: link.subpath,
         anchor: link.subpath ? "valid:heading" : "not_requested" })),
       unresolved: [...unresolved].map(([linkText, count]) => ({ linkText, count })) };
@@ -202,8 +204,8 @@ export class UndoVault {
     });
     if (route === "/note-delete/preflight") {
       if (!this.allow.delete) refuse(400, "note_deletes_disabled", "note_delete_disabled");
-      const content = this.notes.get(body.path);
-      if (content === undefined) refuse(400, "note_not_found");
+      if (!this.notes.has(body.path)) refuse(400, "note_not_found");
+      const content = decoded(this.notes.get(body.path));
       try {
         return sealNoteDelete({ bindingFingerprint: sha256(this.binding + "delete"), path: body.path, sha256: sha256(content), byteLength: Buffer.byteLength(content),
           backlinks: this.backlinks(body.path), acknowledgeBacklinks: body.acknowledgeBacklinks, trashOption: this.trashOption });
@@ -213,8 +215,8 @@ export class UndoVault {
       const move = route.startsWith("/native"), common = { contractVersion: 1, operationId: body.operationId, bindingFingerprint: body.bindingFingerprint,
         preconditionDigest: body.preconditionDigest, replayAllowed: false };
       const seal = () => move ? this.preflightMove(body.sourcePath, body.destinationPath)
-        : sealNoteDelete({ bindingFingerprint: body.bindingFingerprint, path: body.path, sha256: sha256(this.notes.get(body.path)),
-          byteLength: Buffer.byteLength(this.notes.get(body.path)), backlinks: this.backlinks(body.path), acknowledgeBacklinks: true, trashOption: this.trashOption });
+        : sealNoteDelete({ bindingFingerprint: body.bindingFingerprint, path: body.path, sha256: sha256(decoded(this.notes.get(body.path))),
+          byteLength: Buffer.byteLength(decoded(this.notes.get(body.path))), backlinks: this.backlinks(body.path), acknowledgeBacklinks: true, trashOption: this.trashOption });
       let plan;
       try { plan = seal(); } catch { /* below */ }
       if (!plan || (move && plan.preconditionDigest !== body.preconditionDigest) || (!move && !this.allow.delete)) {
@@ -226,7 +228,7 @@ export class UndoVault {
       let result;
       if (move) {
         this.rename(body.sourcePath, body.destinationPath);
-        result = { ...common, outcome: "committed", reason: "native_rename_returned", afterSha256: sha256(this.notes.get(body.destinationPath)),
+        result = { ...common, outcome: "committed", reason: "native_rename_returned", afterSha256: sha256(decoded(this.notes.get(body.destinationPath))),
           graphPostflight: "verified", observedGraphDigest: plan.expectedGraphDigest, scope: "sealed_neighborhood_only" };
       } else {
         this.trash.push({ path: body.path, content: this.notes.get(body.path) });

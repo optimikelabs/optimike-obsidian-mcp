@@ -32,7 +32,7 @@ import {
   type ObsidianNoteReplacePlan,
   type ObsidianNoteReplaceProjection,
 } from "./obsidianNoteReplaceJournal.js";
-import { UNDO_CAPTURE_FAILED, undoCaptureRefusal } from "./undoRecorder.js";
+import { undoCaptureFailure, undoCaptureRefusal } from "./undoRecorder.js";
 import {
   resolveModifiedTimeSettlement,
   type ModifiedTimeSettlementEvidence,
@@ -1301,11 +1301,12 @@ export class ObsidianNoteReplaceOperationAdapter
           executionAttemptId,
         );
       }
-      if (!casDispatched && error instanceof McpError && error.details?.reasonCode === UNDO_CAPTURE_FAILED) {
+      const unkept = casDispatched ? undefined : undoCaptureFailure(error);
+      if (unkept) {
         // An earlier uncertain attempt may have written: this refusal then settles nothing.
         return recoveredFromUnknown
-          ? this.uncertain(plan, UNDO_CAPTURE_FAILED, executionAttemptId)
-          : this.transitionOrReload(plan, ["applying"], "rejected", UNDO_CAPTURE_FAILED, executionAttemptId);
+          ? this.uncertain(plan, unkept, executionAttemptId)
+          : this.transitionOrReload(plan, ["applying"], "rejected", unkept, executionAttemptId);
       }
       const rejected =
         error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN;

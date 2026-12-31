@@ -4,10 +4,11 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { logger } from "../../utils/internal/logger.js";
 import { requestContextService } from "../../utils/internal/requestContext.js";
 import { NOTE_CREATE_MAX_BYTES } from "../noteCreateContract.js";
+import { DISK_FULL_MESSAGES } from "../../utils/internal/diskFullMessages.js";
 import { changeTrace, runTrace } from "./changeTrace.js";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 import type { ChangeImage, ChangeOutcome, ChangeRecorder, PreparedChange, UndoReasonCode } from "./undoContract.js";
-import { textSha256, UndoStore, type UndoStoreOptions } from "./undoStore.js";
+import { sealsText, textSha256, UndoStore, type UndoStoreOptions } from "./undoStore.js";
 import { withoutDates } from "./undoText.js";
 
 /** Next to the note journal and named after it: one undo file per journal, so per vault profile. */
@@ -17,18 +18,29 @@ export function undoFileOf(journalPath: string): string {
 }
 
 export const UNDO_CAPTURE_FAILED = "undo_capture_failed" as const;
-const CAPTURE_MESSAGE = "The previous text could not be kept for undo, so nothing was written. Check the free disk space and whether another program holds the undo file, then plan again with a new idempotencyKey. Setting MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0 switches undo off.";
+const CAPTURE_MESSAGE = "The previous text could not be kept for undo, so nothing was written. Check whether another program holds the undo file, then plan again with a new idempotencyKey. Setting MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0 switches undo off.";
 
 /** The refusal shown in the receipt of a write stopped because its previous text could not be kept. */
 export function undoCaptureRefusal(plan: Pick<ObsidianNoteReplacePlan, "status" | "failure">) {
-  return plan.status === "rejected" && plan.failure === UNDO_CAPTURE_FAILED
-    ? { refusal: { reasonCode: UNDO_CAPTURE_FAILED, message: CAPTURE_MESSAGE, mutationMayHaveApplied: false as const } } : {};
+  if (plan.status !== "rejected") return {};
+  if (plan.failure === UNDO_CAPTURE_FAILED) return { refusal: { reasonCode: UNDO_CAPTURE_FAILED, message: CAPTURE_MESSAGE, mutationMayHaveApplied: false as const } };
+  if (plan.failure === "disk_full") return { refusal: { reasonCode: "disk_full" as const, message: DISK_FULL_MESSAGES.disk_full, mutationMayHaveApplied: false as const } };
+  return {};
 }
+/** Why a previous text could not be kept, as `prepare` threw it; undefined for any other error. */
+export function undoCaptureFailure(error: unknown): string | undefined {
+  const reason = error instanceof McpError ? error.details?.reasonCode : undefined;
+  return reason === UNDO_CAPTURE_FAILED || reason === "disk_full" ? reason : undefined;
+}
+
+export const EARLIER_CHANGES_LOST = "The file of previous texts was damaged and a new one was started. Changes made before that can no longer be undone here; the notes themselves are not affected. Tell the person.";
 
 /** Keeps the replaced texts. The store is opened again after a failure, so a passing problem heals by itself. */
 export class UndoRecorder implements ChangeRecorder {
   private opened: UndoStore | undefined;
+  private lossesTold = 0;
   private closed = false;
+  private readonly purge: NodeJS.Timeout | undefined;
   readonly enabled: boolean;
 
   constructor(private readonly file: string, private readonly options: UndoStoreOptions,
@@ -36,12 +48,30 @@ export class UndoRecorder implements ChangeRecorder {
     this.enabled = options.retentionDays > 0;
     // Erase what the settings no longer allow to keep, even if nothing is written today.
     try { this.store.forget(this.denied); } catch (error) { this.warn("undoStoreOpen", error); }
+    if (this.enabled) this.purge = setInterval(() => { try { this.store.maybePurge(); } catch (error) { this.warn("undoPurge", error); } }, 60 * 60 * 1000);
+    this.purge?.unref();
   }
 
   get store(): UndoStore {
     if (this.closed) throw new Error("The undo store is closed.");
     return this.opened ??= new UndoStore(this.file, this.options);
   }
+
+  /** For the runtime status, which never gives a path. */
+  get summary(): string {
+    const { retentionDays, maxBytes } = this.options;
+    return this.enabled
+      ? `Previous texts of changed notes, deleted ones included, are kept ${retentionDays} days for undo (${Math.round(maxBytes / 1024 / 1024)} MB at most): compressed, not encrypted, outside the vault, next to the operation journal. The server prints the file at startup. MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0 keeps none and erases them.`
+      : "No previous text is kept for undo (MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0).";
+  }
+  /** For the person who starts the server, on stderr. */
+  get startupLine(): string | undefined {
+    return this.enabled ? `Undo: previous texts of changed notes are kept ${this.options.retentionDays} days, not encrypted, in ${this.file}` : undefined;
+  }
+
+  /** What the next successful write must say, once: a damaged file was left since the last answer. */
+  get untoldLoss(): string | undefined { return (this.opened?.replacements ?? 0) > this.lossesTold ? EARLIER_CHANGES_LOST : undefined; }
+  lossTold(): void { this.lossesTold = this.opened?.replacements ?? 0; }
 
   isDenied(path: string): boolean { return this.denied(path); }
 
@@ -59,6 +89,7 @@ export class UndoRecorder implements ChangeRecorder {
       }, images.filter((image) => !this.denied(image.path)));
     } catch (error) {
       this.warn("undoCapture", error);
+      if (undoCaptureFailure(error)) throw error;
       throw new McpError(BaseErrorCode.FORBIDDEN, CAPTURE_MESSAGE, { reasonCode: UNDO_CAPTURE_FAILED, mutationMayHaveApplied: false });
     }
     if (trace) trace.recorded = true;
@@ -84,6 +115,7 @@ export class UndoRecorder implements ChangeRecorder {
 
   close(): void {
     this.closed = true;
+    clearInterval(this.purge);
     this.opened?.close();
   }
 
@@ -120,7 +152,7 @@ export class UndoCapture {
           for (const [index, note] of notes.entries()) {
             const expected = sealed[at + index];
             // What is kept must be exactly what the sealed operation is about to replace.
-            if (note.path !== expected.path || textSha256(note.content) !== expected.sha256)
+            if (note.path !== expected.path || !sealsText(expected.sha256, note.content))
               return { outcome: "conflict", reason: "note_changed_before_effect" };
             images.push({ path: note.path, text: note.content, role: note.path === row.path ? "self" : "neighbour" });
           }
@@ -129,8 +161,8 @@ export class UndoCapture {
       this.recorder.prepare({ operationId: row.operationId, path: row.path, bindingFingerprint: row.bindingFingerprint,
         dateKeys: await this.dateKeys(), ...change, ...(unavailableReason ? { unavailableReason } : {}) }, images);
       return undefined;
-    } catch {
-      return { outcome: "rejected", reason: UNDO_CAPTURE_FAILED };
+    } catch (error) {
+      return { outcome: "rejected", reason: undoCaptureFailure(error) ?? UNDO_CAPTURE_FAILED };
     }
   }
 }

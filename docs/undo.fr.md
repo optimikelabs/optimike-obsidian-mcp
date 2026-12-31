@@ -51,7 +51,7 @@ Un aperçu refusé n’écrit rien.
 
 Les dates tenues à jour par un plugin de dates pris en charge ne comptent pas comme un changement. Une note sans date de création s’annule comme les autres.
 
-Une annulation coupée par un arrêt brutal peut attendre jusqu’à 30 secondes avant de reprendre. Elle ne reprend que si plus rien de la première tentative ne peut arriver dans le coffre. Quand ce n’est pas prouvable, l’étape reste `uncertain`, et rien n’est annoncé comme fait.
+Une annulation coupée par un arrêt brutal peut attendre jusqu’à 30 secondes avant de reprendre. Elle ne reprend que si plus rien de la première tentative ne peut arriver dans le coffre. Quand ce n’est pas prouvable, l’étape reste `uncertain`, et rien n’est annoncé comme fait. Une suppression n’est annoncée comme faite que si le Bridge la confirme : si Obsidian a redémarré entre-temps, regarder dans le coffre et dans la corbeille.
 
 ## Autorisations
 
@@ -68,16 +68,30 @@ Déplacer, supprimer ou rendre une note demande aussi `MCP_WRITE_MODE=full`. Si 
 
 ## Où sont gardés les anciens textes
 
-Avant chaque écriture couverte, le serveur garde le texte qui va être remplacé. S’il ne peut pas (disque plein, fichier tenu par un autre programme), l’écriture est refusée avec `undo_capture_failed` et rien ne change dans le coffre. La suppression d’une note de plus de 2 Mio continue, et son reçu dit qu’elle ne pourra pas être annulée.
+Avant chaque écriture couverte, le serveur garde le texte qui va être remplacé. S’il ne peut pas parce qu’un autre programme tient le fichier, l’écriture est refusée avec `undo_capture_failed` et rien ne change dans le coffre. La suppression d’une note de plus de 2 Mio continue, et son reçu dit qu’elle ne pourra pas être annulée.
 
 | Réglage | Défaut | Effet |
 | --- | --- | --- |
 | `MCP_OBSIDIAN_UNDO_RETENTION_DAYS` | `30` | Jours pendant lesquels un ancien texte est gardé. `0` n’en garde aucun, efface ceux déjà gardés et retire les trois outils. |
 | `MCP_OBSIDIAN_UNDO_MAX_MB` | `200` | Taille maximale des textes gardés. Les plus anciens partent d’abord. |
 
+Un réglage laissé vide compte comme absent : la valeur par défaut s’applique.
+
 Les textes vivent dans un fichier SQLite, hors du coffre, à côté du journal des opérations : `obsidian-undo-….sqlite`, dans `%LOCALAPPDATA%\optimike-obsidian-mcp` sous Windows ou `~/.local/state/optimike-obsidian-mcp` ailleurs. Avec un `MCP_OBSIDIAN_NOTE_REPLACE_JOURNAL_PATH` personnalisé, le fichier prend ce nom suivi de `-undo`. Plusieurs serveurs qui partagent un journal partagent ce fichier.
 
-Ils sont compressés, **pas chiffrés** : qui peut lire ce fichier peut lire l’ancienne version de vos notes, y compris d’une note supprimée. Le garder sur cette machine, hors des dossiers synchronisés et des sauvegardes partagées. Pour tout effacer, mettre la durée à `0` et redémarrer le serveur.
+Le serveur écrit le chemin exact sur stderr au démarrage, et `obsidian_runtime_status` rappelle combien de temps les textes sont gardés (`previousTexts`).
+
+Ils sont compressés, **pas chiffrés** : qui peut lire ce fichier peut lire l’ancienne version de vos notes, y compris d’une note supprimée pour de bon, corbeille vidée. Le garder sur cette machine, hors des dossiers synchronisés et des sauvegardes partagées.
+
+- **Tout effacer.** Mettre la durée à `0` pour chaque serveur qui utilise ce fichier, puis les redémarrer. Ou les arrêter et supprimer tous les fichiers dont le nom commence par `obsidian-undo-` (ou par le nom de votre journal suivi de `-undo`).
+- **Après une désinstallation.** Retirer le serveur de votre client, ou son paquet npm, n’efface rien : ces fichiers restent, et le journal des opérations aussi. Les effacer d’abord comme ci-dessus, ou supprimer le dossier.
+- **Sans Obsidian.** Un serveur lancé en mode headless n’efface pas les textes gardés auparavant. Ils partent quand un serveur relié à Obsidian tourne de nouveau, ou quand vous supprimez les fichiers.
+- **Sauvegardes.** Time Machine copie ce dossier avec le reste du dossier personnel : un texte effacé ici peut rester dans une sauvegarde plus ancienne. Pour l’exclure : `tmutil addexclusion ~/.local/state/optimike-obsidian-mcp`. Toute autre sauvegarde du dossier personnel fait de même.
+
+### Quand le disque est plein ou le fichier abîmé
+
+- **Disque plein.** Toute écriture gouvernée est refusée avec `disk_full` quand le serveur ne peut plus écrire ses propres fichiers, annulation active ou non : rien n’a été écrit dans le coffre. Si le disque se remplit juste après l’écriture, la réponse est `disk_full_after_write`, ou un reçu inachevé : libérer de la place, puis lire l’état de l’opération. Un serveur ne peut pas démarrer sur un disque plein ; stderr nomme la cause.
+- **Fichier abîmé.** Le serveur le rouvre, et si le dommage est toujours là, il commence un nouveau fichier à côté (`….sqlite.r2`). Votre écriture passe. Sa réponse et la liste portent un `undoNotice` : les changements d’avant ne sont plus annulables. Le fichier abîmé est effacé quand ses textes ont dépassé la durée de garde.
 
 ## Où c’est disponible
 

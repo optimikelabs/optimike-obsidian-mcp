@@ -139,12 +139,22 @@ try {
   const [{ body }] = read(server.undoFile, "SELECT body FROM images WHERE path = 'Secret.md'");
   const holds = () => ["", "-wal"].some((suffix) => { try { return readFileSync(server.undoFile + suffix).includes(Buffer.from(body)); } catch { return false; } });
   assert.equal(holds(), true);
+  // A setting left empty is an absent setting: nothing is erased. The person learns where the texts are.
+  for (const empty of ["", "  "]) {
+    await server.close();
+    server = await startServer(vault, { name, env: { MCP_OBSIDIAN_UNDO_RETENTION_DAYS: empty, MCP_OBSIDIAN_UNDO_MAX_MB: empty } });
+    assert.equal(holds(), true, "an empty setting erases nothing");
+    assert.match((await server.call("obsidian_runtime_status", {})).previousTexts, /kept 30 days for undo \(200 MB at most\): compressed, not encrypted, outside the vault/u);
+    assert.ok(server.stderr().includes(`kept 30 days, not encrypted, in ${server.undoFile}\n`), server.stderr());
+  }
   await server.close();
   server = await startServer(vault, { name, env: { MCP_OBSIDIAN_UNDO_RETENTION_DAYS: "0" } });
   reset();
   for (const [family, args] of [writes.text, writes.move, writes.create]) assert.equal((await server.write(family, args)).outcome, "committed");
   assert.equal(read(server.undoFile, "SELECT (SELECT count(*) FROM changes) + (SELECT count(*) FROM images) AS n")[0].n, 0);
   assert.equal(holds(), false, "the erased bytes are gone from the file");
+  assert.match((await server.call("obsidian_runtime_status", {})).previousTexts, /^No previous text is kept/u);
+  assert.equal(server.stderr().includes("Undo:"), false);
   assert.equal((await server.client.listTools()).tools.some((tool) => tool.name.startsWith("obsidian_undo")), false);
 
   }
@@ -188,13 +198,61 @@ try {
     assert.deepEqual([...store.changes()].map((item) => item.operationId), ["f"]);
     store.close();
     const damaged = new DatabaseSync(file); damaged.exec("PRAGMA wal_checkpoint(TRUNCATE)"); damaged.close();
-    const { writeFileSync, readdirSync } = await import("node:fs");
-    writeFileSync(file, randomBytes(8192));
+    const { existsSync, readFileSync, utimesSync, writeFileSync } = await import("node:fs"), noiseFile = randomBytes(8192);
+    writeFileSync(file, noiseFile);
+    utimesSync(file, now / 1000, now / 1000);
     store = new UndoStore(file, { retentionDays: 30, maxBytes: 1e6, now: () => now });
     store.putChange(change("g"), []);
     assert.equal(store.getChange("g").operationId, "g", "a damaged file never blocks the writes");
-    assert.ok(readdirSync(folder).some((entry) => entry.includes(".damaged-")), "its bytes are set aside");
+    assert.deepEqual([store.replacements, store.earlierLost, readFileSync(file).equals(noiseFile)], [1, true, true], "its bytes stay aside");
+
+    // One error that opening again cures changes nothing.
+    const { prepare } = DatabaseSync.prototype;
+    let failures = 1;
+    DatabaseSync.prototype.prepare = function (sql) {
+      if (failures-- > 0) throw Object.assign(new Error("database disk image is malformed"), { errcode: 11 });
+      return prepare.call(this, sql);
+    };
+    try { assert.equal(store.getChange("g").operationId, "g"); } finally { DatabaseSync.prototype.prepare = prepare; }
+    assert.equal(store.replacements, 1);
+
+    // The damaged file leaves with the texts of its time, not before.
+    now += 29 * 86_400_000;
+    store.putChange(change("h"), []);
+    assert.equal(existsSync(file), true);
+    now += 2 * 86_400_000;
+    store.putChange(change("i"), []);
+    assert.deepEqual([existsSync(file), store.earlierLost], [false, false]);
     store.close();
+    store = new UndoStore(file, { retentionDays: 30, maxBytes: 1e6, now: () => now });
+    assert.equal(store.getChange("i").operationId, "i", "the first file is gone, the next one is still used");
+
+    // A database that cannot grow, as SQLite itself says it.
+    store.connection.exec("PRAGMA max_page_count=1");
+    assert.throws(() => store.putChange(change("j"), [{ path: "N.md", text: big, role: "self" }]), (error) => error.details.reasonCode === "disk_full");
+    store.close();
+    const { ObsidianNoteReplaceJournal } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
+    const journal = new ObsidianNoteReplaceJournal(path.join(folder, "journal.sqlite"));
+    const small = journal.create({ idempotencyKey: "petit", path: "N.md", nextContent: "x", beforeSha256: "a", afterSha256: "b", bindingFingerprint: "c", requestDigest: "d" });
+    journal.db.exec("PRAGMA max_page_count=1");
+    assert.throws(() => journal.create({ idempotencyKey: "k", path: "N.md", nextContent: big, beforeSha256: "a", afterSha256: "b", bindingFingerprint: "c", requestDigest: "d" }),
+      (error) => error.details.reasonCode === "disk_full" && error.details.mutationMayHaveApplied === false);
+    // Upkeep that finds no room waits: what the journal knows stays readable.
+    journal.nextPurgeAt = 0;
+    DatabaseSync.prototype.prepare = function (sql) {
+      if (/^\s*(?:UPDATE|DELETE)/u.test(sql)) throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+      return prepare.call(this, sql);
+    };
+    try { assert.equal(journal.get(small.operationId).status, "planned"); } finally { DatabaseSync.prototype.prepare = prepare; }
+    journal.close();
+
+    // Another server left this file: go on in the same new one.
+    const shared = path.join(folder, "shared.sqlite"), late = new UndoStore(shared, { retentionDays: 30, maxBytes: 1e6 });
+    late.putChange(change("k"), []);
+    writeFileSync(`${shared}.r2`, "");
+    late.putChange(change("l"), []);
+    late.close();
+    assert.deepEqual([late.replacements, read(`${shared}.r2`, "SELECT operation_id AS id FROM changes")], [1, [{ id: "l" }]]);
   } finally { try { rmSync(folder, { recursive: true, force: true }); } catch { /* A failed check left the store open. */ } }
   }
   console.log("test-undo-capture: ok");

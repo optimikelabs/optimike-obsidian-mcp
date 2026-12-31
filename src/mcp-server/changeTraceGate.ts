@@ -65,6 +65,18 @@ function outcomeOf(result: any, payload: Payload | undefined): "committed" | "un
   return phase === "applying" ? "uncertain" : "committed";
 }
 
+/** Adds what the caller must know about undo to the answer of a write that succeeded. */
+function withNotice(result: any, recorder: UndoRecorder): any {
+  const notice = recorder.untoldLoss, first = result?.content?.[0];
+  if (notice === undefined || result?.isError === true || first?.type !== "text") return result;
+  let payload: Payload;
+  try { payload = JSON.parse(first.text); } catch { return result; }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return result;
+  recorder.lossTold();
+  const text = JSON.stringify({ ...payload, undoNotice: notice }, null, first.text.startsWith("{\n") ? 2 : undefined);
+  return { ...result, content: [{ ...first, text }, ...result.content.slice(1)] };
+}
+
 /** A stdio server serves one connection: its process is the connection. */
 const PROCESS = randomUUID();
 /** Undefined when the caller cannot be told apart from another one. */
@@ -98,12 +110,12 @@ export function installChangeTraceGate(server: McpServer, recorder: UndoRecorder
             recorder.other(family ?? name, pathsOf(params), "uncertain", reference);
           throw error;
         }
-        if (name.startsWith("obsidian_undo_") || (family && COVERED.has(family)) || trace.recorded) return result;
-        if (reads) return result;
+        if (reads || name === "obsidian_undo_plan" || name === "obsidian_undo_status") return result;
+        if (name.startsWith("obsidian_undo_") || (family && COVERED.has(family)) || trace.recorded) return withNotice(result, recorder);
         const payload = payloadOf(result);
         const outcome = outcomeOf(result, payload);
         if (outcome) recorder.other(family ?? name, pathsOf(params, payload), outcome, reference);
-        return result;
+        return outcome === "committed" ? withNotice(result, recorder) : result;
       });
     });
   }) as typeof server.registerTool;
