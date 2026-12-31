@@ -32,8 +32,8 @@ export type VaultFolderScan = {
   flags: string;
   /** The searched text, unless the pattern is a regex. */
   literal?: string;
-  /** Lower-case words Obsidian requires in a note before the exact match; undefined skips that check. */
-  words?: string[];
+  /** False when only Obsidian can tell an empty folder from a missing one. */
+  emptyIsAnswer: boolean;
   /** Snippets wanted per note; 0 when the answer shows none. */
   snippets: number;
   contextLength: number;
@@ -48,7 +48,6 @@ export type VaultFolderScan = {
 export type VaultFolderResult = {
   files: number;
   read: number;
-  candidates: number;
   notes: ScannedNote[];
   /** Set when the scan stopped before it read every file. */
   stopped?: "time_budget" | "memory_limit";
@@ -122,7 +121,7 @@ function readNotes(
   signal: AbortSignal,
   timeLimit: AbortSignal,
 ): Promise<VaultFolderResult> {
-  const result: VaultFolderResult = { files: files.length, read: 0, candidates: 0, notes: [] };
+  const result: VaultFolderResult = { files: files.length, read: 0, notes: [] };
   let snippetBytes = 0;
 
   /** False when the snippets the answer needs are themselves too large. */
@@ -137,11 +136,11 @@ function readNotes(
     const cancel = () => reject(signal.reason);
     signal.addEventListener("abort", cancel, { once: true });
     timeLimit.addEventListener("abort", () => resolve({ ...result, stopped: "time_budget" }), { once: true });
-    const { pattern, flags, literal, words, snippets, contextLength } = scan;
+    const { pattern, flags, literal, snippets, contextLength } = scan;
     const counter = () => new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     const inFlight = counter();
     const job: VaultScanJob = {
-      files, pattern, flags, literal, words, snippets, contextLength, maxSnippetBytes: MAX_SNIPPET_BYTES,
+      files, pattern, flags, literal, snippets, contextLength, maxSnippetBytes: MAX_SNIPPET_BYTES,
       next: counter(), inFlight,
     };
     let running = Math.min(Math.ceil(MAX_WORKERS / scans), Math.max(1, availableParallelism() - 1), Math.ceil(files.length / NOTES_PER_WORKER));
@@ -154,12 +153,11 @@ function readNotes(
       workers.push(worker);
       let finished = false;
       worker.on("message", (batch: ScanBatch) => {
-        const { read, candidates, notes, done, outOfMemory } = batch;
+        const { read, notes, done, outOfMemory } = batch;
         Atomics.sub(inFlight, 0, batch.snippetBytes);
         Atomics.notify(inFlight, 0);
         finished = !!done;
         result.read += read;
-        result.candidates += candidates;
         for (const note of notes) {
           if (!scan.keeps(note.numericMtime)) continue;
           result.notes.push(note);
@@ -206,7 +204,7 @@ export async function scanOpenVaultFolder(
     return await scanProvenFolder(service, configuredRoot, scan, signal, timeLimit, Math.min(PROOF_TIMEOUT_MS, timeLimitMs), workers);
   } catch (error) {
     if (!timeLimit?.aborted) throw error;
-    return { files: 0, read: 0, candidates: 0, notes: [], stopped: "time_budget" };
+    return { files: 0, read: 0, notes: [], stopped: "time_budget" };
   } finally {
     // The answer does not wait for the threads to end, but the next scan does.
     void Promise.allSettled(workers.map((worker) => worker.terminate())).then(leavePlace);
@@ -237,8 +235,7 @@ async function scanProvenFolder(
     for (let attempt = 1; ; attempt++) {
       try {
         const files = await listNotes(root, scan, beforeReading);
-        // Obsidian tells an empty folder from a missing one.
-        if (!scan.words && !files.length) throw new VaultFolderScanUnavailable("no note");
+        if (!scan.emptyIsAnswer && !files.length) throw new VaultFolderScanUnavailable("no note");
         const result = await readNotes(workers, files, scan, signal, timeLimit);
         // Closing or switching the vault ends the lease.
         if (!lease.connected()) throw new VaultFolderScanUnavailable("vault folder no longer proven");

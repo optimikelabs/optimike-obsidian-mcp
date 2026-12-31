@@ -157,7 +157,7 @@ test("reading the open vault folder gives exactly what a search through Obsidian
     { query: "zyglomètre", searchInPath: "Accents" }, { query: "zyglomètre", searchInPath: "/dist/" },
     { query: "zyglomètre", modified_since: "2023-11-16", modified_until: "2023-11-18" },
     { query: "zyglomètre", caseSensitive: true }, { query: "zyglom.tre\\b", useRegex: true },
-    { query: "^zyglo", useRegex: true, searchInPath: "Accents" }, { query: "alpha bravo" }, { query: "ΟΔΟΣ" }, { query: "μ" },
+    { query: "^zyglo", useRegex: true, searchInPath: "Accents" }, { query: "alpha bravo" }, { query: "ΟΔΟΣ" },
     { query: "caf\uFFFD" }, { query: "é" }, { query: "introuvable" }, { query: "un\r\nzyglo" }, { query: "été" },
     { query: "5 \u212A" }, { query: "\u0130stanbul loin" },
   ]) {
@@ -168,6 +168,19 @@ test("reading the open vault folder gives exactly what a search through Obsidian
     assert.deepEqual(direct.result, throughObsidian.result, JSON.stringify(params));
     assert.equal(direct.usedObsidian, false, JSON.stringify(params));
     assert.equal(throughObsidian.usedObsidian, true, JSON.stringify(params));
+  }
+});
+
+test("letters that share a capital are found from the folder as without Obsidian", async () => {
+  await write("Clavier.md", "5 \u00B5m");
+  await write("Grec.md", "5 \u03BCm");
+  await write("Sigma.md", "\u039F\u0394\u039F\u03A3\u0391");
+  for (const [query, expected] of [["5 \u00B5m", ["Clavier.md", "Grec.md"]], ["\u03BCm", ["Clavier.md", "Grec.md"]], ["\u039F\u0394\u039F\u03A3", ["Sigma.md"]]]) {
+    const direct = await search({ query });
+    assert.equal(direct.usedObsidian, false);
+    assert.deepEqual(paths(direct), expected, query);
+    const headless = await searchHeadless(schema.parse({ query }), { sinceDate: null, untilDate: null });
+    assert.deepEqual(headless.results.map((note) => note.path).sort(), expected, query);
   }
 });
 
@@ -360,7 +373,7 @@ test("a note renamed after the folder was listed is found under its new name", a
   const file = await write("Avant.md", "mot");
   let renamed;
   const scan = {
-    entersDirectory: () => true, pattern: "mot", flags: "g", literal: "mot", words: ["mot"],
+    entersDirectory: () => true, pattern: "mot", flags: "g", literal: "mot", emptyIsAnswer: true,
     snippets: 1, contextLength: 5, keeps: () => true, order: () => 0, shown: 50, timeLimitMs: () => 10_000,
   };
   scan.accepts = (notePath) => {

@@ -414,7 +414,7 @@ export const processObsidianGlobalSearch = async (
         entersDirectory: (directory) => directory.startsWith(livePathPrefix) || livePathPrefix.startsWith(directory),
         ...pattern,
         ...(!params.useRegex && { literal: params.query }),
-        ...(!listsNotes && { words: params.query.toLowerCase().split(" ").filter(Boolean) }),
+        emptyIsAnswer: !listsNotes,
         snippets: params.responseMode === "compact" ? 0 : params.maxMatchesPerFile,
         contextLength: params.contextLength,
         keeps: matchesDateFilter,
@@ -438,7 +438,7 @@ export const processObsidianGlobalSearch = async (
     for (const { path: notePath, matches, matchCount, numericMtime, ctime } of found.notes) {
       addResult(notePath, matches, matchCount, numericMtime, ctime, opContext);
     }
-    strategyMessage = `Searched the open vault folder, ${found.candidates} potential files. ` +
+    strategyMessage = `Searched the open vault folder, ${found.files} potential files. ` +
       `Processed ${allFilteredResults.length} files matching all filters. `;
     return true;
   }

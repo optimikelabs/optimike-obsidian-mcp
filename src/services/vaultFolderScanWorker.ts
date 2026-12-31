@@ -15,7 +15,6 @@ export type VaultScanJob = {
   flags: string;
   /** The searched text, unless the pattern is a regex. */
   literal?: string;
-  words?: string[];
   snippets: number;
   contextLength: number;
   /** The search stops when the snippets of one note exceed this size. */
@@ -34,15 +33,14 @@ export type ScannedNote = {
   /** Estimated size of `matches` in memory. */
   snippetBytes: number;
 };
-type Outcome = { candidate: boolean; note?: ScannedNote };
 /** What a worker found since its last message. The last message has `done`. */
 export type ScanBatch = {
-  read: number; candidates: number; notes: ScannedNote[]; snippetBytes: number; done?: true; outOfMemory?: true;
+  read: number; notes: ScannedNote[]; snippetBytes: number; done?: true; outOfMemory?: true;
 };
 /** What a match costs besides its text: one object, two strings and three fields. */
 const MATCH_BYTES = 200;
 
-const { files, pattern, flags, literal, words, snippets, contextLength, maxSnippetBytes, next, inFlight } = workerData as VaultScanJob;
+const { files, pattern, flags, literal, snippets, contextLength, maxSnippetBytes, next, inFlight } = workerData as VaultScanJob;
 // Like Obsidian: invalid UTF-8 is replaced and one leading BOM is dropped.
 const decoder = new TextDecoder();
 
@@ -58,10 +56,7 @@ function byteFilter(text: string): RegExp {
   return new RegExp(text.replace(/[^\x00-\x7f]+|[.*+?^${}()|[\]\\]/gu, (part, offset: number) => part.charCodeAt(0) <= 0x7f ? "\\" + part
     : offset === 0 || offset + part.length === text.length ? "[\\x80-\\xff]" : "[\\x80-\\xff]+"), flags.replace("g", ""));
 }
-// Several words: Obsidian proposes notes that hold them all, wherever they are.
-const severalWords = words !== undefined && words.length !== 1;
-// Not for the lower-case words: U+212A and U+0130 become ASCII letters there, and other bytes.
-const byteFilters = literal === undefined ? [] : [byteFilter(literal)];
+const bytesMayMatch = literal === undefined ? undefined : byteFilter(literal);
 let buffer = Buffer.allocUnsafe(256 * 1024);
 
 function readNote(diskPath: string) {
@@ -92,22 +87,11 @@ function readNote(diskPath: string) {
 const maxSnippets = Math.min(snippets, Math.floor(maxSnippetBytes / MATCH_BYTES) + 1);
 const outOfMemory = new Error("The snippets of one note exceed the memory limit.");
 
-function hasWords(content: string): boolean {
-  const text = content.toLowerCase();
-  return words!.every((word) => text.includes(word));
-}
-
-function search(notePath: string, { bytes, stat }: ReturnType<typeof readNote>): Outcome {
-  if (byteFilters.length) {
-    const raw = bytes.toString("latin1");
-    if (!byteFilters.every((filter) => filter.test(raw))) return { candidate: false };
-  }
+function search(notePath: string, { bytes, stat }: ReturnType<typeof readNote>): ScannedNote | undefined {
+  if (bytesMayMatch && !bytesMayMatch.test(bytes.toString("latin1"))) return;
   const content = decoder.decode(bytes);
-  if (severalWords && !hasWords(content)) return { candidate: false };
   const [{ matchCount, spans }] = exactMatches({ pattern, flags, texts: [content], snippets: maxSnippets });
-  if (!matchCount) return { candidate: severalWords };
-  // One word: checked after the match, which rules out nearly every note first.
-  if (words?.length === 1 && !hasWords(content)) return { candidate: false };
+  if (!matchCount) return;
   let snippetBytes = 0;
   const matches = spans.map(({ index, length }) => {
     const start = Math.max(0, index - contextLength);
@@ -121,22 +105,19 @@ function search(notePath: string, { bytes, stat }: ReturnType<typeof readNote>):
     };
   });
   return {
-    candidate: true,
-    note: {
-      path: notePath,
-      // Rounded as Obsidian does.
-      numericMtime: Math.round(stat.mtimeMs),
-      ctime: Math.round(stat.birthtimeMs),
-      matchCount,
-      matches,
-      snippetBytes,
-    },
+    path: notePath,
+    // Rounded as Obsidian does.
+    numericMtime: Math.round(stat.mtimeMs),
+    ctime: Math.round(stat.birthtimeMs),
+    matchCount,
+    matches,
+    snippetBytes,
   };
 }
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
 const recent: number[] = [];
-const emptyBatch = (): ScanBatch => ({ read: 0, candidates: 0, notes: [], snippetBytes: 0 });
+const emptyBatch = (): ScanBatch => ({ read: 0, notes: [], snippetBytes: 0 });
 let batch = emptyBatch();
 
 function send(last?: Pick<ScanBatch, "done" | "outOfMemory">): void {
@@ -161,9 +142,8 @@ function scan(index: number, lastRead: boolean): void {
       read = readNote(diskPath);
     }
   }
-  const { candidate, note } = search(path, read);
+  const note = search(path, read);
   batch.read++;
-  if (candidate) batch.candidates++;
   if (note) {
     batch.notes.push(note);
     batch.snippetBytes += note.snippetBytes;
