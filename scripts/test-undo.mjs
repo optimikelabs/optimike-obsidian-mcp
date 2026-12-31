@@ -778,7 +778,6 @@ sections.review = async () => {
   await fresh.call("obsidian_update_note", { targetType: "filePath", targetIdentifier: "Directe.md", content: "x\n", modificationType: "wholeFile", wholeFileMode: "overwrite", createIfNeeded: true });
   assert.equal((await fresh.call("obsidian_undo_status", {})).nextAction, "ask_person");
   await fresh.close();
-  // (fin de relecture)
   await t.end();
 
   // 31 days without a write, and a damaged copy set aside: nothing stays.
@@ -804,3 +803,5 @@ for (const name of wanted.length ? wanted : Object.keys(sections)) {
   await sections[name]();
   console.log(`PASS undo ${name} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
 }
+// A call cut by a kill keeps its 60 s timer: do not wait for it.
+process.exit(process.exitCode ?? 0);
