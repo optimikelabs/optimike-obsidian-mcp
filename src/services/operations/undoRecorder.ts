@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { logger } from "../../utils/internal/logger.js";
 import { requestContextService } from "../../utils/internal/requestContext.js";
@@ -8,6 +9,12 @@ import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 import type { ChangeImage, ChangeOutcome, ChangeRecorder, PreparedChange, UndoReasonCode } from "./undoContract.js";
 import { textSha256, UndoStore, type UndoStoreOptions } from "./undoStore.js";
 import { withoutDates } from "./undoText.js";
+
+/** Next to the note journal and named after it: one undo file per journal, so per vault profile. */
+export function undoFileOf(journalPath: string): string {
+  const { dir, name } = path.parse(journalPath);
+  return path.join(dir, name.startsWith("obsidian-note-replace-") ? `${name.replace("note-replace", "undo")}.sqlite` : `${name}-undo.sqlite`);
+}
 
 export const UNDO_CAPTURE_FAILED = "undo_capture_failed" as const;
 const CAPTURE_MESSAGE = "The previous text could not be kept for undo, so nothing was written. Check the free disk space and whether another program holds the undo file, then plan again with a new idempotencyKey. Setting MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0 switches undo off.";

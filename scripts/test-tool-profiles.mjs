@@ -147,7 +147,7 @@ for (const profile of TOOL_PROFILE_IDS) {
     for (const [family, roles] of lifecycleFamilies) {
       assert.deepEqual(
         roles.sort(),
-        ["note-move", "note-delete", "note-create", "base-create", "canvas-create", "base-rows"].includes(family) ? ["apply", "plan", "status"] : ["apply", "plan", "recover", "status"],
+        ["note-move", "note-delete", "note-create", "base-create", "canvas-create", "base-rows", "undo"].includes(family) ? ["apply", "plan", "status"] : ["apply", "plan", "recover", "status"],
         `${profile}/${registrationMode} exposes a partial ${family} lifecycle`,
       );
     }

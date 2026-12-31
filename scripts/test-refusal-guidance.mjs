@@ -25,8 +25,8 @@ const { VALIDATION_ERROR, CONFLICT, FORBIDDEN, TIMEOUT, SERVICE_UNAVAILABLE, INT
   // redaction, and closure results, which have their own actions.
   const skip = ["src/services/capabilityManifest.ts", "src/utils/internal/logger.ts",
     "src/services/operations/administrativeClosure.ts", "src/mcp-server/tools/operationCockpitTools/closure.ts"];
-  // Log context, and the journal record of an automatic apply that did not start.
-  const notRefusals = new Set(["bases_bridge_unreachable", "automatic_not_started"]);
+  // Log context, the journal record of an automatic apply that did not start, and the reason undo gives to a closure.
+  const notRefusals = new Set(["bases_bridge_unreachable", "automatic_not_started", "operator_review"]);
   // Open expressions. Each one relays a reason emitted elsewhere, reads back a
   // journal row, or filters a Bridge answer that is public only when listed in
   // SAFE_PUBLIC_REASON_CODES. Before adding a line, check that its values are classified.
@@ -42,6 +42,11 @@ const { VALIDATION_ERROR, CONFLICT, FORBIDDEN, TIMEOUT, SERVICE_UNAVAILABLE, INT
     "src/services/operations/nativeNoteMoveOperationAdapter.ts: reasonCode",
     "src/services/operations/noteDeleteOperationAdapter.ts: reasonCode",
     "src/services/saveJournalAlerts.ts: notice.reasonCode",
+    "src/services/operations/undoRunner.ts: reasonCode",
+    "src/services/operations/undoRunner.ts: publicReason(reasonOf(error))",
+    'src/services/operations/undoRunner.ts: publicReason(receipt.refusal?.reasonCode ?? (receipt.outcome === "conflict" ? "undo_note_changed" : undefined))',
+    "src/services/operations/undoService.ts: reasonCode",
+    "src/mcp-server/tools/governedNoteReplaceTools/runtime.ts: refusal[1]",
     "src/services/saveJournalAlerts.ts: report.reasonCode",
   ]);
   const { codes, unresolved } = emittedReasonCodes(path.dirname(path.dirname(fileURLToPath(import.meta.url))), { skip });

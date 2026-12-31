@@ -104,14 +104,14 @@ for (const entry of TOOL_SURFACE_REGISTRY) {
 }
 assert.equal(
   governedFamilies.size,
-  13,
-  "exactly thirteen governed lifecycle families are expected",
+  14,
+  "exactly fourteen governed lifecycle families are expected",
 );
 
 for (const [family, entries] of governedFamilies) {
   assert.deepEqual(
     entries.map((entry) => entry.lifecycleRole).sort(),
-    ["note-move", "note-delete", "note-create", "base-create", "canvas-create", "base-rows", "asset-import"].includes(family)
+    ["note-move", "note-delete", "note-create", "base-create", "canvas-create", "base-rows", "undo", "asset-import"].includes(family)
       ? ["apply", "plan", "status"]
       : expectedLifecycleRoles,
     `${family} must expose its complete declared lifecycle`,

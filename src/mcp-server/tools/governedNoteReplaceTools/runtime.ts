@@ -79,7 +79,7 @@ import { NOTE_CREATE_PREFIX } from "../../../services/noteCreateContract.js";
 import { NATIVE_MOVE_PREFIX, verifyNativeMovePreflight } from "../../../services/nativeNoteMoveContract.js";
 import type { EffectFenceResolveRequest } from "../../../services/obsidianRestAPI/types.js";
 import type { OperationReceipt } from "../../../services/operations/contract.js";
-import { UndoCapture, UndoRecorder } from "../../../services/operations/undoRecorder.js";
+import { UndoCapture, undoFileOf, UndoRecorder } from "../../../services/operations/undoRecorder.js";
 import { textSha256 } from "../../../services/operations/undoStore.js";
 import { resolveLinksThroughBridge, type UndoEngine, type UndoReceipt } from "../../../services/operations/undoEngine.js";
 import { UndoService } from "../../../services/operations/undoService.js";
@@ -1500,7 +1500,7 @@ export function createGovernedNoteReplaceRuntime(
   }
 
   // Without Obsidian nothing can be undone yet, so no text is kept.
-  const undoRecorder = planner ? undefined : new UndoRecorder(config.obsidianUndoPath,
+  const undoRecorder = planner ? undefined : new UndoRecorder(undoFileOf(journalPath),
     { retentionDays: config.obsidianUndoRetentionDays, maxBytes: config.obsidianUndoMaxBytes });
   const journal = new ObsidianNoteReplaceJournal(
     journalPath,

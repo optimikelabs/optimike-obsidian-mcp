@@ -132,6 +132,7 @@ export async function registerRuntimeTools(
           base: Boolean(governedBaseFormulaRuntime),
           canvas: Boolean(governedCanvasRuntime),
           asset: Boolean(governedNoteReplaceRuntime?.assetImport),
+          undo: Boolean(governedNoteReplaceRuntime?.undo),
         },
       });
       const exposed = restrictedToolNames(server);

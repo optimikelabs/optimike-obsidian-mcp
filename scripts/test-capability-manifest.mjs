@@ -219,8 +219,8 @@ for (const [label, observed, expected] of [
 
 const ready = projectCapabilityManifest(input());
 assert.equal(ready.contractVersion, 1);
-assert.equal(ready.capabilities.length, 15);
-assert.equal(ready.summary.ready, 15);
+assert.equal(ready.capabilities.length, 16);
+assert.equal(ready.summary.ready, 16);
 assert.equal(ready.admission.state, "not-applicable");
 // Catches: the dual-only applyConfirmation field leaking into legacy responses.
 {
@@ -959,7 +959,7 @@ assert.equal(timeoutSemantic.nextAction, "retry_capability_probe");
 for (const [probeName, ids] of [
   ["localRest", ["local-rest"]],
   ["atomicWrite", ["governed-note-write", "governed-frontmatter-write", "governed-native-move",
-    "governed-note-delete", "governed-note-create", "governed-base-create",
+    "governed-note-delete", "governed-undo", "governed-note-create", "governed-base-create",
     "governed-canvas-create", "governed-canvas-write", "governed-base-rows"]],
   ["baseAtomicWrite", ["governed-base-rows", "governed-base-write"]],
   ["operon", ["operon-read", "operon-write"]],

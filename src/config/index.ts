@@ -892,11 +892,6 @@ export const config = {
   obsidianNoteReplaceExecutionLeaseMs:
     env.MCP_OBSIDIAN_NOTE_REPLACE_EXECUTION_LEASE_MS,
   obsidianPlannedRetentionMs: env.MCP_OBSIDIAN_PLANNED_RETENTION_DAYS * 24 * 60 * 60 * 1000,
-  /** Next to the note journal and named after it: one undo file per journal, so per vault profile. */
-  get obsidianUndoPath(): string {
-    const { dir, name } = path.parse(this.obsidianNoteReplaceJournalPath);
-    return path.join(dir, name.startsWith("obsidian-note-replace-") ? `${name.replace("note-replace", "undo")}.sqlite` : `${name}-undo.sqlite`);
-  },
   obsidianUndoRetentionDays: env.MCP_OBSIDIAN_UNDO_RETENTION_DAYS,
   obsidianUndoMaxBytes: env.MCP_OBSIDIAN_UNDO_MAX_MB * 1024 * 1024,
   obsidianBaseFormulaJournalPath:

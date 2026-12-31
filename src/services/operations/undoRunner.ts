@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isPublicReasonCode } from "../../utils/internal/errorHandler.js";
 import { runTrace } from "./changeTrace.js";
 import { operationDigest } from "./contract.js";
 import { linkPath, linkSpellingPairs, maskedLinksSha256, spellsPath } from "./linkForms.js";
@@ -38,6 +39,11 @@ const REASONS: Readonly<Record<string, string>> = {
   move_bridge_grant_disabled: "undo_permission_missing", note_delete_disabled: "undo_permission_missing", delete_bridge_grant_disabled: "undo_permission_missing",
   note_create_disabled: "undo_permission_missing", write_mode_readonly: "undo_permission_missing",
 };
+/** A reason that is not in the public catalogue is not told, as in any other answer. */
+function publicReason(reason: string | undefined): string {
+  const known = reason === undefined ? undefined : REASONS[reason] ?? reason;
+  return known !== undefined && isPublicReasonCode(known) ? known : "undo_step_refused";
+}
 const settledWithoutEffect = (outcome: string | null) => ["rejected", "conflict", "failed", "expired"].includes(outcome ?? "");
 
 /**
@@ -177,8 +183,7 @@ export class UndoRunner implements StepRunner {
 
   private refused(error: unknown, record: StepRecord): StepEnd {
     if (isUnavailable(error)) return { state: "pending", reasonCode: "undo_requires_obsidian", planRef: record.planRef };
-    const reason = reasonOf(error);
-    return { state: "refused", reasonCode: reason?.startsWith("undo_") ? reason : REASONS[reason ?? ""] ?? reason ?? "undo_step_refused", planRef: record.planRef };
+    return { state: "refused", reasonCode: publicReason(reasonOf(error)), planRef: record.planRef };
   }
 
   private async launch(runId: string, index: number, record: StepRecord, operation: UndoOperation, save: () => void): Promise<StepEnd> {
@@ -211,8 +216,7 @@ export class UndoRunner implements StepRunner {
     const planRef = record.planRef ?? receipt.planRef;
     if (receipt.outcome === "committed") return { state: "done", planRef };
     if (!settledWithoutEffect(receipt.outcome)) return undefined;
-    const reason = receipt.refusal?.reasonCode;
-    return { state: "refused", planRef, reasonCode: reason ?? (receipt.outcome === "conflict" ? "undo_note_changed" : "undo_step_refused") };
+    return { state: "refused", planRef, reasonCode: publicReason(receipt.refusal?.reasonCode ?? (receipt.outcome === "conflict" ? "undo_note_changed" : undefined)) };
   }
 
   /** What became of an operation whose answer was lost. `absent`: it had no effect and never will. */
