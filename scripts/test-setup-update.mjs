@@ -223,9 +223,9 @@ test("consent, update with other plugins, broken versions, rollback and removal"
     app.click("Allow");
     const { asked } = app;
     expect(await run(first, "setup", "--writes", "on"), "INSTALLED", 0);
-    assert.deepEqual([allowed(), state().writeMode, app.request()], [true, "guarded", undefined]);
+    assert.deepEqual([allowed(), state().writeMode, app.request()], [true, "full", undefined]);
     for (const args of [["setup"], ["setup", "--writes", "on"], ["update"]]) expect(await run(first, ...args), args[0] === "update" ? "UP_TO_DATE" : "INSTALLED", 0);
-    assert.deepEqual([app.asked, state().writeMode], [asked, "guarded"]);
+    assert.deepEqual([app.asked, state().writeMode], [asked, "full"]);
   });
   await t.test("back to read-only with the switches left on: writing needs one new click, and only one", async () => {
     expect(await run(first, "setup", "--writes", "off"), "INSTALLED", 0);
@@ -233,7 +233,7 @@ test("consent, update with other plugins, broken versions, rollback and removal"
     app.answer = "Allow";
     const before = app.asked;
     for (let count = 0; count < 2; count += 1) expect(await run(first, "setup", "--writes", "on"), "INSTALLED", 0);
-    assert.deepEqual([app.asked - before, state().writeMode], [1, "guarded"]);
+    assert.deepEqual([app.asked - before, state().writeMode], [1, "full"]);
   });
   await t.test("writing turned off in the settings of Obsidian stays off, and the last line says so", async () => {
     const switches = path.join(plugins, WRITE, "data.json");
@@ -291,6 +291,46 @@ test("consent, update with other plugins, broken versions, rollback and removal"
       expect(await run(first, "rollback"), "ROLLED_BACK", 0);
       assert.deepEqual([state().current.version, requests(), state().vaults[0].writeRequest, state().writeMode], [version, [FOREIGN], undefined, "readonly"]);
     }
+  });
+  await t.test("an update, a rollback or a simple setup never opens more than the installation had", async () => {
+    app.switches('{"allowWrites":true,"allowNoteCreates":true,"allowNativeMoves":true,"allowNoteDeletes":true}');
+    const file = path.join(env.LOCALAPPDATA, NAME, "install", "install.json");
+    const before = app.asked;
+    for (const [mode, version] of [["readonly", "1.4.0"], ["guarded", "1.4.1"]]) {
+      fs.writeFileSync(file, JSON.stringify({ ...state(), writeMode: mode }));
+      const cli = publish(version);
+      for (const [command, result] of [["update", "UPDATED"], ["setup", "INSTALLED"], ["rollback", "ROLLED_BACK"]]) {
+        const outcome = await run(cli, command);
+        expect(outcome, result, 0);
+        assert.equal(state().writeMode, mode, command);
+        if (command === "setup") assert.match(outcome.stdout, mode === "guarded" ? /Moving and deleting stay forbidden/u : /can read this vault and cannot change it/u);
+      }
+    }
+    assert.equal(app.asked, before);
+    // Guarded had a lock of its own: only a new answer removes it.
+    app.answer = "Keep read-only";
+    expect(await run(first, "setup", "--writes", "on"), "INSTALLED_READ_ONLY", 0);
+    assert.deepEqual([app.asked - before, state().writeMode], [1, "readonly"]);
+  });
+  await t.test("the last line says what is open, what stays closed, and where the person opens it", async () => {
+    const last = async (extra) => {
+      app.answer = () => { app.click("Allow"); app.switches(JSON.stringify({ allowWrites: true, allowNoteCreates: true, ...extra })); };
+      expect(await run(first, "setup", "--writes", "off"), "INSTALLED", 0);
+      const outcome = await run(first, "setup", "--writes", "on");
+      expect(outcome, "INSTALLED", 0);
+      assert.equal(state().writeMode, "full");
+      return /^NEXT: .*$/mu.exec(outcome.stdout)[0];
+    };
+    const none = await last({});
+    assert.match(none, /can now edit and create notes in this vault\. Still closed: moving and deleting notes\. Only the user opens this/u);
+    for (const name of ["Allow note moves and renames", "Allow note deletion", "Autoriser les déplacements natifs gouvernés", "Autoriser les suppressions gouvernées de notes"]) assert.ok(none.includes(`"${name}"`), name);
+    const moves = await last({ allowNativeMoves: true });
+    assert.match(moves, /; moving notes was already open in Obsidian\. Still closed: deleting notes\./u);
+    assert.doesNotMatch(moves, /Allow note moves/u);
+    const both = await last({ allowNativeMoves: true, allowNoteDeletes: true });
+    assert.match(both, /moving and deleting notes was already open/u);
+    assert.doesNotMatch(both, /Still closed/u);
+    app.answer = undefined;
   });
   await t.test("--writes off needs no answer, and removal gives every file back", async () => {
     expect(await run(first, "setup", "--writes", "off"), "INSTALLED", 0);

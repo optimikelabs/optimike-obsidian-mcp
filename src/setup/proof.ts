@@ -98,10 +98,10 @@ export async function prove(state: InstallState, writeNote: boolean, seconds = 4
     if (missing.length > 0) throw failed("The server reads another vault:", `it does not list ${missing.length} note(s) present in ${state.vault}.`);
     proofs.push(`it reads the vault ${path.basename(state.vault)}`);
 
-    if (state.writeMode === "guarded" && !vaultAllowsWrites(state.vault)) {
+    if (state.writeMode !== "readonly" && !vaultAllowsWrites(state.vault)) {
       // Their choice, made in the settings of the plugin: neither a failure nor ours to change.
       proofs.push("writing is turned off in Obsidian, and stays off");
-    } else if (state.writeMode === "guarded") {
+    } else if (state.writeMode !== "readonly") {
       const exists = fs.existsSync(path.join(state.vault, FIRST_NOTE));
       const idempotencyKey = `setup-${randomUUID()}`;
       // A plan goes through the Obsidian plugin and changes nothing.

@@ -255,9 +255,18 @@ folder of the Atomic Write Bridge, and the plugin asks the person in an Obsidian
 **Allow** or **Keep read-only**. A click on **Allow** turns on the two switches
 `allowWrites` and `allowNoteCreates`, and the plugin records the answer with the
 identifier of the request. The installer keeps that identifier outside the vault, and
-moves the server from `readonly` to `guarded` only for the answer to its own request.
+moves the server from `readonly` to `full` only for the answer to its own request.
 Closing the window is a refusal.
 
+- **`full` does not open everything.** The installed server offers the tools of the
+  standard profile only. Each change they make needs its own switch in the settings of the
+  plugin, checked by the plugin itself: `allowWrites` to edit, `allowNoteCreates` to
+  create, `allowNativeMoves` to move or rename, `allowNoteDeletes` to delete. The click
+  turns on the first two; the installer never turns on the last two. If the person had
+  turned them on before, the window says so, and says what the click then makes possible.
+- **Limits of `guarded` that `full` does not have:** 100,000 characters per write and 25
+  operations per batch. The limits of the tools themselves stay, 5 MiB per note among them.
+  An installation in `readonly` or `guarded` stays in that mode after an update.
 - **Switches that are already on are not an answer.** In a copied or synced vault, or one
   set by hand, `--writes on` asks all the same, and a refusal leaves the switches as they
   were and the server in `readonly`.
@@ -265,7 +274,7 @@ Closing the window is a refusal.
   made elsewhere, it opens no question. The answer given on another computer is ignored.
 - **A request that disappears is not a refusal.** The installer asks again once, then
   stops, and the server stays in `readonly`.
-- **Once allowed, it is not asked again.** `setup` and `update` keep `guarded`, until
+- **Once allowed, it is not asked again.** `setup` and `update` keep `full`, until
   `--writes off`, a change of vault, or `--writes on` after the switches were turned off
   in Obsidian.
 

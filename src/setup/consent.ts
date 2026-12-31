@@ -11,12 +11,17 @@ import { readWriteRequest, REVIEW_WRITE_REQUEST_COMMAND, WRITE_REQUEST_LIFETIME_
 export const WRITE_BRIDGE = "obsidian-atomic-write-bridge";
 export const WRITE_SWITCHES = ["allowWrites", "allowNoteCreates"];
 export const writeBridgeSettings = (vault: string): string => path.join(pluginDirectory(vault, WRITE_BRIDGE), "data.json");
+/** What the person opens one by one in Obsidian, never this installer; with the words of the settings screen. */
+export const PERSON_SWITCHES = [
+  { key: "allowNativeMoves", change: "moving", english: "Allow note moves and renames", french: "Autoriser les déplacements natifs gouvernés" },
+  { key: "allowNoteDeletes", change: "deleting", english: "Allow note deletion", french: "Autoriser les suppressions gouvernées de notes" },
+] as const;
 const requestFile = (vault: string): string => path.join(pluginDirectory(vault, WRITE_BRIDGE), writeRequestFile(vault));
 
-function switches(vault: string): Record<string, unknown> {
+function switches(vault: string, keys: readonly string[] = WRITE_SWITCHES): Record<string, unknown> {
   try {
     const settings = JSON.parse(readIfPresent(writeBridgeSettings(vault))?.toString("utf8") ?? "{}") as Record<string, unknown> | null;
-    return Object.fromEntries(WRITE_SWITCHES.map((key) => [key, settings?.[key] ?? null]));
+    return Object.fromEntries(keys.map((key) => [key, settings?.[key] ?? null]));
   } catch {
     // Damaged, or Obsidian is writing it at this very moment: not an agreement.
     return {};
@@ -28,6 +33,16 @@ export const vaultAllowsWrites = (vault: string): boolean => {
   const current = switches(vault);
   return WRITE_SWITCHES.every((key) => current[key] === true);
 };
+
+/** One line for the end of the installation: what the AI may do now, what stays closed, and where to open it. */
+export function whatIsOpen(vault: string): string {
+  const current = switches(vault, PERSON_SWITCHES.map(({ key }) => key));
+  const open = PERSON_SWITCHES.filter(({ key }) => current[key] === true).map(({ change }) => change);
+  const closed = PERSON_SWITCHES.filter(({ key }) => current[key] !== true);
+  const names = (language: "english" | "french"): string => closed.map((item) => `"${item[language]}"`).join(", ");
+  return `The AI can now edit and create notes in this vault${open.length > 0 ? `; ${open.join(" and ")} notes was already open in Obsidian` : ""}.` +
+    (closed.length === 0 ? "" : ` Still closed: ${closed.map(({ change }) => change).join(" and ")} notes. Only the user opens this, in Obsidian: Settings → Community plugins → Optimike Atomic Write Bridge → ${names("english")} (in French: Paramètres → Modules complémentaires → Optimike Atomic Write Bridge → ${names("french")}).`);
+}
 
 /** Removes our request, also under the name it had before this computer was renamed; those of other computers stay. */
 export function withdrawWriteRequest(record: VaultRecord): void {

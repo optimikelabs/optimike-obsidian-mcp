@@ -121,7 +121,9 @@ Enable Local REST API first, then enable Optimike Atomic Write Bridge.
 `optimike-obsidian-mcp setup --writes on` leaves `write-request-<computer>.json` in this
 plugin's folder, one name per computer and vault. The plugin then asks the person in a
 window, even when the two switches are already on. **Allow** turns on `allowWrites` and
-`allowNoteCreates`; **Keep read-only**, or closing the window, changes no setting. The
+`allowNoteCreates`, never `allowNativeMoves` or `allowNoteDeletes`: when the person had
+already turned these on, the window names them and says what the click makes possible.
+**Keep read-only**, or closing the window, changes no setting. The
 plugin then writes `"answer": "allowed"` or `"refused"` in the same file, after the
 settings are saved, and the installer removes the file once it has read the answer. If the
 answer cannot be saved, the person sees a notice and the installer can ask again. A

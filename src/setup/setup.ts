@@ -4,7 +4,7 @@ import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { chooseBackendPort, portTakenByAnother, stopBackend } from "./backend.js";
 import { CLIENT_NAMES, connectClient, detectClients, disconnectClient, planClient, type ClientTarget } from "./clients.js";
-import { askInObsidian, vaultAllowsWrites, withdrawWriteRequest, WRITE_BRIDGE, writeBridgeSettings } from "./consent.js";
+import { askInObsidian, vaultAllowsWrites, whatIsOpen, withdrawWriteRequest, WRITE_BRIDGE, writeBridgeSettings } from "./consent.js";
 import { editFile, readIfPresent, setJson, writeAtomic } from "./files.js";
 import { LOCAL_REST_ID, localRestSettingsFile, pluginDirectory } from "./localRest.js";
 import * as obsidian from "./obsidian.js";
@@ -174,9 +174,9 @@ export async function setup(options: SetupOptions): Promise<number> {
   const writes = options.writes ?? (sameVault ? undefined : chosen.practice ? "on" : "off");
   // In a real vault this option only asks: the person allows it in Obsidian, once per installation.
   // Switches already on are not their answer: the vault may be copied, synced or set by hand.
-  const alreadyWrites = sameVault && state!.writeMode === "guarded" && vaultAllowsWrites(chosen.path);
+  const alreadyWrites = sameVault && state!.writeMode === "full" && vaultAllowsWrites(chosen.path);
   const mustAsk = options.writes === "on" && !chosen.practice && !alreadyWrites;
-  const writeMode = writes === undefined ? state!.writeMode : writes === "on" && !mustAsk ? "guarded" : "readonly";
+  const writeMode = writes === undefined ? state!.writeMode : writes === "on" && !mustAsk ? "full" : "readonly";
 
   report.title("2. Server");
   let current = state?.current;
@@ -254,7 +254,7 @@ export async function setup(options: SetupOptions): Promise<number> {
   let refused = false;
   if (mustAsk) {
     refused = (await askInObsidian(record, options.waitSeconds, save)) === "refused";
-    if (!refused) next.writeMode = "guarded";
+    if (!refused) next.writeMode = "full";
     // Saved before the request goes: a run cut here does not ask again.
     save();
     withdrawWriteRequest(record);
@@ -281,14 +281,16 @@ export async function setup(options: SetupOptions): Promise<number> {
         ? "The AI can read this vault and cannot change it. If the user wants note edits and creation later: npx -y optimike-obsidian-mcp@latest setup --writes on. Obsidian then asks them."
         : !vaultAllowsWrites(chosen.path)
         ? "Writing is turned off in the settings of the plugin in Obsidian: the AI can read this vault and cannot change it. Only the user turns it on again."
-        : "The AI can create and edit notes in this vault. Moving and deleting notes stay forbidden."),
+        : next.writeMode === "guarded"
+        ? "The AI can edit and create notes in this vault. Moving and deleting stay forbidden. If the user wants to decide this in Obsidian: npx -y optimike-obsidian-mcp@latest setup --writes on. Obsidian then asks them again."
+        : whatIsOpen(chosen.path)),
   );
   return EXIT.done;
 }
 
 /** Only switches this installer turned on are turned off again. */
 function bridgeSwitchedOnByUs(state: InstallState | undefined, record: VaultRecord): boolean {
-  return record.writesBefore !== undefined || (state?.writeMode === "guarded" && obsidian.samePath(state.vault, record.path));
+  return record.writesBefore !== undefined || (state !== undefined && state.writeMode !== "readonly" && obsidian.samePath(state.vault, record.path));
 }
 
 /** Runs `target`, server and plugins together, and checks it. Nothing is final before the check. */

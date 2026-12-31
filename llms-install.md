@@ -60,7 +60,7 @@ Then ask the user, in one message and in their language:
    a first try: it holds three sample notes and touches none of theirs.
 2. **Do they want the AI to write in this vault?** Without a clear yes, it only reads.
    With a yes, Obsidian asks them to confirm in a window, and the AI can then create and
-   edit notes. Moving and deleting notes stay forbidden.
+   edit notes. Moving and deleting notes keep their own settings in Obsidian, off at first.
 3. **If Obsidian is open, may they quit it** when you say so? It is reopened for them.
 
 Tell them what will be installed (see above), that they will restart their AI
@@ -119,6 +119,12 @@ the same command once more. If the message comes back, stop and show it to the u
 - A first question to try: "List the notes at the root of my Obsidian vault."
 - If they allowed writing, or chose the practice vault, a note named
   `Optimike MCP - first note.md` proves that writing works. They can delete it.
+- After **Allow**, the AI can edit and create notes. Moving and deleting stay closed until the
+  user opens them in Obsidian: Settings, Community plugins, Optimike Atomic Write Bridge,
+  **Allow note moves and renames** or **Allow note deletion** (in French: Paramètres, Modules
+  complémentaires, **Autoriser les déplacements natifs gouvernés** or **Autoriser les
+  suppressions gouvernées de notes**). Never do it for them. The `NEXT:` line says what is
+  open in their vault.
 - Later, "Update Optimike Obsidian MCP" is enough (next section).
 - If the server stops answering one day, run `setup` again: it checks everything and
   repairs what it can. With Obsidian open on the vault, it takes about a minute.

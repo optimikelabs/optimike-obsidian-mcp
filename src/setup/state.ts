@@ -28,7 +28,8 @@ export type InstallState = {
   current: InstalledVersion;
   previous?: InstalledVersion;
   vault: string;
-  writeMode: "readonly" | "guarded";
+  /** `full` after the person's answer: each kind of change then keeps its own switch in Obsidian. `guarded` has a second lock nobody can open from there; an update keeps it as it is. */
+  writeMode: "readonly" | "guarded" | "full";
   backendPort: number;
   vaults: VaultRecord[];
   clients: ClientRecord[];

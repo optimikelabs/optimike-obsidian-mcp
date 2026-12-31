@@ -264,9 +264,18 @@ demande dans le dossier de l’Atomic Write Bridge, et le plugin pose la questio
 personne dans une fenêtre d’Obsidian : **Autoriser** ou **Garder la lecture seule**. Un
 clic sur **Autoriser** active les deux réglages `allowWrites` et `allowNoteCreates`, et le
 plugin enregistre la réponse avec l’identifiant de la demande. L’installateur garde cet
-identifiant hors du coffre, et ne fait passer le serveur de `readonly` à `guarded` que
+identifiant hors du coffre, et ne fait passer le serveur de `readonly` à `full` que
 pour la réponse à sa propre demande. Fermer la fenêtre vaut refus.
 
+- **`full` n’ouvre pas tout.** Le serveur installé n’offre que les outils du profil
+  standard. Chaque changement qu’ils font exige son propre réglage dans le plugin, contrôlé
+  par le plugin lui-même : `allowWrites` pour modifier, `allowNoteCreates` pour créer,
+  `allowNativeMoves` pour déplacer ou renommer, `allowNoteDeletes` pour supprimer. Le clic
+  active les deux premiers ; l’installateur n’active jamais les deux derniers. Si la
+  personne les avait déjà activés, la fenêtre le dit, et dit ce que le clic permet alors.
+- **Limites de `guarded` que `full` n’a pas :** 100 000 caractères par écriture et 25
+  opérations par lot. Les limites propres aux outils restent, dont 5 Mio par note. Une
+  installation en `readonly` ou en `guarded` garde ce mode après une mise à jour.
 - **Des réglages déjà activés ne sont pas une réponse.** Dans un coffre copié, synchronisé
   ou réglé à la main, `--writes on` pose quand même la question, et un refus laisse les
   réglages tels qu’ils étaient et le serveur en `readonly`.
@@ -276,7 +285,7 @@ pour la réponse à sa propre demande. Fermer la fenêtre vaut refus.
 - **Une demande qui disparaît n’est pas un refus.** L’installateur la repose une fois, puis
   s’arrête, et le serveur reste en `readonly`.
 - **Une fois autorisée, l’écriture n’est plus redemandée.** `setup` et `update` gardent
-  `guarded`, jusqu’à `--writes off`, un changement de coffre, ou `--writes on` après la
+  `full`, jusqu’à `--writes off`, un changement de coffre, ou `--writes on` après la
   coupure des réglages dans Obsidian.
 
 - **Ce que cela protège.** Une IA qu’une page, une note ou un fichier piégé pousse à

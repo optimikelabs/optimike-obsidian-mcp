@@ -434,6 +434,7 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
       get file() { return join(directory, writeRequestFile(basePath)); },
       vault: basePath,
       allowed: () => this.allowWrites && this.allowNoteCreates,
+      open: () => ({ moves: this.allowNativeMoves, deletes: this.allowNoteDeletes }),
       allow: async () => {
         const before = [this.allowWrites, this.allowNoteCreates] as const;
         this.allowWrites = this.allowNoteCreates = true;
