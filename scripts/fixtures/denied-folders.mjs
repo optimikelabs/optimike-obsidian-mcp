@@ -168,7 +168,6 @@ export async function startObsidian(vault, { secret = true } = {}) {
   const tasks = bridgeTasks(secret);
   const writes = [];
   const requests = [];
-  const hooks = {};
   const read = (file) => readFileSync(path.join(vault, file), "utf8");
   const atomic = (file) => {
     if (!existsSync(path.join(vault, file))) return [404, publicAtomicErrorPayload("note_not_found")];
@@ -239,9 +238,7 @@ export async function startObsidian(vault, { secret = true } = {}) {
       if (action === "schema") return [200, baseSchema(file)];
       if (action === "config") {
         if (method !== "GET") { writes.push(["config", file]); return [200, { ok: true, id: file, warnings: [] }]; }
-        const yaml = read(file);
-        hooks.afterConfig?.();
-        return [200, { id: file, yaml, json: parse(yaml) }];
+        return [200, { id: file, yaml: read(file), json: parse(read(file)) }];
       }
       if (action === "upsert") {
         for (const operation of body.operations) if (!body.dryRun) writes.push(["upsert", operation.file]);
@@ -349,7 +346,7 @@ export async function startObsidian(vault, { secret = true } = {}) {
     response.end(typeof payload === "string" ? payload : JSON.stringify(payload));
   });
   await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-  return { baseUrl: `http://127.0.0.1:${server.address().port}`, writes, requests, hooks,
+  return { baseUrl: `http://127.0.0.1:${server.address().port}`, writes, requests,
     close: () => { server.closeAllConnections(); return new Promise((done) => server.close(done)); } };
 }
 

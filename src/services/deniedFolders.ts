@@ -16,6 +16,7 @@ const SETTING = "OBSIDIAN_DENIED_FOLDERS";
 export const DENIED_FOLDER = "denied_folder";
 export const DENIED_FOLDER_MISSING = "denied_folder_missing";
 const DENIED_FOLDERS_TOOL_OFF = "denied_folders_tool_off";
+const DENIED_FOLDERS_TEMPLATE_CODE = "denied_folders_template_code";
 /** How long one directory's links, or the presence of a denied folder, stay known. */
 const OBSERVATION_TTL_MS = 1_000;
 
@@ -39,6 +40,11 @@ function missingFolderRefusal(): McpError {
 /** The whole tool is off, whatever the request: the public boundary adds what to use instead. */
 export function toolOffRefusal(): McpError {
   return new McpError(BaseErrorCode.FORBIDDEN, "This tool is turned off while folders are closed.", { reasonCode: DENIED_FOLDERS_TOOL_OFF });
+}
+
+/** A plugin of Obsidian would run it with access to every note. */
+export function templateCodeRefusal(): McpError {
+  return new McpError(BaseErrorCode.FORBIDDEN, "Template code is not written while folders are closed.", { reasonCode: DENIED_FOLDERS_TEMPLATE_CODE });
 }
 
 export function isDeniedFolderRefusal(error: unknown): error is McpError {

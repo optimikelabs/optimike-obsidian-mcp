@@ -1,6 +1,6 @@
 // OBSIDIAN_DENIED_FOLDERS: every public tool, on a vault whose denied folders
 // hold unique words. Usage: node scripts/test-denied-folders.mjs [part…]
-// Parts are independent and can run side by side: rules startup live headless readonly search plans proxy proxy-unaware proxy-alone shared-cache behaviour.
+// Parts are independent and can run side by side: rules startup live headless readonly headless-bases search plans proxy proxy-unaware proxy-alone shared-cache behaviour.
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -69,23 +69,19 @@ async function assertProtectionStated(server) {
   assert.deepEqual(leaks(server.stderr()), []);
 }
 
-/** Ways to reach another property of a file, or another file, without writing its name. */
-const COMPUTED = [
-  '(file)["backl" + "inks"].length', 'file ["name"]', '[file][0].name', 'if(true, file)["ba" + "cklinks"]', 'file/**/["name"]', 'file.file["x" + "y"]', "file?.name",
-  'this.file.name', 'this["fi" + "le"]', 'file.asLink()["as" + "File"]()', 'file.asLink()?.["as" + "File"]()', 'file.asLink()/**/["as" + "File"]()', 'file.asLink()//\n["as" + "File"]()',
-  "file.asLink()[`as${'File'}`]()", "file.b\\u0061cklinks",
-  // A guessed title becomes a path; a letter that lowers to "k"; a quote or a slash that would hide what follows.
-  'image(link("x")).toString()', "file.bac\u212Alinks", '/"/.matches("a") || file.backlinks.length > 0 || "" == ""', '1 / 2 + file.backlinks.length / 2', "'\\'' + file.backlinks.length + '\\''",
-  'futureFunction("x")', "file.futureProperty",
-];
-const ORDINARY = [
-  'file.name', 'file . mtime.relative()', 'if(note.statut == "actif", "oui", "non")', '["a", "b"].contains(statut)', 'note["ma propriété"]', "tags[0]", 'note.file', 'formula.f0 + 1',
-  'link("Ouverte", "lire https://exemple.fr")', 'file.hasTag("projet")', '"[[" + file.name + "]]"', 'list(note.liste).map(value * 2)', "file.properties.statut",
-  'if(note.retard, "Due this week", "One file per client")', 'note[note.clef]', "tags.map(value.toString() + tags[index])", "note.links.length", 'note["file"]', "backlinks + 1",
-  'link("Ouverte").toString().contains("https://exemple.fr/file(1)")', 'file.name.replace(/["\\/]/g, "-").split("/")[0]', "(note.a + note.b) / 2 / note.c", "'l\\'été' + \"\\\"\"",
-  "((date(note.échéance) - today()) / 86400000).round(1)", "file.mtime.format(\"YYYY-MM-DD\")", 'now() - file.ctime > duration("1 week")', "[1, 2, 3].reduce(acc + value, 0)", "values",
-  'file.inFolder("Notes") && !file.hasTag("a", "b") || file.hasLink("Ouverte")', 'if(file.tags.isEmpty(), "", file.tags.join(", "))', "", "-note.solde.abs()",
-];
+/**
+ * Bases that made Obsidian give a closed title or property, each past a guard that read their text: written
+ * out, assembled, under the name of a view, hidden in a comment or in a pattern, after a view that is not one.
+ */
+const LEAKING_BASES = [
+  ...['file("Zorglub").properties', "file.backlinks", '(file)["backl" + "inks"]', 'this["fi" + "le"].backlinks', 'image(link("Zorglub")).toString()', 'file.asLink()//\n["as" + "File"]()',
+    "1 //\n+file.backlinks/2/", '/[/\n]/.matches("a") || file.backlinks.length > 0'].map((f) => ({ formulas: { f } })),
+  ...["name", "displayName"].map((name) => ({ formulas: { [name]: "file.backlinks" } })),
+  { filters: { and: ["file.backlinks.length > 0"] } }, { summaries: { f: "file.backlinks" } }, { views: [null, { type: "table", name: "Table", limit: 2 }] },
+].map((base) => ({ views: [{ type: "table", name: "Table" }], ...base }));
+/** The two routes on which Obsidian, or its bridge, runs the filters, formulas and sorts of a Base. */
+const assertNoBaseComputed = (obsidian) =>
+  assert.deepEqual(obsidian.requests.map(([, route]) => route).filter((route) => /\/bases\/.+\/query$|\/engine\/evaluate$/u.test(route)), [], "Obsidian was asked to compute a Base");
 
 /**
  * Arguments of text that name no place in the vault. A new argument is not in this list, and must not be
@@ -184,6 +180,33 @@ const parts = {
     assert.deepEqual(full, empty, "results, totals and messages do not depend on closed notes");
   },
 
+  /** Without Obsidian this server computes a Base itself, on the notes left once the closed ones are set aside. */
+  async "headless-bases"() {
+    const table = (extra) => ({ views: [{ type: "table", name: "Table", ...extra }] });
+    const bases = [table(), table({ limit: 1 }), table({ order: ["file.name", "humeur"], sort: [{ property: "file.name", direction: "DESC" }] }), table({ sort: [{ property: "note.krypte", direction: "ASC" }] }),
+      ...['file.name == "Zorglub"', 'file.hasLink("Zorglub")', 'file.folder == "Journal intime"', 'humeur == "calme"', "krypte == 1", "file.backlinks.length > 0", 'file("Zorglub").properties.krypte == 1']
+        .map((filter) => ({ filters: { and: [filter] }, ...table() })), ...LEAKING_BASES];
+    const requests = [{}, { filter: { "file.name": { contains: "Zorglub" } } }, { filter: { krypte: 1 } }, { sort: [{ prop: "file.name", dir: "desc" }], limit: 1 }];
+    const run = ([mode, env], secret) => withServer({ mode, secret, link: false, env: { ...SETTING, ...env },
+      before: (vault) => bases.forEach((base, index) => writeFileSync(path.join(vault, `Notes/b${index}.base`), JSON.stringify(base), "utf8")) }, async (server) => {
+      const answers = [];
+      for (const index of bases.keys()) for (const request of requests) answers.push(await server.call("bases_query", { base_id: `Notes/b${index}.base`, ...request }));
+      return answers.map(({ raw, isError }, index) => {
+        assert.deepEqual(leaks(raw), [], `${mode} b${Math.floor(index / requests.length)}`);
+        // The fingerprint seals the location of the vault.
+        return { isError, raw: normalise(raw, "").replace(/(bindingFingerprint\\*":\s*\\*")[0-9a-f]{64}/gu, "$1<digest>") };
+      });
+    });
+    const modes = [["headless-filesystem", { OBSIDIAN_HEADLESS_BASES_DECLARED: "true" }], ["headless-readonly", { OBSIDIAN_HEADLESS_BASES_SELECTION: "true" }]];
+    for (const mode of modes) {
+      const [full, empty] = await Promise.all([run(mode, true), run(mode, false)]);
+      assert.deepEqual(full, empty, `${mode[0]}: rows, totals and refusals do not depend on closed notes`);
+      const served = full.filter((answer) => !answer.isError).length;
+      assert.ok(served > 4, `${mode[0]} computes some Bases: ${served}`);
+      console.log(`${mode[0]}: ${served} of ${full.length} queries served`);
+    }
+  },
+
   /** Plans sealed before the setting existed, then the setting, then every lifecycle call. */
   plans: () => withServer({ env: { OBSIDIAN_DENIED_FOLDERS: "" } }, async (server, { obsidian, restart, vault }) => {
     const sealed = {};
@@ -205,15 +228,16 @@ const parts = {
     server = await restart(SETTING);
     const tools = new Map((await server.client.listTools()).tools.map((tool) => [tool.name, tool.inputSchema]));
     for (const [family, plans] of Object.entries(sealed)) {
+      const expected = family === "bases_rows_patch" ? "denied_folders_tool_off" : "denied_folder";
       for (const { planRef, args } of plans) {
         for (const role of ["status", "apply", "recover"]) {
           if (!tools.has(`${family}_${role}`)) continue;
           const { idempotencyKey } = args, needsKey = tools.get(`${family}_${role}`).required.includes("idempotencyKey");
           const answer = await server.call(`${family}_${role}`, { planRef, ...(needsKey && { idempotencyKey }) });
-          assert.equal(reason(answer), "denied_folder", `${family}_${role}: ${answer.text}`);
+          assert.equal(reason(answer), expected, `${family}_${role}: ${answer.text}`);
           assert.deepEqual(leaks(answer.raw), [], `${family}_${role}`);
         }
-        assert.equal(reason(await server.call(`${family}_plan`, args)), "denied_folder", `${family}_plan replayed`);
+        assert.equal(reason(await server.call(`${family}_plan`, args)), expected, `${family}_plan replayed`);
       }
     }
     const pending = JSON.parse((await server.call("obsidian_list_pending_operations")).text);
@@ -350,47 +374,28 @@ const parts = {
       const task = async (operonId) => (await server.call("operon_get_task", { operonId })).raw.replace(/[0-9a-f]{8}-[0-9a-f-]{27}|hide001|none001/gu, "");
       assert.equal(await task("hide001"), await task("none001"));
 
-      // A Base that reads other notes, or limits its rows before the server can filter them.
-      for (const yaml of [
-        "views:\n  - type: table\n    name: A\n    limit: 2\n",
-        "formulas:\n  f: 'file(\"x\").properties.krypte'\nviews:\n  - type: table\n    name: A\n",
-        "formulas:\n  f: \"file.\\x62acklinks.length\"\nviews:\n  - type: table\n    name: A\n",
-        ...COMPUTED.map((formula) => JSON.stringify({ formulas: { f: formula }, views: [{ type: "table", name: "A" }] })),
-        JSON.stringify({ filters: { and: [`${COMPUTED[0]} > 0`] }, views: [{ type: "table", name: "A" }] }),
-        JSON.stringify({ views: [{ type: "table", name: "A", filters: { not: [{ or: [`${COMPUTED[0]} > 0`] }] } }] }),
-        JSON.stringify({ summaries: { f: COMPUTED[0] }, views: [{ type: "table", name: "A" }] }),
-        // Only the name of a view is a mere name: a formula may be called `name` too.
-        ...["name", "displayName"].map((name) => JSON.stringify({ formulas: { [name]: "file.backlinks.length" }, views: [{ type: "table", name: "A" }] })),
-        // The bridge skips what is not a view, then takes the first one, with its limit.
-        JSON.stringify({ views: [null, { type: "table", name: "A", limit: 2 }] }),
-        ...[{ groupBy: { property: "file.backlinks" } }, { sort: [{ property: " File.Backlinks", direction: "ASC" }] }].map((option) => JSON.stringify({ views: [{ type: "table", name: "A", ...option }] })),
-        JSON.stringify({ futureKey: "x", views: [{ type: "table", name: "A" }] }),
-      ]) {
-        writeFileSync(path.join(vault, "Notes/Tableau.base"), yaml, "utf8");
-        await refused("bases_query", { base_id: "Notes/Tableau.base" });
+      // Obsidian computes a Base on the closed notes too: whatever the Base and the request, it is not asked to.
+      const base_id = "Notes/Tableau.base", ordinary = readFileSync(path.join(vault, base_id), "utf8");
+      for (const base of LEAKING_BASES) {
+        writeFileSync(path.join(vault, base_id), JSON.stringify(base), "utf8");
+        await refused("bases_query", { base_id }, "denied_folders_tool_off");
       }
-      // Ordinary formulas of real vaults still answer.
-      writeFileSync(path.join(vault, "Notes/Tableau.base"), JSON.stringify({ formulas: Object.fromEntries(ORDINARY.map((formula, index) => [`f${index}`, formula])),
-        filters: { and: ['file.inFolder("Notes")', 'file.ext == "md"'] }, properties: { "file.name": { displayName: "This file [x]" } },
-        summaries: { écart: "values.max() - values.min()" },
-        views: [{ type: "table", name: "file.backlinks (this)", order: ["file.name", "file.file", "note.file", "note.links", "Statut (en cours)", "formula.f0"],
-          groupBy: { property: "note.statut", direction: "ASC" }, sort: [{ property: "file.mtime", direction: "DESC" }], summaries: { "note.prix": "écart" }, columnSize: { "note.prix": 120 } }] }), "utf8");
-      const ordinary = await server.call("bases_query", { base_id: "Notes/Tableau.base" });
-      assert.equal(ordinary.isError, false, ordinary.text);
+      writeFileSync(path.join(vault, base_id), ordinary, "utf8");
+      for (const request of [{}, { filter: { "formula.un": "1" } }, { filter: { and: ["file.backlinks"] } }, { sort: [{ prop: "formula.un", dir: "asc" }] }, { evaluate: false }])
+        assert.match(await refused("bases_query", { base_id, ...request }, "denied_folders_tool_off"), /obsidian_global_search and obsidian_read_note/u);
+      await refused("bases_rows_patch_plan", PROBES.bases_rows_patch_plan().open[0].args, "denied_folders_tool_off");
+      // The text of a Base stays readable, and its rows are open notes like the others.
+      assert.match((await server.call("bases_get_schema", { base_id })).text, /"un"/u);
 
-      // A formula in the request makes the bridge count the closed rows; the other filters and sorts still answer.
-      for (const request of [{ filter: { "formula.f0": "x" } }, { filter: { or: ["humeur", 'formula.f0 == "x"'] } }, { sort: [{ prop: "formula.f0", dir: "asc" }] },
-        // The bridge trims: a line break or a tab in front must not hide the word.
-        { sort: [{ prop: "\nformula.f0", dir: "asc" }] }, { filter: { and: ['\tformula.f0 == "x"'] } }, { filter: { and: ['\n["x"].contains(file.backlinks)'] } },
-        { filter: { not: '["x"].contains(formula.f0)' } }, { sort: [{ prop: "file.backlinks", dir: "asc" }] }])
-        await refused("bases_query", { base_id: "Notes/Tableau.base", ...request });
-      for (const request of [{ filter: { and: ['humeur == "calme"'] } }, { sort: [{ prop: "humeur", dir: "asc" }] }, { filter: { and: ['titre == "file.backlinks formula.x"', "links"] } },
-        { filter: { or: ['file.hasTag("a") and humeur != calme', 'not file.inFolder("Notes")'] } }, { sort: [{ prop: "file.mtime", dir: "desc" }, { prop: "note.formula", dir: "asc" }] }])
-        assert.equal((await server.call("bases_query", { base_id: "Notes/Tableau.base", ...request })).isError, false, JSON.stringify(request));
-      // The Base is rewritten between the check and the query: the answer would come from a text nobody checked.
-      obsidian.hooks.afterConfig = () => writeFileSync(path.join(vault, "Notes/Tableau.base"), "formulas:\n  f: file.backlinks\nviews:\n  - type: table\n    name: A\n", "utf8");
-      await refused("bases_query", { base_id: "Notes/Tableau.base" });
-      delete obsidian.hooks.afterConfig;
+      // Templater may run the code of a new note, and write in it what it read elsewhere.
+      const code = "<% tp.file.include('[[Zorglub]]') %>";
+      for (const [tool, args] of [["obsidian_note_create_plan", { path: "Notes/Neuve.md", content: code, idempotencyKey: "code" }],
+        ["obsidian_update_note", { targetType: "filePath", targetIdentifier: "Notes/Neuve.md", modificationType: "wholeFile", wholeFileMode: "overwrite", content: code }],
+        ["obsidian_text_patch_plan", { path: OPEN, idempotencyKey: "code", operations: [{ op: "append_body", text: code }] }]]) {
+        assert.match(await refused(tool, args, "denied_folders_template_code"), /Nothing was written/u);
+      }
+      assert.equal((await server.call("obsidian_global_search", { query: "<% tp" })).isError, false);
+      assert.deepEqual(obsidian.writes, []);
 
       // Obsidian keeps closed titles and deleted notes in hidden folders, which Local REST serves by path.
       mkdirSync(path.join(vault, ".trash"), { recursive: true });
@@ -452,6 +457,7 @@ const parts = {
       assert.equal((await server.call("obsidian_read_note", { filePath: OPEN })).isError, false, "restored: answers again");
       await refused("obsidian_read_note", { filePath: DENIED });
       assert.deepEqual(deniedWrites(obsidian), []);
+      assertNoBaseComputed(obsidian);
     });
     // Without Obsidian, a Base must answer the same whether its filter matches a closed note or nothing: a refusal would spell out titles.
     await withServer({ mode: "headless-filesystem", link: false, env: { ...SETTING, OBSIDIAN_HEADLESS_BASES_SELECTION: "true" },
@@ -577,7 +583,10 @@ async function sweep(mode) {
         }
       }
     }
-    if (obsidian) assert.deepEqual(deniedWrites(obsidian), [], `${mode}: nothing is written in a denied folder`);
+    if (obsidian) {
+      assert.deepEqual(deniedWrites(obsidian), [], `${mode}: nothing is written in a denied folder`);
+      assertNoBaseComputed(obsidian);
+    }
     return seen;
   });
   const [full, empty] = await Promise.all([run(true), run(false)]);
@@ -589,9 +598,9 @@ async function sweep(mode) {
       const at = [...answer.raw].findIndex((char, index) => char !== other[index]);
       differences.push(`${label}\n  with    …${answer.raw.slice(Math.max(0, at - 150), at + 150)}\n  without …${other.slice(Math.max(0, at - 150), at + 150)}`);
     }
-    if (DENIED_FOLDER_RULES[answer.name] === "disabled" && other.length > 0) {
+    if ((DENIED_FOLDER_RULES[answer.name] === "disabled" || (mode === "live" && DENIED_FOLDER_RULES[answer.name] === "without-obsidian")) && other.length > 0) {
       assert.equal(reason(answer), "denied_folders_tool_off", label);
-      assert.match(answer.text, /turned off because the vault owner closed one or more folders[^"]+(?:operon_\w+|bases_query|ask the vault owner)/u, label);
+      assert.match(answer.text, /turned off because the vault owner closed one or more folders[^"]+(?:operon_\w+|bases_get_schema|obsidian_frontmatter_patch_plan|ask the vault owner)/u, label);
       continue;
     }
     // A closed task is unknown, like a task that never existed.

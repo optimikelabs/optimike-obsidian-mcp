@@ -160,7 +160,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
   ],
   stop: [
     "headless_search_cancelled", "cancelled", "apply_confirmation_declined", "consent_denied",
-    "hidden_path_write_refused", "denied_folder", "denied_folders_tool_off", "headless_note_too_large", "headless_base_file_too_large",
+    "hidden_path_write_refused", "denied_folder", "denied_folders_tool_off", "denied_folders_template_code", "headless_note_too_large", "headless_base_file_too_large",
     "headless_note_unsupported_encoding", "markdown_bom_base_projection_unsupported",
     "delete_physical_path_unsupported", "move_physical_path_unsupported",
     "incomplete_or_unsupported_selection", "asset_file_url_forbidden", "asset_conversion_unverified",

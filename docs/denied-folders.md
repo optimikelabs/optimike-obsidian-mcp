@@ -18,7 +18,7 @@ Without the setting, nothing changes. `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` keeps it
 
 ## What an AI gets
 
-- **Answers without the closed notes**: search, lists, links, Bases, tasks and the state of the server give none of their text, titles, paths, tags or properties, and do not count them. The exceptions are in [What the setting does not protect](#what-the-setting-does-not-protect).
+- **Answers without the closed notes**: search, lists, links, tasks and the state of the server give none of their text, titles, paths, tags or properties, and do not count them. The exceptions are in [What the setting does not protect](#what-the-setting-does-not-protect). Bases cannot be queried while a folder is closed: see [What stops working](#what-stops-working-while-a-folder-is-closed).
 - **A clear refusal** when it asks for the folder itself: `reasonCode: "denied_folder"`. The answer is the same for a note that exists and for one that does not. It does confirm that some folder is closed.
 - **No write inside**, and no move into or out of the folder. A plan prepared before the folder was closed can no longer be read, applied or recovered.
 
@@ -49,10 +49,10 @@ The name of the setting is checked too, by the server and by the stdio proxy. `O
 
 Some answers are computed by Obsidian or Operon over the whole vault and cannot be separated. They are refused rather than answered with a leak. A tool that is turned off says so (`denied_folders_tool_off`) and names another one when there is one:
 
-- `bases_check`, `obsidian_save_journal_alerts`;
+- **Bases cannot be queried**: `bases_query`, `bases_check` and `bases_rows_patch_*`. Obsidian computes the filters, formulas and sorts of a Base on every note, the closed ones included, before this server could remove a row; a result, a count or a warning can then hold what it read there. The AI can still search and read the open notes, read the text of a Base (`bases_get_schema`), edit it, and change the properties of a note. Without Obsidian, `bases_query` answers as before: this server sets the closed notes aside before it computes;
+- `obsidian_save_journal_alerts`;
 - `operon_query_saved_filter`, `operon_find_tasks`, `operon_resolve_task`, `operon_get_relationships`, `operon_build_context`, `operon_get_timer_state`, `operon_get_diagnostics`, `operon_validate`, `operon_list_pending_recoveries`, `operon_recover_mutation`, `operon_create_periodic_task`, `operon_update_periodic_scheduling`;
-- a Base query on a view with a `limit`, or on a Base that uses anything else than what is known to read only the note of the row. Accepted: the properties of the note; `file.name`, `basename`, `path`, `folder`, `ext`, `size`, `ctime`, `mtime`, `tags` and `properties`; `file.hasTag`, `inFolder`, `hasLink`, `hasProperty` and `asLink`; the usual functions on texts, numbers, dates and lists. Refused: `file(…)`, `asFile`, `linksTo`, `image(…)`, `this`, `file` alone, `file.backlinks`, `file.links`, `file.embeds`, and any function this server does not know yet. A single formula of this kind closes the whole Base. The columns of a Base are only those written in the Base;
-- a Base query whose filter or sort uses a formula (`formula.…`): Obsidian would count the closed notes too. Filter or sort on a property;
+- writing a text that contains `<%`, the start of a Templater command (`denied_folders_template_code`): when it is set to run on new notes, this plugin could copy a closed note there;
 - reading or listing a hidden folder of the vault (`.obsidian`, `.trash`, `.smart-env`…), external roots included: Obsidian and its plugins keep titles and deleted notes there;
 - targeting the active note or a periodic note of Obsidian: name the note by its path;
 - moving or deleting an open note that is linked with a closed one, because Obsidian would rewrite or break the closed note, and changing an Operon task related to a closed one. These refusals reveal that such a link exists, not which note it is;
@@ -65,7 +65,8 @@ Some answers are computed by Obsidian or Operon over the whole vault and cannot 
 - The files that this server already wrote on the computer: its cache, its journals of earlier plans and its logs may still hold older traces. The server no longer serves them. Delete the cache if you need it to forget.
 - The operator page `/statusz` of the HTTP server: its figures may count closed notes. The tools do not give these figures while a folder is closed.
 - A Smart Connections index, a backup or a synchronized copy made by another program.
-- A title that the AI already guesses, when it can both write notes and query Bases: Obsidian compares two links by the note they lead to, so a Base can tell a link to an existing closed note from a link to nothing. It gives neither a title to search from nor any content.
+- A title that the AI already guesses: it can write a link to that title in an open note, then ask to move that note. The refusal tells it that the closed note exists, and gives none of its content.
+- **An Obsidian plugin that runs code written in a note, or copies a computed result into one** (Templater, Dataview and its companions, for example). It reads the whole vault, and what it writes in an open note can be read. This server does not write `<%`, but it does not know every plugin: do not let them run new notes automatically.
 - Hard links: a second name of the same file, placed in an open folder, is an open file.
 - What an AI has already read in earlier conversations.
 

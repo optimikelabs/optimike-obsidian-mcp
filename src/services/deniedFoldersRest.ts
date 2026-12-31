@@ -1,15 +1,10 @@
-import { createHash } from "node:crypto";
-import { promises as fs } from "node:fs";
-import path from "node:path";
 import type { AxiosRequestConfig } from "axios";
 import { parse as parseYaml } from "yaml";
-import { config } from "../config/index.js";
 import { deniedFolderRefusal, deniedFolders } from "./deniedFolders.js";
-import { baseIsOwn, requestIsOwn, viewsOf } from "./deniedFoldersBase.js";
 import { isHiddenVaultPath } from "./hiddenVaultPath.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type {
-  BaseConfigResponse, BaseQueryRequest, BaseQueryResponse, BaseSchemaResponse, BasesListResponse,
+  BaseConfigResponse, BaseSchemaResponse, BasesListResponse,
   FileListResponse, NoteLinksRequest, NoteLinksResponse, SimpleSearchResult,
 } from "./obsidianRestAPI/types.js";
 
@@ -36,7 +31,6 @@ const BODY_PATH_ROUTES = new Set([
 ].map(route => `${ATOMIC}/${route}`).concat(`${BASES}/atomic/bases/read`, `${BASES}/atomic/bases/cas`));
 /** The bridge caps a links answer at this many entries per list. */
 const LINKS_LIMIT = 1_000;
-const LINKED_ALIASES_TTL_MS = 60_000;
 
 const refuse = (): never => { throw deniedFolderRefusal(); };
 
@@ -71,59 +65,6 @@ function namesDeniedPath(value: unknown, keys: ReadonlySet<string>): boolean {
 const NOTE_JSON_FIELDS = new Set(["content", "frontmatter", "path", "stat", "tags"]);
 
 const NEIGHBOUR_KEYS = new Set(["path", "sourcePath", "targetPath", "destinationPath"]);
-
-let aliases: { at: number; paths: string[] } | undefined;
-/** Links elsewhere in the vault that lead into a denied folder: Obsidian indexes their notes under that other path. */
-async function linkedAliases(): Promise<string[]> {
-  if (aliases && Date.now() - aliases.at < LINKED_ALIASES_TTL_MS) return aliases.paths;
-  const paths: string[] = [];
-  const pending = [""];
-  while (pending.length > 0) {
-    await Promise.all(pending.splice(0, 32).map(async relative => {
-      const entries = await fs.readdir(path.join(config.obsidianVaultPath!, relative), { withFileTypes: true }).catch(() => []);
-      for (const entry of entries) {
-        const child = relative ? `${relative}/${entry.name}` : entry.name;
-        if (entry.isSymbolicLink()) {
-          if (!visible(child)) paths.push(child);
-        } else if (entry.isDirectory() && !entry.name.startsWith(".") && visible(child)) pending.push(child);
-      }
-    }));
-  }
-  aliases = { at: Date.now(), paths };
-  return paths;
-}
-
-/** The rows of a denied folder must be gone before Obsidian counts, sorts and pages. */
-async function withoutDeniedRows(filter: unknown): Promise<unknown> {
-  const prefixes = new Set([...deniedFolders().spellings, ...await linkedAliases()]
-    .flatMap(name => [name, name.normalize("NFC"), name.normalize("NFD")]));
-  if ([...prefixes].some(name => /["\\]/u.test(name))) refuse();
-  const exclusions = [...prefixes].map(name => `not file.path.startsWith("${name}/")`);
-  const own = filter !== undefined && !(filter && typeof filter === "object" && Object.keys(filter).length === 0);
-  return { and: [...(own ? [filter] : []), ...exclusions] };
-}
-
-async function queryBase(request: AxiosRequestConfig, id: string, send: Send): Promise<BaseQueryResponse> {
-  const body = (request.data ?? {}) as BaseQueryRequest;
-  const base = await send<BaseConfigResponse>({ method: "GET", url: `/bases/${encodeURIComponent(id)}/config` });
-  // What Obsidian itself read in the file, when the bridge gives it.
-  const spec: unknown = base.json ?? (typeof base.yaml === "string" ? parseYaml(base.yaml) : undefined);
-  const view = viewsOf(spec).find(item => !body.view || String(item.name ?? "") === body.view);
-  // Obsidian applies the limit of a view first: what is left would tell how many rows were closed.
-  if (view?.limit !== undefined || !baseIsOwn(spec) || !requestIsOwn(body.filter, body.sort)) refuse();
-  const answer = await send<BaseQueryResponse>({ ...request, data: { ...body, filter: await withoutDeniedRows(body.filter) } });
-  // The Base may have been rewritten since it was read above.
-  if (answer?.baseSnapshot && typeof base.yaml === "string" &&
-    answer.baseSnapshot.sha256 !== createHash("sha256").update(base.yaml, "utf8").digest("hex")) refuse();
-  if (!Array.isArray(answer?.rows) || answer.rows.some(row => !visible(String(row?.file?.path ?? "")))) refuse();
-  return {
-    ...answer,
-    ...(answer.warnings && {
-      // This warning counts the rows before any request filter.
-      warnings: answer.warnings.map(text => text.replace(/^(formula_filter_not_evaluated:too_many_rows):\d+:/u, "$1:")),
-    }),
-  };
-}
 
 async function readBaseSchema(request: AxiosRequestConfig, id: string, send: Send): Promise<BaseSchemaResponse> {
   const [schema, base] = [await send<BaseSchemaResponse>(request),
@@ -240,11 +181,10 @@ export async function guardObsidianRequest<T>(request: AxiosRequestConfig, send:
   }
   if (/\/(?:native-note-move|note-delete)\/(?:preflight|apply|status)$/u.test(pathname) && pathname.startsWith(ATOMIC))
     return neighbourhood<T>(request, send);
-  const base = /^(?:\/extensions\/obsidian-bases-bridge)?\/bases\/(.+)\/(schema|query|config|upsert)$/u.exec(pathname);
+  const base = /^(?:\/extensions\/obsidian-bases-bridge)?\/bases\/(.+)\/(schema|config|upsert)$/u.exec(pathname);
   if (base) {
     const id = decodeURIComponent(base[1]!);
     assertAllowed(id);
-    if (base[2] === "query") return await queryBase(request, id, send) as T;
     if (base[2] === "schema") return await readBaseSchema(request, id, send) as T;
     if (base[2] === "upsert") {
       if (!Array.isArray(data?.operations)) refuse();
@@ -252,7 +192,9 @@ export async function guardObsidianRequest<T>(request: AxiosRequestConfig, send:
     }
     return send<T>(request);
   }
-  // `/active/` may be a closed note; `notes/inspect`, `engine/evaluate`, `/search/`, `/commands/`
-  // and `/open/` compute on the whole vault or act on whatever Obsidian shows.
+  // `/active/` may be a closed note; `notes/inspect`, `/search/`, `/commands/` and `/open/` compute on the
+  // whole vault or act on whatever Obsidian shows. So do `/bases/…/query` and `engine/evaluate`: the filters,
+  // formulas and sorts of a Base run on the closed notes before any row could be removed, and a Base can
+  // write what it read there in an open row, a warning or a count. Reading its text cannot prevent that.
   throw new McpError(BaseErrorCode.FORBIDDEN, deniedFolderRefusal().message, { reasonCode: "denied_folder" });
 }

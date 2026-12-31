@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/server";
-import { deniedFolderRefusal, deniedFolders, toolOffRefusal } from "../services/deniedFolders.js";
+import { deniedFolderRefusal, deniedFolders, templateCodeRefusal, toolOffRefusal } from "../services/deniedFolders.js";
 import { getToolSurfaceEntry } from "./toolSurfaceRegistry.js";
 
 /**
@@ -17,7 +17,9 @@ export type DeniedFolderRule =
   /** Says nothing about notes: still answers while a denied folder cannot be found. */
   | "neutral"
   /** Its answer is computed by Obsidian or Operon over the whole vault and cannot be separated. */
-  | "disabled";
+  | "disabled"
+  /** The same, unless Obsidian is absent: this server then reads the open notes only, and computes on them alone. */
+  | "without-obsidian";
 
 const each = <Rule extends DeniedFolderRule>(rule: Rule, names: string) =>
   Object.fromEntries(names.trim().split(/\s+/u).map(name => [name, rule]));
@@ -32,13 +34,13 @@ export const DENIED_FOLDER_RULES: Readonly<Record<string, DeniedFolderRule>> = {
     obsidian_manage_frontmatter obsidian_manage_tags obsidian_batch_frontmatter obsidian_manage_canvas
     obsidian_validate_format obsidian_admin_filesystem obsidian_list_pending_operations obsidian_operation_close
     obsidian_runtime_maintenance smart_semantic_search list_all_tasks query_tasks
-    bases_list bases_get_schema bases_query bases_create bases_upsert_config bases_upsert_rows
+    bases_list bases_get_schema bases_create bases_upsert_config bases_upsert_rows
     operon_status operon_get_configuration operon_list_tasks operon_query_tasks operon_get_task operon_adopt_task
     operon_create_task operon_update_task operon_set_pinned operon_update_tasks operon_transition_task
     operon_relocate_task operon_set_relationships operon_update_recurrence operon_convert_task`),
   ...each("checked", lifecycle(`
     obsidian_text_patch obsidian_frontmatter_patch obsidian_note_replace obsidian_note_create obsidian_note_delete
-    obsidian_note_move bases_rows_patch bases_formula_patch bases_config_patch bases_create obsidian_canvas_patch
+    obsidian_note_move bases_formula_patch bases_config_patch bases_create obsidian_canvas_patch
     obsidian_canvas_create asset_import`, "plan apply status")),
   ...each("checked", lifecycle(`
     obsidian_text_patch obsidian_frontmatter_patch obsidian_note_replace bases_formula_patch bases_config_patch
@@ -47,6 +49,9 @@ export const DENIED_FOLDER_RULES: Readonly<Record<string, DeniedFolderRule>> = {
     external_list external_stat external_read external_handoff external_references_scan
     external_move_plan external_move_status external_move_apply external_move_rollback`),
   ...each("neutral", "obsidian_runtime_status external_runtime_status external_roots_list bases_functions"),
+  bases_query: "without-obsidian",
+  // To seal a row, the plan asks the bridge which rows the Base selects.
+  ...each("disabled", lifecycle("bases_rows_patch", "plan apply status")),
   ...each("disabled", `
     bases_check obsidian_save_journal_alerts
     operon_query_saved_filter operon_find_tasks operon_resolve_task operon_get_relationships operon_build_context
@@ -54,9 +59,14 @@ export const DENIED_FOLDER_RULES: Readonly<Record<string, DeniedFolderRule>> = {
     operon_recover_mutation operon_create_periodic_task operon_update_periodic_scheduling`),
 };
 
+/** Obsidian computes a Base on the closed notes before anything could be removed: no tool asks it to. */
+const NO_BASE = "Obsidian cannot compute a Base without reading the closed notes. Use obsidian_global_search and obsidian_read_note for the notes, and bases_get_schema for the filters, formulas and views written in the .base file.";
 /** What still answers the same need, when something does. */
 const INSTEAD_OF: Readonly<Record<string, string>> = {
-  bases_check: "bases_query returns the computed values of one Base.",
+  bases_query: NO_BASE,
+  bases_check: NO_BASE,
+  ...Object.fromEntries(["plan", "apply", "status"].map(role =>
+    [`bases_rows_patch_${role}`, "Use obsidian_frontmatter_patch_plan on the note itself."])),
   operon_query_saved_filter: "operon_query_tasks accepts the same kind of conditions as arguments.",
   operon_find_tasks: "Use operon_query_tasks with search, dates or statuses.",
   operon_resolve_task: "Use operon_query_tasks with search or pathIncludes to find the operonId.",
@@ -99,6 +109,12 @@ function assertArguments(value: unknown, key = ""): void {
   }
 }
 
+/** Templater can run the code of a new note, then leave what it read in that open note. */
+function assertNoTemplateCode(name: string, input: unknown): void {
+  if (!getToolSurfaceEntry(name)?.annotationClass.startsWith("read-only") && JSON.stringify(input ?? null).includes("<%"))
+    throw templateCodeRefusal();
+}
+
 /** Whatever the field is called: Obsidian and the bridges add new ones. */
 function answersDenied(value: unknown): boolean {
   if (typeof value === "string") {
@@ -123,13 +139,14 @@ function assertAnswer(name: string, result: any): void {
 }
 
 /** Install after the public error boundary and before the vault instructions gate, which reads vault files. */
-export function installDeniedFoldersGate(server: McpServer): void {
+export function installDeniedFoldersGate(server: McpServer, runtimeMode: string): void {
   if (!deniedFolders().active) return;
+  const withObsidian = !runtimeMode.startsWith("headless");
   const register = server.registerTool.bind(server) as (...args: any[]) => any;
   server.registerTool = ((name: string, configuration: any, callback: (...args: any[]) => any) =>
     register(name, configuration, async (...args: any[]) => {
       const rule = DENIED_FOLDER_RULES[name];
-      if (!rule || rule === "disabled") throw toolOffRefusal();
+      if (!rule || rule === "disabled" || (rule === "without-obsidian" && withObsidian)) throw toolOffRefusal();
       if (rule === "neutral") return callback(...args);
       deniedFolders().assertLocated();
       if (rule === "external-root") return callback(...args);
@@ -137,6 +154,7 @@ export function installDeniedFoldersGate(server: McpServer): void {
       // The active note is whichever one the user has open: it may be a closed one.
       if (input && "targetType" in input && input.targetType !== "filePath") throw deniedFolderRefusal();
       assertArguments(input);
+      assertNoTemplateCode(name, input);
       const result = await callback(...args);
       assertAnswer(name, result);
       return result;

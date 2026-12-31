@@ -1902,7 +1902,7 @@ async function createMcpServerInstance(
     advertiseOnCatalogue: config.mcpTransportType === "http",
     ...(publicationSession && { publicationSession: true }),
   });
-  installDeniedFoldersGate(server);
+  installDeniedFoldersGate(server, config.obsidianRuntimeMode);
   installVaultInstructionsGate(server, vaultInstructions);
 
   try {
