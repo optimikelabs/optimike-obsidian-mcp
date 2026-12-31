@@ -62,7 +62,7 @@ const ObsidianGlobalSearchInputSchema = z
       .boolean()
       .optional()
       .default(false)
-      .describe("Treat 'query' as regex. Defaults to false."),
+      .describe("Treat 'query' as regex; ^ and $ match at each line. Defaults to false."),
     caseSensitive: z
       .boolean()
       .optional()
@@ -428,7 +428,7 @@ export const processObsidianGlobalSearch = async (
       logger.debug("The vault folder cannot answer this search. Searching through Obsidian.", opContext);
       return false;
     }
-    // Not through Obsidian: a regex that never ends would run in this thread and block the server.
+    // Not through Obsidian: a regex that never ends would not end there either.
     if (found.stopped === "time_budget" && !found.read) budget.abort(budgetExpired);
     checkBudget();
     progress.phase = "file_scan";
