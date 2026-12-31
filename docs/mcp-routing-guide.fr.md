@@ -59,19 +59,19 @@ Dans une regex, `^` et `$` désignent le début et la fin de chaque ligne, en
 live, avec le cache partagé comme en mode headless. Pour viser seulement le
 début ou la fin de la note, écrire `(?<![\s\S])` ou `(?![\s\S])`.
 
-En live, la recherche est la plus rapide quand le serveur tourne sur la même
-machine qu’Obsidian, que `OBSIDIAN_VAULT` désigne le coffre ouvert et que le
-pont Atomic Write est activé. Le pont prouve alors que ce dossier est bien le
-coffre ouvert, et la recherche lit les notes dans le dossier. Elle relit à
-chaque appel toutes les notes du périmètre, sans index : elle renvoie donc le
-texte présent sur le disque. Dans tous les autres cas, y compris un coffre qui
-contient des liens symboliques, la recherche passe par Obsidian et renvoie le
-même type de résultat, plus lentement.
+En live, la recherche lit les notes dans le dossier du coffre quand le serveur
+tourne sur la même machine qu’Obsidian, que `OBSIDIAN_VAULT` désigne le coffre
+ouvert et que le pont Atomic Write est activé. Le pont prouve alors que ce
+dossier est bien le coffre ouvert. La recherche relit à chaque appel toutes les
+notes du périmètre, sans index : elle renvoie donc le texte présent sur le
+disque. Dans tous les autres cas, y compris un coffre qui contient des liens
+symboliques, la recherche passe par Obsidian.
 
-Quand la recherche en live lit le dossier du coffre, elle renvoie toutes les
-notes qui correspondent, avec un total exact et des pages complètes. Au bout de
-20 secondes, ou si les extraits de la page demandée prenaient trop de mémoire,
-elle s’arrête et renvoie ce qu’elle a trouvé comme résultat partiel.
+Quand la recherche en live lit le dossier du coffre, elle examine toutes les
+notes Markdown du périmètre, sans limite de nombre. Au bout de 20 secondes, ou
+si les extraits de la page demandée prenaient trop de mémoire, elle s’arrête et
+renvoie ce qu’elle a trouvé comme résultat partiel. Le serveur lit le dossier
+pour deux recherches à la fois ; les autres attendent leur tour.
 
 Quand la recherche en live passe par Obsidian, elle examine au plus 1 000
 candidats dans le périmètre.

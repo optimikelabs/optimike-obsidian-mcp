@@ -56,18 +56,18 @@ In a regex, `^` and `$` match at the start and end of each line, in live,
 shared-cache and headless searches alike. To match only the start or the end
 of the note, write `(?<![\s\S])` or `(?![\s\S])`.
 
-Live search is fastest when the server runs on the same machine as Obsidian,
-`OBSIDIAN_VAULT` points to the open vault, and the Atomic Write Bridge is
-enabled. The bridge then proves that this folder is the open vault, and the
-search reads the notes from the folder. It reads every note in scope on each
-call, without an index, so it returns the text currently on disk. In every
-other case, including a vault that contains symbolic links, the search goes
-through Obsidian and returns the same kind of result more slowly.
+Live search reads the notes from the vault folder when the server runs on the
+same machine as Obsidian, `OBSIDIAN_VAULT` points to the open vault, and the
+Atomic Write Bridge is enabled. The bridge then proves that this folder is the
+open vault. The search reads every note in scope on each call, without an
+index, so it returns the text currently on disk. In every other case, including
+a vault that contains symbolic links, the search goes through Obsidian.
 
-When live search reads the vault folder, it returns every matching note, with
-exact counts and complete pages. After 20 seconds, or when the snippets of the
-requested page would take too much memory, it stops and returns what it found
-as partial results.
+When live search reads the vault folder, it checks every Markdown note in
+scope, without a limit on their number. After 20 seconds, or when the snippets
+of the requested page would take too much memory, it stops and returns what it
+found as partial results. The server reads the folder for two searches at a
+time; the others wait for their turn.
 
 When live search goes through Obsidian, it scans at most 1,000 in-scope
 candidates. Shared-cache search scans within the time budget and keeps at most
