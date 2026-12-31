@@ -239,15 +239,18 @@ test("live: the global deadline keeps partial live results even when a cache is 
     schema.parse({ query: "needle" }), context, {
       async searchSimple() { return largeVault; },
       async getFileContent() {
-        if (++reads !== 2) return syntheticNote;
+        // Notes are read in parallel: only the first one is delivered in time.
+        if (++reads === 1) return syntheticNote;
         secondReadStarted.resolve();
         return secondRead.promise;
       },
     }, syntheticCache(5, () => "needle"), undefined, 250,
   );
   await secondReadStarted.promise;
+  await settle();
   t.mock.timers.tick(200);
   await settle();
+  const started = reads;
   t.mock.timers.tick(50);
   secondRead.resolve(syntheticNote);
   const result = await resultPromise;
@@ -259,7 +262,7 @@ test("live: the global deadline keeps partial live results even when a cache is 
   assert.equal(result.coverage.candidatesKnown, 1_200);
   assert.equal(result.totalFilesFound, 1);
   assert.equal(result.totalMatchesFound, 2);
-  assert.equal(reads, 2);
+  assert.equal(reads, started, "no read may start after the deadline");
   assert.match(result.message, /Partial results/);
 });
 
@@ -361,7 +364,7 @@ test("live: a deadline reached with only unreadable candidates is an error, not 
   );
   const refused = assert.rejects(search, { code: "TIMEOUT" });
   await settle();
-  assert.equal(reads, 2);
+  assert.ok(reads > 1);
   t.mock.timers.tick(250);
   await refused;
 });
@@ -420,6 +423,34 @@ test("live: a broad query reports the candidate ceiling while a narrow query sta
   assert.equal(broad.coverage.candidatesKnown, 1_202);
   assert.equal(reads, 1_000);
   assert.equal(broad.totalFilesFound, 1_000);
+});
+
+test("live: notes are read in parallel within a bound, and results do not depend on the order of the answers", async () => {
+  const notes = Array.from({ length: 40 }, (_, i) => ({ filename: `Note-${i}.md`, stat: { mtime: i % 7, ctime: 0 } }));
+  let active = 0;
+  let most = 0;
+  const pending = [];
+  const search = processObsidianGlobalSearch(schema.parse({ query: "needle" }), context, {
+    async searchSimple() { return notes; },
+    async getFileContent(path) {
+      most = Math.max(most, ++active);
+      const { promise, resolve } = Promise.withResolvers();
+      pending.push(resolve);
+      await promise;
+      active--;
+      return { content: "needle", stat: notes.find(({ filename }) => filename === path).stat };
+    },
+  });
+  // Always answer the latest request first.
+  for (let answered = 0; answered < notes.length; answered++) {
+    await settle();
+    pending.pop()();
+  }
+  const { results } = await search;
+  assert.ok(most > 1 && most <= 8, `${most} reads at once`);
+  assert.deepEqual(results.map(({ path }) => path), notes
+    .toSorted((a, b) => b.stat.mtime - a.stat.mtime || (a.filename < b.filename ? -1 : 1))
+    .map(({ filename }) => filename));
 });
 
 function syntheticCache(size, contentFor) {

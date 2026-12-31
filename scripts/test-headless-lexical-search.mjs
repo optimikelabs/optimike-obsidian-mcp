@@ -221,13 +221,13 @@ test("cache search preserves requested semantics through MCP dispatch", async t 
   }, options);
 });
 
-test("live REST search preserves regex anchors and unparseable dates", t => withClient(async client => {
-  await t.test("anchors match note boundaries", async () => {
+test("live REST search matches regex anchors at each line and ignores unparseable dates", t => withClient(async client => {
+  await t.test("anchors match line boundaries", async () => {
     const result = await good(client, { query: "^Marker$", useRegex: true });
     assert.equal(result.success, true);
     assert.match(result.message, /API search successful, returned 1 potential files/);
-    assert.equal(result.totalMatchesFound, 0);
-    assert.deepEqual(result.results, []);
+    assert.equal(result.totalMatchesFound, 1);
+    assert.deepEqual(result.results.map(hit => hit.path), ["Desktop.md"]);
   });
   await t.test("an unparseable date leaves results unfiltered", async () => {
     const result = await good(client, { query: "sourceword", modified_since: "invalid-date-abcd" });

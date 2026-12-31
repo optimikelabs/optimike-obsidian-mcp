@@ -141,13 +141,21 @@ function instructionsLeaseAgent(agent: http.Agent): http.Agent {
   return agent;
 }
 
+function leaseAgents(maxSockets: number) {
+  return {
+    httpAgent: instructionsLeaseAgent(new http.Agent({ keepAlive: false, maxSockets })),
+    httpsAgent: instructionsLeaseAgent(new https.Agent({
+      rejectUnauthorized: config.obsidianVerifySsl, keepAlive: false, maxSockets,
+    })),
+  };
+}
+
 export class ObsidianRestApiService {
   private axiosInstance: AxiosInstance;
   private apiKey: string;
-  private readonly leaseHttpAgent = instructionsLeaseAgent(new http.Agent({ keepAlive: false, maxSockets: 1 }));
-  private readonly leaseHttpsAgent = instructionsLeaseAgent(new https.Agent({
-    rejectUnauthorized: config.obsidianVerifySsl, keepAlive: false, maxSockets: 1,
-  }));
+  private readonly instructionsLeaseAgents = leaseAgents(1);
+  // The instructions lease keeps its only socket for as long as the vault stays open.
+  private readonly searchLeaseAgents = leaseAgents(4);
 
   constructor() {
     const apiKey = config.obsidianApiKey; // Get from central config
@@ -736,12 +744,28 @@ export class ObsidianRestApiService {
   // --- Vault Methods ---
 
   /** A read-only Desktop root proof, valid while its direct REST connection is alive. */
-  async attestInstructionsRoot(challenge: string, signal: AbortSignal) {
+  attestInstructionsRoot(challenge: string, signal: AbortSignal) {
+    return this.attestVaultRoot(challenge, signal, this.instructionsLeaseAgents);
+  }
+
+  /** Connections reused by the parallel note reads of one search, then closed. */
+  openReadConnections(maxSockets: number): vaultMethods.ReadAgents & { close(): void } {
+    const httpAgent = new http.Agent({ keepAlive: true, maxSockets });
+    const httpsAgent = new https.Agent({ rejectUnauthorized: config.obsidianVerifySsl, keepAlive: true, maxSockets });
+    return { httpAgent, httpsAgent, close() { httpAgent.destroy(); httpsAgent.destroy(); } };
+  }
+
+  /** The same proof of the mounted vault folder, held for one search. */
+  attestSearchRoot(challenge: string, signal: AbortSignal) {
+    return this.attestVaultRoot(challenge, signal, this.searchLeaseAgents);
+  }
+
+  private async attestVaultRoot(challenge: string, signal: AbortSignal, agents: ReturnType<typeof leaseAgents>) {
     const response = await this.axiosInstance.get<import("node:http").IncomingMessage>(
       "/extensions/obsidian-atomic-write-bridge/status", {
         headers: { "X-Optimike-Instructions-Challenge": challenge },
         // Never occupy a slot in the ordinary REST pool with this long-lived response.
-        httpAgent: this.leaseHttpAgent, httpsAgent: this.leaseHttpsAgent, validateStatus: () => true,
+        ...agents, validateStatus: () => true,
         signal, maxRedirects: 0, responseType: "stream", decompress: false, timeout: 0,
       },
     );
@@ -819,7 +843,7 @@ export class ObsidianRestApiService {
     filePath: string,
     format: "markdown" | "json" = "markdown",
     context: RequestContext,
-    options?: { preserveBom?: boolean; signal?: AbortSignal },
+    options?: { preserveBom?: boolean; signal?: AbortSignal; agents?: vaultMethods.ReadAgents },
   ): Promise<string | NoteJson> {
     return vaultMethods.getFileContent(
       this._request.bind(this),

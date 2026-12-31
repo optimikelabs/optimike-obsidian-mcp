@@ -41,8 +41,10 @@ step 3.
 
 ## 3. Install the Obsidian plugins of the same release
 
-Reading and searching notes works without this step. Bases, verified writes and
-Operon tasks need the plugins shipped with the release, called Bridges.
+Reading and searching notes works without this step, but without the Atomic
+Write Bridge a search stops at 1,000 candidate notes and reports partial
+results. Bases, verified writes and Operon tasks need the plugins shipped with
+the release, called Bridges.
 
 1. Extract the zip outside your vault, and open a terminal in the folder that
    contains `install-bridge-bundle.mjs`.
@@ -54,9 +56,9 @@ Operon tasks need the plugins shipped with the release, called Bridges.
    ```
 
 3. Open Obsidian. In **Settings → Community plugins**, enable the ones you need:
-   **Optimike Atomic Write Bridge** for verified writes, **Bases Bridge (REST)**
-   for Bases, the Operon Bridge only if you use Operon. The installer copies all
-   three; those you leave disabled do nothing.
+   **Optimike Atomic Write Bridge** for complete searches and verified writes,
+   **Bases Bridge (REST)** for Bases, the Operon Bridge only if you use Operon.
+   The installer copies all three; those you leave disabled do nothing.
 
 The installer checks every file and keeps a backup. Checksums, upgrades and
 rollback: [Bridge bundle](bridge-packaging.md).

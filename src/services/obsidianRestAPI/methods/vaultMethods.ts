@@ -9,13 +9,16 @@ import { RequestContext } from "../../../utils/index.js";
 import { NoteJson, FileListResponse, NoteStat, RequestFunction } from "../types.js";
 import { encodeVaultPath } from "../../../utils/obsidian/obsidianApiUtils.js";
 
+/** Connections a caller shares between several reads. */
+export type ReadAgents = { httpAgent: import("node:http").Agent; httpsAgent: import("node:https").Agent };
+
 /**
  * Gets the content of a specific file in the vault.
  * @param _request - The internal request function from the service instance.
  * @param filePath - Vault-relative path to the file.
  * @param format - 'markdown' or 'json' (for NoteJson).
  * @param context - Request context.
- * @param options - Whether to check a JSON read for an omitted UTF-8 BOM.
+ * @param options - Whether to check a JSON read for an omitted UTF-8 BOM, and connections to reuse.
  * @returns The file content (string) or NoteJson object.
  */
 export async function getFileContent(
@@ -23,7 +26,7 @@ export async function getFileContent(
   filePath: string,
   format: "markdown" | "json" = "markdown",
   context: RequestContext,
-  { preserveBom = false, signal }: { preserveBom?: boolean; signal?: AbortSignal } = {},
+  { preserveBom = false, signal, agents }: { preserveBom?: boolean; signal?: AbortSignal; agents?: ReadAgents } = {},
 ): Promise<string | NoteJson> {
   const acceptHeader =
     format === "json" ? "application/vnd.olrapi.note+json" : "text/markdown";
@@ -34,6 +37,7 @@ export async function getFileContent(
       url: `/vault${encodedPath}`,
       headers: { Accept: acceptHeader },
       signal,
+      ...(agents && { httpAgent: agents.httpAgent, httpsAgent: agents.httpsAgent }),
     },
     context,
     "getFileContent",
