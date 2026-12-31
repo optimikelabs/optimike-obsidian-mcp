@@ -132,6 +132,8 @@ test("reading the open vault folder gives exactly what a search through Obsidian
     ["Mots/séparés.md", "alpha loin de bravo"],
     ["Mots/ensemble.md", "alpha bravo, Alpha Bravo"],
     ["Grec.md", "οδος ΟΔΟΣ µ"],
+    ["Kelvin.md", "il fait 5 \u212A dehors"],
+    ["Istanbul.md", "ville \u0130stanbul loin"],
     ["MAJUSCULE.MD", "zyglomètre"],
     ["zyglomètre.md", "seulement dans le nom"],
     ["dist/exclue du cache.md", "zyglomètre"],
@@ -151,6 +153,7 @@ test("reading the open vault folder gives exactly what a search through Obsidian
     { query: "zyglomètre", caseSensitive: true }, { query: "zyglom.tre\\b", useRegex: true },
     { query: "^zyglo", useRegex: true, searchInPath: "Accents" }, { query: "alpha bravo" }, { query: "ΟΔΟΣ" }, { query: "μ" },
     { query: "caf\uFFFD" }, { query: "é" }, { query: "introuvable" }, { query: "un\r\nzyglo" }, { query: "été" },
+    { query: "5 \u212A" }, { query: "\u0130stanbul loin" },
   ]) {
     bridge = true;
     const direct = await search(params);

@@ -52,7 +52,8 @@ function byteFilter(text: string): RegExp {
 }
 // Several words: Obsidian proposes notes that hold them all, wherever they are.
 const severalWords = words !== undefined && words.length !== 1;
-const byteFilters = severalWords ? words.map(byteFilter) : literal === undefined ? [] : [byteFilter(literal)];
+// Not for the lower-case words: U+212A and U+0130 become ASCII letters there, and other bytes.
+const byteFilters = literal === undefined ? [] : [byteFilter(literal)];
 let buffer = Buffer.allocUnsafe(256 * 1024);
 
 function readNote(diskPath: string) {
