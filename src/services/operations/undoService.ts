@@ -107,8 +107,8 @@ export class UndoService {
       if (known.state === "planned" && this.now() - known.createdAt > RUN_PLAN_LIFETIME_MS) return refuse("undo_plan_unavailable");
       return this.preview(this.runner.viewOf(known), [], known.createdAt);
     }
-    const changes = this.changesOf(changeRef);
     this.assertNotUndone(changeRef);
+    const changes = this.changesOf(changeRef);
 
     let status: unknown;
     try { status = await this.engine.status(); } catch { return refuse("undo_requires_obsidian"); }
@@ -145,6 +145,9 @@ export class UndoService {
     } else {
       const change = this.store.getChange(changeRef.slice(changeRef.lastIndexOf(":") + 1)) ?? this.store.getChange(changeRef);
       if (!change || change.changeRef !== changeRef || change.kind === "other") refuse("undo_not_recorded", change ? { tool: change.tool } : {});
+      // One move of a batch that was taken back as a whole.
+      const group = change!.runId === null ? undefined : this.store.getRun(change!.runId);
+      if (group?.kind === "moves") this.assertNotUndone(RUN_PREFIXES.moves + group.runId);
       changes = [change!];
     }
     if (changes.flatMap(pathsOf).some((path) => this.recorder.isDenied(path))) refuse("undo_not_recorded");

@@ -301,7 +301,8 @@ export class UndoRunner implements StepRunner {
     const now = await this.engine.read(step.path);
     // Obsidian repaired this Canvas when the notes moved back. It is not written again: it says whether it is the same.
     if (isCanvasPath(step.path)) return { state: "done", exact: now?.content === kept };
-    if (!now) return { state: "refused", reasonCode: "undo_note_missing" };
+    // A citing note moved or deleted since: the move itself is undone, only this text is not given back.
+    if (!now) return change.kind === "move" ? { state: "done", exact: false } : { state: "refused", reasonCode: "undo_note_missing" };
     if (change.kind === "move") {
       if (!await this.onlyLinksDiffer(kept, now.content, step.path, change.dateKeys, steps)) return { state: "done", exact: false };
     } else if (!unchangedSince(now.content, change)) return { state: "refused", reasonCode: "undo_note_changed" };

@@ -1,0 +1,329 @@
+// Several notes moved behind one plan, on a disposable vault: `node scripts/test-note-move-batch.mjs [section...]`.
+// Sections: together-shortest, together-absolute, together-relative, stopped, cut-server-before, cut-server-after, cut-obsidian, order, refused, dates. Each starts its own server.
+import { startServer, UndoVault } from "./test-support/undo-vault.mjs";
+import { EffectFence } from "../plugins/obsidian-atomic-write-bridge/src/effectFence.ts";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+
+const wanted = process.argv.slice(2);
+const sections = {};
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const TEN = [...Array(10).keys()].map((i) => i + 1), FOUR = TEN.slice(0, 4);
+const from = (i) => `Vrac/Note ${i}.md`, to = (i) => `Projets/Rangé/2026 Note ${i}.md`;
+const moves = (numbers = TEN) => numbers.map((i) => ({ sourcePath: from(i), destinationPath: to(i) }));
+/** Ten notes that link to each other in every way, and a page that cites them all. */
+const linked = () => ({
+  ...Object.fromEntries(TEN.map((i) => [from(i),
+    `\uFEFF---\r\nn: ${i}\r\n---\r\ntexte ${i} [[Note ${i % 10 + 1}]] [[Vrac/Note ${(i + 4) % 10 + 1}|x]] [[Note ${(i + 2) % 10 + 1}#Partie|y]] [[Note ${i}]]\r\nfin ${i}`])),
+  "Hub.md": TEN.map((i) => `- [[Note ${i}]]`).join("\n") + "\nfin\n", "Autre.md": "rien\n",
+});
+const withoutLinks = (text) => text.replace(/\[\[[^\]]*\]\]/gu, "[[]]");
+
+async function setup(name, env) {
+  const vault = await new UndoVault().listen();
+  const t = { vault, name: `batch-${name}-${process.pid}` };
+  t.start = async () => (t.server = await startServer(vault, { name: t.name, env }));
+  await t.start();
+  t.reset = (notes, folders = []) => {
+    Object.assign(vault, { trash: [], effects: [], before: undefined, after: undefined, dates: undefined, linkFormat: "shortest", createsFolders: true,
+      folders: new Set(["", ...folders]), allow: { edit: true, create: true, move: true, delete: true } });
+    vault.notes.clear();
+    for (const [note, text] of Object.entries(notes)) vault.set(note, text);
+  };
+  t.plan = async (lines, key = randomUUID()) => {
+    const effects = vault.effects.length, plan = await t.server.call("obsidian_note_move_plan", { moves: lines, idempotencyKey: key });
+    assert.equal(vault.effects.length, effects, "a plan writes nothing");
+    return Object.assign(plan, { key });
+  };
+  t.planned = async (lines, key) => {
+    const plan = await t.plan(lines, key);
+    assert.equal(plan.isError, false, JSON.stringify(plan));
+    return plan;
+  };
+  t.apply = (plan) => t.server.call("obsidian_note_move_apply", { planRef: plan.planRef, idempotencyKey: plan.key });
+  t.status = (plan) => t.server.call("obsidian_note_move_status", { planRef: plan.planRef });
+  t.undoPlan = async (changeRef, key = randomUUID()) => Object.assign(await t.server.call("obsidian_undo_plan", { changeRef, idempotencyKey: key }), { key });
+  t.undo = async (changeRef) => {
+    const plan = await t.undoPlan(changeRef);
+    assert.equal(plan.isError, false, JSON.stringify(plan));
+    const view = await t.server.call("obsidian_undo_apply", { planRef: plan.planRef, idempotencyKey: plan.key });
+    assert.equal(view.state, "done", JSON.stringify(view));
+    return Object.assign(view, { warnings: plan.warnings });
+  };
+  /** The same call, again until everything is done. */
+  t.finish = async (plan, label) => {
+    let view = await t.apply(plan);
+    for (let turn = 0; view.state !== "done" && turn < 40; turn++) { await wait(200); view = await t.apply(plan); }
+    assert.equal(view.state, "done", `${label}: ${JSON.stringify(view)}`);
+    return view;
+  };
+  /** Every note is where it should be with its text, and every link leads to the note it led to. */
+  t.tidy = (before, lines, label = "") => {
+    const now = new Map(lines.map((line) => [line.sourcePath, line.destinationPath])), at = (note) => now.get(note) ?? note;
+    assert.deepEqual([...vault.notes.keys()].sort(), Object.keys(before).map(at).sort(), label);
+    for (const [note, text] of Object.entries(before)) assert.equal(withoutLinks(vault.notes.get(at(note))), withoutLinks(text), `${label} ${note}`);
+    const targets = t.targets(before);
+    for (const note of Object.keys(before)) assert.deepEqual(vault.links(at(note)).map((link) => link.to), targets[note].map((target) => target && at(target)), `${label} links of ${note}`);
+  };
+  t.targets = (notes) => {
+    const other = new UndoVault();
+    for (const [note, text] of Object.entries(notes)) other.set(note, text);
+    return Object.fromEntries(Object.keys(notes).map((note) => [note, other.links(note).map((link) => link.to)]));
+  };
+  t.moved = () => vault.effects.filter((effect) => effect.route === "/native-note-move/apply").map((effect) => effect.body.sourcePath);
+  t.end = async () => { await t.server.close(); await vault.close(); };
+  return t;
+}
+const states = (view) => view.steps.map((step) => step.state);
+const repeat = (state, count) => Array(count).fill(state);
+
+// --- 12. Ten linked notes into a missing folder: one plan, no broken link, back to the byte -------------------------------
+for (const format of ["shortest", "absolute", "relative"]) sections[`together-${format}`] = async () => {
+  const t = await setup(`together-${format}`);
+  t.reset(linked());
+  t.vault.linkFormat = format;
+  const before = t.vault.bytes(), plan = await t.planned(moves());
+  assert.deepEqual([plan.state, plan.foldersToCreate, plan.nextAction], ["planned", ["Projets", "Projets/Rangé"], "apply"]);
+  assert.deepEqual([...plan.affectedPaths].sort(), [...TEN.map(from), ...TEN.map(to), "Hub.md"].sort());
+  assert.deepEqual(plan.steps.map((step) => [step.path, step.newPath]), TEN.map((i) => [from(i), to(i)]));
+  assert.deepEqual(t.vault.bytes(), before);
+  const view = await t.apply(plan);
+  assert.deepEqual([view.state, view.nextAction, states(view)], ["done", "none", repeat("done", 10)], JSON.stringify(view));
+  t.tidy(before, moves(), format);
+  // Said again, the same request writes nothing and tells the same.
+  const effects = t.vault.effects.length, after = t.vault.bytes();
+  assert.deepEqual((await t.apply(plan)).steps, view.steps);
+  assert.deepEqual((await t.plan(moves(), plan.key)).state, "done");
+  assert.deepEqual((await t.status(plan)).steps, view.steps);
+  assert.equal(t.vault.effects.length, effects);
+
+  const back = await t.undo(plan.planRef);
+  assert.deepEqual(t.vault.bytes(), before, `${format}: every note, to the byte`);
+  assert.deepEqual([back.exactNotes, back.linksRepairedOnly, back.warnings], [11, [], [{ code: "created_folders_stay", paths: ["Projets", "Projets/Rangé"] }]]);
+  // Taken back, the batch cannot be finished by mistake; the undo itself can be undone.
+  assert.equal((await t.apply(plan)).error.details.reasonCode, "undo_already_undone");
+  assert.equal((await t.undoPlan(view.steps[2].planRef)).error.details.reasonCode, "undo_already_undone");
+  await t.undo(back.planRef);
+  assert.deepEqual(t.vault.bytes(), after, `${format}: and forth again`);
+  const listed = await t.server.call("obsidian_undo_status", {});
+  assert.ok(listed.changes.some((change) => change.kind === "moves" && change.tool === "obsidian_note_move" && change.noteCount === 10), JSON.stringify(listed.changes));
+  await t.end();
+};
+
+// --- 13. The sixth is blocked: what is done is said exactly; then finish, or take back -------------------------------------
+sections.stopped = async () => {
+  const t = await setup("stopped");
+  const block = async () => {
+    t.reset(linked());
+    const before = t.vault.bytes(), plan = await t.planned(moves());
+    t.vault.before = (route, body) => { if (body.sourcePath === from(5)) t.vault.set(to(6), "écrite par quelqu'un\n"); };
+    const view = await t.apply(plan);
+    assert.deepEqual([view.state, view.nextAction, states(view)], ["stopped", "apply", [...repeat("done", 5), "refused", ...repeat("pending", 4)]], JSON.stringify(view));
+    assert.equal(view.steps[5].reasonCode, "move_destination_not_free");
+    assert.equal(t.vault.notes.get(to(6)), "écrite par quelqu'un\n", "nothing is overwritten");
+    assert.deepEqual((await t.status(plan)).steps, view.steps);
+    t.vault.before = undefined;
+    t.tidy({ ...before, [to(6)]: "écrite par quelqu'un\n" }, moves([1, 2, 3, 4, 5]));
+    return { before, plan };
+  };
+  // Still blocked: calling again changes nothing. Freed: the same call finishes, without redoing the first five.
+  const first = await block(), stuck = t.vault.bytes();
+  assert.equal((await t.apply(first.plan)).state, "stopped");
+  assert.deepEqual(t.vault.bytes(), stuck);
+  t.vault.notes.delete(to(6));
+  assert.equal((await t.apply(first.plan)).state, "done");
+  t.tidy(first.before, moves());
+  assert.deepEqual(t.moved(), TEN.map(from));
+
+  // Another batch, taken back halfway: the five come back to the byte and the note in the way stays.
+  const second = await block();
+  assert.equal((await t.undo(second.plan.planRef)).exactNotes, 11);
+  assert.deepEqual(t.vault.bytes(), Object.fromEntries(Object.entries({ ...second.before, [to(6)]: "écrite par quelqu'un\n" }).sort()));
+  assert.equal((await t.apply(second.plan)).error.details.reasonCode, "undo_already_undone");
+  await t.end();
+};
+
+// --- 14. A cut around every step: the same call finishes, and no note moves twice -----------------------------------------
+const cutServer = async (when) => {
+  const t = await setup(`cut-${when}`);
+  for (const [index] of FOUR.entries()) {
+    t.reset(linked());
+    const label = `server killed ${when} step ${index}`, before = t.vault.bytes(), plan = await t.planned(moves(FOUR));
+    let seen = 0;
+    const reached = new Promise((resolve) => {
+      t.vault[when] = async (route) => {
+        if (route !== "/native-note-move/apply" || seen++ !== index) return undefined;
+        await t.server.kill();
+        resolve();
+        return "drop";
+      };
+    });
+    t.apply(plan).catch(() => {});
+    await reached;
+    await t.start();
+    // The dead server holds the run until its lease ends: nobody else executes it meanwhile, nor takes it back.
+    assert.equal((await t.apply(plan)).state, "in_progress", label);
+    assert.equal((await t.undoPlan(plan.planRef)).error.details.reasonCode, "undo_origin_uncertain", label);
+    const file = new DatabaseSync(t.server.undoFile);
+    file.exec("UPDATE runs SET lease_until = 0"); file.close();
+    // So does the move it had started, under the lease of its own family.
+    const journal = new DatabaseSync(t.server.journal);
+    journal.exec("UPDATE obsidian_note_replace_runtime_leases SET expires_at = '2020-01-01T00:00:00.000Z' WHERE heartbeat_at = (SELECT min(heartbeat_at) FROM obsidian_note_replace_runtime_leases)");
+    journal.close();
+    const known = await t.status(plan);
+    assert.deepEqual(states(known).slice(0, index), repeat("done", index), label);
+    assert.deepEqual(states(known).slice(index + 1), repeat("pending", 3 - index), label);
+    await t.finish(plan, label);
+    t.tidy(before, moves(FOUR), label);
+    assert.deepEqual(t.moved(), FOUR.map(from), `${label}: each note moved once`);
+    if (index === 2) { await t.undo(plan.planRef); assert.deepEqual(t.vault.bytes(), before, `${label}: back to the byte`); }
+  }
+  await t.end();
+};
+sections["cut-server-before"] = () => cutServer("before");
+sections["cut-server-after"] = () => cutServer("after");
+sections["cut-obsidian"] = async () => {
+  const t = await setup("cut-obsidian");
+  for (const when of ["before", "after"]) for (const [index] of FOUR.entries()) {
+    t.reset(linked());
+    const label = `Obsidian closed ${when} step ${index}`, before = t.vault.bytes(), plan = await t.planned(moves(FOUR));
+    const route = t.vault.route;
+    let seen = 0, closed = false;
+    t.vault.route = function (...args) { return closed ? "drop" : route.apply(this, args); };
+    t.vault[when] = (path) => {
+      if (path !== "/native-note-move/apply" || seen++ !== index) return undefined;
+      closed = true;
+      return "drop";
+    };
+    const cut = await t.apply(plan);
+    assert.ok(["uncertain", "stopped"].includes(cut.state), `${label}: ${JSON.stringify(cut)}`);
+    assert.deepEqual(states(cut).slice(0, index), repeat("done", index), label);
+    assert.notEqual(states(cut)[index], "done", `${label}: an unproven move is not announced`);
+    // Opened again: it has forgotten its receipts, only the notes can answer.
+    closed = false; t.vault.route = route; t.vault.receipts.clear(); t.vault.fence = new EffectFence({ requireFence: () => false });
+    await t.finish(plan, label);
+    t.tidy(before, moves(FOUR), label);
+    assert.deepEqual(t.moved(), FOUR.map(from), `${label}: each note moved once`);
+  }
+  await t.end();
+};
+
+// --- 15. Chains, a neighbour common to all, one taken back alone, then the rest -------------------------------------------
+sections.order = async () => {
+  const t = await setup("order");
+  const chain = [{ sourcePath: "A.md", destinationPath: "B.md" }, { sourcePath: "B.md", destinationPath: "C.md" }, { sourcePath: "C.md", destinationPath: "D/C.md" }];
+  const notes = { "A.md": "a [[B]] [[C]]\n", "B.md": "b [[C]] [[A]]\n", "C.md": "c [[A]] [[B#x]]\n", "Hub.md": "[[A]] [[B]] [[C]]\n" };
+  t.reset(notes);
+  const before = t.vault.bytes(), plan = await t.planned(chain);
+  assert.deepEqual(plan.steps.map((step) => step.path), ["C.md", "B.md", "A.md"], "each destination is freed first");
+  assert.equal((await t.apply(plan)).state, "done");
+  assert.deepEqual(Object.fromEntries([...t.vault.notes].map(([note, text]) => [note, text[0]])), { "D/C.md": "c", "C.md": "b", "B.md": "a", "Hub.md": "[" });
+  assert.deepEqual(t.vault.links("Hub.md").map((link) => link.to), ["B.md", "C.md", "D/C.md"]);
+  await t.undo(plan.planRef);
+  assert.deepEqual(t.vault.bytes(), before, "the chain comes back to the byte");
+
+  // The third alone, then the whole: what is already back is left alone.
+  t.reset(linked());
+  const ten = t.vault.bytes(), batch = await t.planned(moves()), done = await t.apply(batch);
+  await t.undo(done.steps[2].planRef);
+  t.tidy(ten, moves(TEN.filter((i) => i !== 3)), "third alone");
+  const rest = await t.undo(batch.planRef);
+  assert.equal(rest.steps.filter((step) => step.action === "move").length, 9);
+  assert.deepEqual([...t.vault.notes.keys()].sort(), Object.keys(ten).sort());
+  t.tidy(ten, [], "then the rest");
+  for (const [note, text] of Object.entries(ten)) assert.ok(t.vault.notes.get(note) === text || rest.linksRepairedOnly.includes(note), `${note} is exact, or announced`);
+
+  // A note written since keeps its new text.
+  t.reset(linked());
+  const written = await t.planned(moves());
+  await t.apply(written);
+  t.vault.notes.set("Hub.md", t.vault.notes.get("Hub.md") + "une phrase de la personne\n");
+  t.vault.notes.set(to(4), t.vault.notes.get(to(4)) + " suite");
+  const view = await t.undo(written.planRef);
+  assert.deepEqual([...view.linksRepairedOnly].sort(), ["Hub.md", from(4)]);
+  assert.match(t.vault.notes.get("Hub.md"), /une phrase de la personne\n$/u);
+  assert.match(t.vault.notes.get(from(4)), / suite$/u);
+  await t.end();
+};
+
+// --- A plan names every line at fault, and nothing moves ------------------------------------------------------------------
+sections.refused = async () => {
+  const t = await setup("refused");
+  t.reset({ ...linked(), "A.md": "a\n", "B.md": "b\n", "Prise.md": "x\n" });
+  const line = (sourcePath, destinationPath) => ({ sourcePath, destinationPath });
+  const refused = async (lines, items) => {
+    const bytes = t.vault.bytes(), plan = await t.plan(lines);
+    assert.equal(plan.isError, true, JSON.stringify(plan));
+    assert.deepEqual([plan.error.details.reasonCode, plan.error.details.mutationMayHaveApplied], ["move_batch_refused", false]);
+    assert.deepEqual(plan.error.details.items.map((item) => [item.index, item.reasonCode]), items, JSON.stringify(plan));
+    assert.ok(plan.error.details.items.every((item) => typeof item.hint === "string"), JSON.stringify(plan));
+    assert.deepEqual(t.vault.bytes(), bytes);
+  };
+  await refused([line("A.md", "B.md"), line("B.md", "A.md"), line(from(1), to(1))], [[0, "move_batch_cycle"], [1, "move_batch_cycle"]]);
+  await refused([line("A.md", "N/1.md"), line("A.md", "N/2.md"), line(from(1), "N/x.md"), line(from(2), "n/X.md")],
+    [0, 1, 2, 3].map((index) => [index, "move_batch_duplicate"]));
+  await refused([line("A.md", "Prise.md"), line(from(1), to(1)), line("Absente.md", "Ailleurs.md"), line("B.md", "b.md"), line(from(2), "N/a|b.md")],
+    [[0, "move_destination_not_free"], [2, "move_metadata_unavailable"], [3, "move_same_or_case_only_path"], [4, "note_name_forbidden_character"]]);
+
+  const shape = async (args, reasonCode) => {
+    const result = await t.server.call("obsidian_note_move_plan", { ...args, idempotencyKey: randomUUID() });
+    assert.equal(result.isError, true, JSON.stringify(result));
+    if (reasonCode) assert.equal(result.error.details.reasonCode, reasonCode, JSON.stringify(result));
+  };
+  await shape({ moves: moves(), sourcePath: "A.md", destinationPath: "Z.md" }, "move_input_ambiguous");
+  await shape({ sourcePath: "A.md" }, "move_input_ambiguous");
+  await shape({}, "move_input_ambiguous");
+  await shape({ moves: moves([1]) });
+  await shape({ moves: [...Array(26).keys()].map((i) => line(`S${i}.md`, `T${i}.md`)) });
+
+  // One key, one batch.
+  const plan = await t.planned(moves());
+  assert.equal((await t.plan(moves([1, 2]), plan.key)).error.details.reasonCode, "undo_key_mismatch");
+  assert.equal((await t.apply({ ...plan, key: randomUUID() })).error.details.reasonCode, "undo_key_mismatch");
+  // The right to move is taken back: nothing moves, and the step says why.
+  t.vault.allow.move = false;
+  const stopped = await t.apply(plan);
+  assert.deepEqual([stopped.state, stopped.steps[0].reasonCode, t.moved()], ["stopped", "move_bridge_grant_disabled", []]);
+  await t.end();
+
+  // Undo switched off: a batch still works, and is not undoable.
+  const off = await setup("undo-off", { MCP_UNDO_RETENTION_DAYS: "0" });
+  off.reset(linked());
+  const before = off.vault.bytes(), alone = await off.planned(moves());
+  assert.equal((await off.apply(alone)).state, "done");
+  off.tidy(before, moves(), "undo off");
+  await off.end();
+};
+
+// --- 16. A date plugin writes in every moved or repaired note while the batch goes on -------------------------------------
+sections.dates = async () => {
+  const t = await setup("dates");
+  t.reset(Object.fromEntries(Object.entries(linked()).map(([note, text]) => [note, text.startsWith("\uFEFF---") ? text.replace("---\r\n", "---\r\nmodifié: 1\r\n") : `---\nmodifié: 1\n---\n${text}`])));
+  t.vault.dates = { modified: "modifié" };
+  const before = t.vault.bytes(), undated = (notes) => Object.fromEntries(Object.entries(notes).map(([note, text]) => [note, text.replace(/^modifié:[^\r\n]*/mu, "")]));
+  // It stamps the page that cites them all between the plan of a step and its execution, three times.
+  let late = 3;
+  t.vault.before = (route) => { if (route === "/native-note-move/apply" && late-- > 0) t.vault.stamp("Hub.md"); };
+  t.vault.after = (route, body) => { if (route === "/native-note-move/apply") { t.vault.stamp(body.destinationPath); t.vault.stamp("Hub.md"); } };
+  const plan = await t.planned(moves()), view = await t.apply(plan);
+  assert.equal(view.state, "done", JSON.stringify(view));
+  assert.ok(late <= 0);
+  const now = undated(t.vault.bytes());
+  assert.deepEqual(Object.keys(now).sort(), [...TEN.map(to), "Hub.md", "Autre.md"].sort());
+  assert.deepEqual(t.vault.links("Hub.md").map((link) => link.to), TEN.map(to));
+  t.vault.before = t.vault.after = undefined;
+  const back = await t.undo(plan.planRef);
+  await wait(50);
+  assert.deepEqual(undated(t.vault.bytes()), undated(before), "every note, its dates apart");
+  assert.deepEqual(back.linksRepairedOnly, []);
+  await t.end();
+};
+
+for (const name of wanted.length ? wanted : Object.keys(sections)) {
+  const started = Date.now();
+  await sections[name]();
+  console.log(`PASS note move batch ${name} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+}
+// The client of a killed server keeps the timer of its last request.
+process.exit(0);
