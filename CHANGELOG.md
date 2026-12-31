@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Without Obsidian, setting one property or tag with a direct tool read an unquoted local date as UTC and wrote it back with a `Z`, the creation date included. Every date now stays as the note writes it, quoted or not.
 - Without Obsidian, the status of a replacement planned by 4.1.0 or earlier that adds a creation date now says `applyAllowed: false` with its reason, as its application does.
 - When the server and the Sync heartbeat started together for the first time, one could take the lock folder that the other was creating for a broken link: with `--server-copy`, the pass was refused with `sync_state_unknown`, until the next one. The path is now read again, and a link that leads nowhere is still refused. The ordinary guard also waits up to 2 seconds for an `ob` state that is busy. The heartbeat's log now gives the code of the error behind `sync_state_unknown` and `vault_unreadable`, without any path.
+- On macOS and Linux, the HTTP server stops when it is asked to, even with an application or a stdio relay connected. It released its port but never exited, so `docker stop` and `launchctl` had to kill it. Running requests now have up to 7 seconds to finish, and the process exits within 9 seconds.
 
 ## [4.1.1] - 2026-12-31
 
