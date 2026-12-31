@@ -60,7 +60,7 @@ export class UndoService {
 
   list(input: { path?: string; limit?: number }, connection: string | undefined): { contractVersion: 1; changes: ChangeView[]; truncated: boolean; nextAction: string } {
     const limit = input.limit ?? 10, views: ChangeView[] = [], seen = new Set<string>();
-    let truncated = false;
+    let truncated = false, mineBeyond = false;
     for (const change of this.store.changes()) {
       if (change.outcome === "not_applied" || (change.runId !== null && seen.has(change.runId))) continue;
       const run = change.runId === null ? undefined : this.store.getRun(change.runId);
@@ -68,18 +68,25 @@ export class UndoService {
       const members = run ? this.store.changesOfRun(run.runId).filter((item) => item.outcome !== "not_applied") : [change];
       const paths = unique(members.flatMap(pathsOf));
       if (paths.some((path) => this.recorder.isDenied(path)) || (input.path !== undefined && !paths.includes(input.path))) continue;
-      if (views.length === limit) { truncated = true; break; }
       const changeRef = run ? RUN_PREFIXES[run.kind] + run.runId : change.changeRef;
+      const thisConnection = connection !== undefined && members.some((item) => item.connection === connection);
+      if (views.length === limit) {
+        truncated = true;
+        // A second candidate left out of the page still makes the request ambiguous.
+        if (thisConnection && (changeRef === null || !this.undoneBy(changeRef))) { mineBeyond = true; break; }
+        continue;
+      }
       const reasonCode = members.map((item) => this.unavailable(item)).find((reason) => reason !== undefined);
       const undone = changeRef === null ? undefined : this.undoneBy(changeRef);
       views.push({ changeRef: change.kind === "other" ? null : changeRef, kind: run ? run.kind === "undo" ? "undo" : "moves" : change.kind, tool: run ? "obsidian_undo" : change.tool,
         paths: paths.slice(0, 20), noteCount: run ? unique(members.map((item) => item.path)).length : change.kind === "other" ? paths.length : 1,
-        at: new Date(change.at).toISOString(), thisConnection: connection !== undefined && members.some((item) => item.connection === connection),
+        at: new Date(change.at).toISOString(), thisConnection,
         undo: reasonCode ? { state: "unavailable", reasonCode } : { state: "kept" },
         undoneBy: undone ? UNDO_PREFIX + undone.runId : null, undoOf: run?.changeRef ?? null });
     }
     const mine = views.filter((view) => view.thisConnection && view.undoneBy === null);
-    return { contractVersion: UNDO_CONTRACT_VERSION, changes: views, truncated, nextAction: views.length === 0 ? "none" : mine.length === 1 ? "obsidian_undo_plan" : "ask_person" };
+    return { contractVersion: UNDO_CONTRACT_VERSION, changes: views, truncated, nextAction: views.length === 0 ? "none"
+      : mine.length === 1 && !mineBeyond && mine[0].undo.state === "kept" ? "obsidian_undo_plan" : "ask_person" };
   }
 
   private unavailable(change: StoredChange): string | undefined {

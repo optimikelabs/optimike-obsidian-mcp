@@ -772,6 +772,12 @@ sections.review = async () => {
   steal(null);
   assert.equal((await t.apply(plan)).state, "done");
 
+  // The list: one candidate on the page, others beyond it; then a single change, which cannot be undone.
+  assert.equal((await t.server.call("obsidian_undo_status", { limit: 1 })).nextAction, "ask_person");
+  const fresh = await startServer(t.vault, { name: t.name });
+  await fresh.call("obsidian_update_note", { targetType: "filePath", targetIdentifier: "Directe.md", content: "x\n", modificationType: "wholeFile", wholeFileMode: "overwrite", createIfNeeded: true });
+  assert.equal((await fresh.call("obsidian_undo_status", {})).nextAction, "ask_person");
+  await fresh.close();
   // (fin de relecture)
   await t.end();
 };
