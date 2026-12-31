@@ -237,6 +237,9 @@ try {
   await refused("---\na: 1\na: 2\n---\navant\n", text, { operations: body }, "invalid_frontmatter");
   await refused("---\na: 1\na: 2\n---\navant\n", properties, { operations: [set("b", 1)] }, "invalid_frontmatter");
   await refused("---\nA: 1\na: 2\n---\navant\n", properties, { operations: [set("b", 1)] }, "duplicate_frontmatter_key");
+  // The same name in another Unicode form: a second, identical-looking property is never added.
+  for (const operation of [set("\u00e9tat", "clos"), { op: "delete", key: "\u00e9tat" }])
+    await refused("---\ne\u0301tat: ouvert\n---\navant\n", properties, { operations: [operation] }, "duplicate_frontmatter_key");
   await refused(plain, replacement, { nextContent: plain.replace("fin: x", "fin: x\nfin: y") }, "markdown_validation_failed");
   await refused(plain, replacement, { nextContent: plain.replace("fin: x", "fin: [") }, "markdown_validation_failed");
   await refused(plain, replacement, { nextContent: plain.replace("2026-01-02T10:00", "'2020-01-01T00:00' # non") }, "write_protected_frontmatter_key");

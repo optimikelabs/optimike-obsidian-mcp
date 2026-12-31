@@ -534,6 +534,13 @@ export function compileFrontmatterPatch(
   for (const operation of canonicalOperations) {
     const normalized = normalizeKey(operation.key);
     const entry = source.entries.get(normalized);
+    // "é" may be stored as one character or two: both look the same, Obsidian reads two properties.
+    if (!entry && [...source.entries.keys()].some(key => key.normalize("NFC") === normalized.normalize("NFC"))) {
+      fail("This property exists under another Unicode form of the same name.", {
+        reason: "duplicate_frontmatter_key",
+        key: operation.key,
+      });
+    }
     if (operation.op === "delete") {
       if (!entry) {
         fail("Cannot delete a frontmatter key that does not exist.", {
