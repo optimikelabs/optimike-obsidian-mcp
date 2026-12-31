@@ -12,9 +12,11 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   ObsidianNoteReplaceConcurrencyError,
   ObsidianNoteReplaceJournal,
+  startExecutionLeaseHeartbeat,
 } from "../dist/services/operations/obsidianNoteReplaceJournal.js";
 import { requestLogMetadata } from "../dist/services/obsidianRestAPI/requestLogMetadata.js";
 import { BaseErrorCode, McpError } from "../dist/types-global/errors.js";
@@ -397,6 +399,39 @@ try {
     assert.ok(renewalCalls >= 1);
     runtime.close();
     assert.equal(journalClosed, true);
+  }
+
+  {
+    // Another server holds the journal: the lease heartbeat tries again without ever stopping this server, and renews
+    // the lease as soon as the journal is free.
+    const databasePath = path.join(temporaryRoot, "heartbeat-lock.sqlite");
+    const journal = new ObsidianNoteReplaceJournal(databasePath, { sqliteBusyTimeoutMs: 1_000 });
+    const other = new DatabaseSync(databasePath);
+    const failures = [];
+    const lease = () => other.prepare("SELECT heartbeat_at FROM obsidian_note_replace_runtime_leases").get().heartbeat_at;
+    let longest = 0, last = performance.now();
+    const loop = setInterval(() => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; }, 10);
+    const stop = startExecutionLeaseHeartbeat(journal, 50, (error) => failures.push(error.message));
+    try {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      other.exec("BEGIN IMMEDIATE");
+      const held = lease();
+      longest = 0;
+      await wait(1_800);
+      assert.ok(longest < 700, `the event loop stopped for ${Math.round(longest)} ms while the journal was held`);
+      assert.equal(lease(), held, "not renewed while the journal is held");
+      assert.deepEqual(failures, ["database is locked"], "told once, after the usual busy timeout");
+      other.exec("ROLLBACK");
+      await wait(600);
+      assert.notEqual(lease(), held, "renewed soon after");
+      assert.equal(other.prepare("PRAGMA busy_timeout").get().timeout, 0);
+      assert.equal(journal.db.prepare("PRAGMA busy_timeout").get().timeout, 1_000, "a requested write still waits");
+    } finally {
+      stop();
+      clearInterval(loop);
+      other.close();
+      journal.close();
+    }
   }
 
   {
