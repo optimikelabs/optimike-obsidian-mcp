@@ -962,7 +962,7 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "invalid_frontmatter")
     return "Le frontmatter doit être une table YAML valide sans clés dupliquées.";
   if (reasonCode === "date_preparation_unverified")
-    return "La préparation des dates a pu modifier ou normaliser la note. Utilisez obsidian_operation_close avec datePreparationPaths pour une revue administrative avant reprise.";
+    return "La préparation des dates a pu ajouter des dates à la note ou en normaliser l'en-tête. Relisez la note et dites à la personne ce qui a changé. Attendez une minute, puis relancez le plan : le verrou se lève dès que cette préparation ne peut plus agir. Avec le profil operational ou full, obsidian_operation_close et datePreparationPaths le lèvent aussi.";
   if (reasonCode === "date_preparation_bridge_upgrade_required")
     return "La note n'a pas encore de date de création et le Bridge installé ne peut pas prouver celle que le gestionnaire de dates écrirait. Rien n'a été modifié et la note n'est pas verrouillée. Demandez au propriétaire du coffre de mettre à jour l'Atomic Write Bridge (0.9.2 ou plus), puis relancez le plan. Ne réessayez pas avant.";
   if (reasonCode === "date_preparation_would_remove_comments")
@@ -986,7 +986,7 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (reasonCode === "note_replace_date_preparation_required")
     return "La note doit recevoir une date de création. Ouvrez-la et enregistrez-la dans Obsidian, attendez que le gestionnaire de dates ait terminé, puis relisez-la avec obsidian_read_note et reconstruisez le remplacement à partir du contenu et de l’empreinte renvoyés.";
   if (reasonCode === "note_replace_date_preparation_locked")
-    return "Une préparation de date précédente reste verrouillée. Demandez au propriétaire du coffre de la vérifier avec obsidian_operation_close et datePreparationPaths. Après résolution, relisez la note avec obsidian_read_note avant de reconstruire le remplacement.";
+    return "Une préparation de date précédente reste verrouillée. Après une minute de calme, un plan obsidian_text_patch ou obsidian_frontmatter_patch sur cette note lève le verrou ; avec le profil operational ou full, obsidian_operation_close et datePreparationPaths le lèvent aussi. Après résolution, relisez la note avec obsidian_read_note avant de reconstruire le remplacement.";
   if (reasonCode === "effect_attempt_limit_reached")
     return "La limite de tentatives de cette opération est atteinte. Consultez son statut avant toute nouvelle action ; ne rejouez pas un effet incertain.";
   if (reasonCode === "atomic_bridge_version_unsupported")

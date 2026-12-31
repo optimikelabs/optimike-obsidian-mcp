@@ -102,9 +102,26 @@ Le verrou ne reste désormais que si la préparation a pu agir :
   sur la note, dès que le Bridge prouve que la tentative n'a pas démarré (elle
   est révoquée ; une préparation concurrente de la même note échoue alors avant
   tout effet et doit être replanifiée).
-- Une tentative démarrée ou terminée, un verrou sans jeton ou un Bridge sans
-  fence gardent `date_preparation_unverified` : revue et `datePreparationPaths`
-  nécessaires.
+- Quand FDM a ignoré la commande, le Bridge vérifie que la note a gardé
+  exactement les mêmes octets et que FDM n'a rien en attente. Le MCP relit la
+  note et, si les octets sont les mêmes, lève le verrou et renvoie le refus
+  d'origine.
+- Toute autre tentative démarrée garde `date_preparation_unverified`, et l'agent
+  dit à la personne ce qui a changé. Le prochain plan de texte ou de propriétés
+  sur la note lève lui-même le verrou, avec la preuve qu'exige
+  `obsidian_operation_close` : effet terminé depuis au moins une minute, ou
+  Obsidian relancé. Les profils `standard` et `authoring` n'offrent pas cet
+  outil. La preuve est conservée avec `reasonCode: automatic_settled` ; comme une
+  clôture, elle ne certifie pas les dates.
+- Un Bridge sans fence, ou un verrou sans jeton quand le Bridge n'exige pas les
+  jetons, garde le verrou : revue par le propriétaire nécessaire.
+
+FDM 1.7.0 n'écrit rien dans une note qu'Obsidian Sync a apportée depuis moins
+d'une minute. Avant son point d'effet, le Bridge interroge FDM (`isArriving`),
+attend cinq secondes au plus, puis refuse avec `date_preparation_sync_arriving`,
+`retryable: true` et `retryAt`, l'heure UTC à partir de laquelle relancer le
+plan. La note est intacte et n'est pas verrouillée. Une note qui a déjà sa date
+de création et les versions précédentes de FDM ne sont pas concernées.
 
 Le travail propre de FDM n'est plus pris de vitesse. FDM 1.6.0 ouvre une fenêtre
 (`delayForNewFiles`, 20 s dans ÉLYSIA) pour chaque nouveau fichier et rejoue
@@ -135,7 +152,7 @@ durablement injoignable) :
 
 ## Notes verrouillées par une préparation des dates
 
-Jusqu’au MCP 3.18.0 et à l’Atomic Write Bridge 0.9.1, une préparation FDM qui datait une note avec la vraie date de création du fichier (antérieure au plan) était refusée et laissait la note verrouillée avec `date_preparation_unverified` (issue #147). La mise à jour du MCP et du Bridge ne lève aucun verrou existant. Pour chaque note concernée :
+Jusqu’au MCP 3.18.0 et à l’Atomic Write Bridge 0.9.1, une préparation FDM qui datait une note avec la vraie date de création du fichier (antérieure au plan) était refusée et laissait la note verrouillée avec `date_preparation_unverified` (issue #147). La mise à jour du MCP et du Bridge ne lève pas d'elle-même ces verrous ; le prochain plan de texte ou de propriétés sur la note le fait, si les conditions ci-dessus sont réunies. Pour vérifier d'abord une telle note :
 
 1. Comparer la note à son état antérieur quand il est connu (journal, historique de versions, sauvegarde, copie de synchronisation). N'accepter que des lignes de dates ajoutées (`création`/`modification` ou les noms configurés) : tous les autres octets restent inchangés, une création existante n'a pas changé et la création ajoutée est plausible avec la date de création du fichier (par exemple celle du système de fichiers ou de l'historique de synchronisation).
 2. Sans état antérieur fiable, le dire explicitement et obtenir une revue explicite de la note par son propriétaire avant la clôture ; ne pas en déduire que les dates sont justes.

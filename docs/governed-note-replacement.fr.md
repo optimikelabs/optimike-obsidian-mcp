@@ -55,9 +55,10 @@ le remplacement. Dans les deux cas, le refus laisse la note intacte.
 
 Si une préparation précédente conserve un verrou, le plan avec empreinte
 renvoie `note_replace_date_preparation_locked` et
-`mutationMayHaveApplied: false` pour la requête en cours. Le propriétaire
-résout la préparation précédente avec `obsidian_operation_close` et
-`datePreparationPaths`, puis l’appelant relit la note avant de reconstruire
+`mutationMayHaveApplied: false` pour la requête en cours. Après une minute de
+calme, un plan de texte ou de propriétés sur la note lève ce verrou ;
+`obsidian_operation_close` et `datePreparationPaths` aussi, dans les profils
+`operational` et `full`. L’appelant relit ensuite la note avant de reconstruire
 le remplacement.
 
 Sans `expectedBeforeSha256`, la lecture du Bridge fournit la base du plan et

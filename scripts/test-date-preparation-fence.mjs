@@ -30,7 +30,7 @@ let now = Date.parse("2026-10-27T10:00:00Z");
 let fenceSupported = true;
 let resolveAvailable = true;
 let scenario = "success";
-const fence = new EffectFence({ requireFence: () => false, now: () => now, registry: { epochs: [] } });
+let fence = new EffectFence({ requireFence: () => false, now: () => now, registry: { epochs: [] } });
 const sent = [];
 const RETRY_AT = "2026-10-27T10:00:42.000Z";
 const AFTER_EFFECT = {
@@ -100,6 +100,13 @@ const locks = () => {
   const db = new DatabaseSync(journalPath, { readOnly: true });
   try { return db.prepare("SELECT count(*) AS n FROM obsidian_date_preparation_fences").get().n; } finally { db.close(); }
 };
+const review = () => {
+  const db = new DatabaseSync(journalPath, { readOnly: true });
+  try {
+    const { reasonCode, guarantee } = JSON.parse(db.prepare("SELECT evidence_json AS e FROM obsidian_date_preparation_fence_reviews ORDER BY rowid DESC LIMIT 1").get().e);
+    return { reasonCode, guarantee };
+  } finally { db.close(); }
+};
 async function plan() {
   try { return { source: await runtime.readForProjection(NOTE, true) }; }
   catch (error) { return { error }; }
@@ -163,7 +170,7 @@ try {
   assert.equal(locks(), 1);
   scenario = "success";
   const blocked = await plan();
-  assert.equal(reasonOf(blocked), "date_preparation_unverified", "a lock whose effect may have run is never auto-released");
+  assert.equal(reasonOf(blocked), "date_preparation_unverified", "a lock whose effect may have run is not released while that effect settles");
   assert.equal(locks(), 1);
   // Only the fenced administrative review releases it, after the quiet period.
   const settling = await runtime.releaseDatePreparationLock(NOTE, { dryRun: false, reasonCode: "operator_review" });
@@ -173,6 +180,29 @@ try {
   assert.equal(released.result, "closed");
   assert.equal(released.evidence.priorEffect, "may_have_occurred");
   assert.equal(locks(), 0);
+
+  // 2b. The standard profile has no obsidian_operation_close: under the same
+  // proof as that review, the next plan releases the lock itself.
+  for (const [name, wait] of [
+    ["silent_after_effect", () => { now += 60_000; }],
+    ["lost_after_effect", () => { now += 60_000; }],
+    ["lost_after_effect", () => { fence = new EffectFence({ requireFence: () => false, now: () => now, registry: { epochs: [] } }); }], // Obsidian restarted
+  ]) {
+    content = undated;
+    scenario = name;
+    assert.equal(reasonOf(await plan()), "date_preparation_unverified", name);
+    scenario = "success";
+    now += name === "silent_after_effect" ? 59_000 : 0;
+    assert.equal(reasonOf(await plan()), "date_preparation_unverified", `${name}: still settling`);
+    assert.equal(locks(), 1);
+    wait();
+    const next = await plan();
+    assert.equal(next.error, undefined, String(next.error));
+    assert.match(content, /création: /u);
+    assert.deepEqual(review(), { reasonCode: "automatic_settled", guarantee: "no_further_effect" });
+    runtime.releasePreparation(next.source);
+    assert.equal(locks(), 0);
+  }
 
   // 3. A lock left because the Bridge could not answer is released at the next
   // plan once the Bridge proves the attempt never started.

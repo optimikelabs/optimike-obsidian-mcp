@@ -623,7 +623,7 @@ for (const [code, field, reason, message] of [
   [BaseErrorCode.CONFLICT, "reasonCode", "date_preparation_would_change_values", /rien n.a été modifié.*ajouter lui-même la date de création dans Obsidian.*guillemets.*que pour un code ou un numéro de téléphone/iu],
   [BaseErrorCode.CONFLICT, "reasonCode", "date_preparation_not_started", /rien n.a été modifié.*relisez/iu],
   [BaseErrorCode.FORBIDDEN, "reason", "effect_attempt_limit_reached", /limite.*tentatives/iu],
-  [BaseErrorCode.CONFLICT, "reasonCode", "date_preparation_unverified", /obsidian_operation_close.*datePreparationPaths/u],
+  [BaseErrorCode.CONFLICT, "reasonCode", "date_preparation_unverified", /Attendez une minute.*relancez le plan.*verrou.*obsidian_operation_close.*datePreparationPaths/u],
   [BaseErrorCode.SERVICE_UNAVAILABLE, "reasonCode", "atomic_bridge_version_unsupported", /versions.*Bridge.*MCP/iu],
   [BaseErrorCode.SERVICE_UNAVAILABLE, "reasonCode", "date_preparation_bridge_upgrade_required", /pas verrouillée.*Atomic Write Bridge \(0\.9\.2 ou plus\)/iu],
 ]) {

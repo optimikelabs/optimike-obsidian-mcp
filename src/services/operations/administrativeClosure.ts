@@ -96,8 +96,8 @@ export function createdFileObservation(
 
 export type DatePreparationReviewEvidence = Omit<
   AdministrativeClosureEvidence,
-  "previousOutcome"
-> & { previousState: "date_preparation_unverified" };
+  "previousOutcome" | "reasonCode"
+> & { reasonCode: AdministrativeClosureReasonCode | "automatic_settled"; previousState: "date_preparation_unverified" };
 
 export interface ClosureBridge {
   status(): Promise<unknown>;
@@ -376,7 +376,7 @@ export class AdministrativeClosureService {
 
   async releaseDatePreparationLock(
     path: string,
-    options: { dryRun: boolean; reasonCode: AdministrativeClosureReasonCode },
+    options: { dryRun: boolean; reasonCode: DatePreparationReviewEvidence["reasonCode"] },
   ): Promise<ClosureItemResult> {
     const target: ClosureTarget = { kind: "date_preparation_lock", path };
     if (!validVaultNotePath(path)) return refused(target, "closure_path_invalid");

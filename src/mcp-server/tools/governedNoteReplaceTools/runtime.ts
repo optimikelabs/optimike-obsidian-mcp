@@ -511,10 +511,12 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     }
     const fenceKey = operationDigest({ domain: "obsidian-date-preparation-v1", path, bindingFingerprint: source.bindingFingerprint });
     const unverified = (check?: DatePreparationCheck) => new McpError(BaseErrorCode.CONFLICT,
-      "La préparation des dates a pu modifier ou normaliser la note. Une revue administrative est nécessaire avant reprise : obsidian_operation_close avec datePreparationPaths.",
+      "La préparation des dates a pu modifier ou normaliser la note. Relisez-la ; un plan lancé après une minute de calme lève le verrou.",
       { reasonCode: "date_preparation_unverified", mutationMayHaveApplied: true, ...(check ? { preparationCheck: check } : {}) });
     // Strict planning leaves any existing preparation fence for owner review.
-    // Other callers may revoke and release one whose attempt never reached its effect point.
+    // Other callers may revoke and release one whose attempt never reached its effect point,
+    // or one that can no longer act. The latter uses the same proof as obsidian_operation_close,
+    // which the standard and authoring profiles do not offer.
     if (this.journal.hasDatePreparationFence(fenceKey)) {
       if (strictBase) {
         throw new McpError(BaseErrorCode.CONFLICT, "A previous date preparation is still locked.", {
@@ -522,7 +524,11 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
           mutationMayHaveApplied: false,
         });
       }
-      if (!(await this.releaseUnstartedPreparation(fenceKey, source.bindingFingerprint))) throw unverified();
+      if (!(await this.releaseUnstartedPreparation(fenceKey, source.bindingFingerprint))) {
+        const { result } = await new AdministrativeClosureService(this.journal, this, [])
+          .releaseDatePreparationLock(path, { dryRun: false, reasonCode: "automatic_settled" });
+        if (result !== "closed") throw unverified();
+      }
     }
     if (expectedSource && (source.sha256 !== expectedSource.sha256 || source.bindingFingerprint !== expectedSource.bindingFingerprint))
       throw new McpError(BaseErrorCode.CONFLICT, "The note changed before date preparation.");

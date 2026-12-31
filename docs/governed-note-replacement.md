@@ -57,9 +57,10 @@ rebuilding the replacement. Both refusals leave the note untouched.
 
 If a previous date preparation still holds a lock, strict planning returns
 `note_replace_date_preparation_locked` and `mutationMayHaveApplied: false` for
-the current request. The owner resolves the previous preparation with
-`obsidian_operation_close` and `datePreparationPaths`, then the caller reads
-the note again before rebuilding the replacement.
+the current request. After one quiet minute, a text or frontmatter patch plan on
+the note releases that lock; so do `obsidian_operation_close` and
+`datePreparationPaths` in the `operational` and `full` profiles. The caller then
+reads the note again before rebuilding the replacement.
 
 When `expectedBeforeSha256` is omitted, the Bridge's planning read supplies
 the base, and FDM may first date an undated note as described in the text-patch

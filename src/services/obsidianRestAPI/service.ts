@@ -82,8 +82,6 @@ import {
 
 const STRICT_SHA256 = /^[a-f0-9]{64}$/u;
 
-const UTC_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
-
 function strictConflictActualSha256(payload: unknown): string | undefined {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return undefined;
@@ -263,9 +261,10 @@ export class ObsidianRestApiService {
               bridgeReasons.add("base_query_row_disappeared");
               bridgeReasons.add("base_view_not_found");
               bridgeReasonCode = typeof reason === "string" && bridgeReasons.has(reason) ? reason : undefined;
+              // The error boundary below keeps retryAt only when it is a UTC instant.
               const retryAt = bridgeReasonCode === "date_preparation_sync_arriving" ? payload?.error?.details?.retryAt : undefined;
               const publicReason = bridgeReasonCode
-                ? { reasonCode: bridgeReasonCode, ...(typeof retryAt === "string" && UTC_INSTANT.test(retryAt) ? { retryAt } : {}) }
+                ? { reasonCode: bridgeReasonCode, ...(retryAt === undefined ? {} : { retryAt }) }
                 : connectionDetails;
               // Handle specific HTTP status codes
               switch (axiosError.response.status) {
