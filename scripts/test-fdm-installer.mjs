@@ -71,9 +71,21 @@ test('installer replaces an earlier add-on without its receipt, and gives back w
     assert.ok(readFileSync(main).equals(addOn(text => text)));
     assert.ok(readFileSync(path.join(folder, 'main.previous.js')).equals(second)); assert.ok(readFileSync(path.join(folder, 'main.before.js')).equals(original));
     const kept = readdirSync(backups).length;
+
+    // A killed installation left its temporary copy. The next one removes it, and nothing that only looks like it; plan removes nothing.
+    const uuid = 'aaaaaaaa-1234-4234-8234-123456789012', leftover = `main.js.optimike-${uuid}`;
+    const others = [`${leftover}.bak`, 'main.js.optimike-notes', `data.json.optimike-${uuid}`, `my-${leftover}`, 'main.js.optimike-aaaaaaaa-1234-1234-8234-123456789012'];
+    const folderNamedAlike = 'main.js.optimike-bbbbbbbb-1234-4234-8234-123456789012';
+    for (const name of [leftover, ...others]) writeFileSync(path.join(dir, name), 'x');
+    mkdirSync(path.join(dir, folderNamedAlike));
+    const present = () => readdirSync(dir).filter(name => name.includes('optimike')).sort();
+    plan(); assert.ok(present().includes(leftover));
     assert.equal(install().state, 'current'); assert.equal(readdirSync(backups).length, kept);
+    assert.deepEqual(present(), [...others, folderNamedAlike].sort());
+    writeFileSync(path.join(dir, leftover), 'x');
     assert.equal(runFdmInstaller(['rollback', '--receipt', done.receipt, '--apply', '--confirm-obsidian-closed'], audited).state, 'rolled_back');
     assert.ok(readFileSync(main).equals(original));
+    assert.deepEqual(present(), [...others, folderNamedAlike].sort());
 
     // A newer add-on, or any other change to the file, is refused before a backup is made.
     for (const [bytes, reason] of [[addOn(text => text.replace('const version = 3;', 'const version = 4;')), /newer than this package/],

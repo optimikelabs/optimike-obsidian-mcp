@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, realpathSync, lstatSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, realpathSync, lstatSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -50,6 +50,12 @@ function atomic(file, bytes) {
   try { writeFileSync(temporary, bytes, { flag: 'wx', mode: 0o600 }); renameSync(temporary, file); }
   finally { if (existsSync(temporary)) unlinkSync(temporary); }
 }
+const TEMPORARY = /^main\.js\.optimike-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+/** A process killed inside `atomic` leaves its temporary copy of main.js. Only regular files with that exact name are removed. */
+function removeAbandoned(main) {
+  const left = readdirSync(path.dirname(main), { withFileTypes: true }).filter(entry => entry.isFile() && TEMPORARY.test(entry.name));
+  for (const entry of left) unlinkSync(path.join(path.dirname(main), entry.name));
+}
 function saveReceipt(file, receipt) { atomic(file, JSON.stringify(receipt, null, 2) + '\n'); }
 /** `test` replaces the audited hash and interrupts an installation; the command line cannot set it. */
 export function runFdmInstaller(argv, test = {}) {
@@ -70,6 +76,7 @@ export function runFdmInstaller(argv, test = {}) {
     const backup = path.join(path.dirname(receiptFile), 'main.before.js'); regular(backup); const before = readFileSync(backup);
     assert.equal(hash(before), originalSha256, 'Backup must be the audited original');
     const current = hash(readFileSync(a.main)); assert.ok(current === receipt.afterSha256 || current === originalSha256, 'Concurrent asset change; refusing rollback');
+    removeAbandoned(a.main);
     if (current !== originalSha256) atomic(a.main, before);
     assert.equal(hash(readFileSync(a.main)), originalSha256); receipt.state = 'rolled_back'; saveReceipt(receiptFile, receipt);
     return { state: receipt.state, receipt: receiptFile };
@@ -81,8 +88,9 @@ export function runFdmInstaller(argv, test = {}) {
   const planned = { state: before.equals(after) ? 'current' : 'planned', plugin: 'frontmatter-date-manager', version: '1.6.0', addOnVersion, replacesAddOnVersion: found.addOnVersion, beforeSha256: hash(before), afterSha256: hash(after), metadataUnchanged: true };
   if (command === 'plan') { assert.ok(!opts['--apply'], 'plan is read-only'); return planned; }
   assert.ok(opts['--apply'] && opts['--confirm-obsidian-closed'] && opts['--backup-root'], 'Install requires apply, closed-vault attestation and an external backup root');
-  if (planned.state === 'current') return planned;
   const backupRoot = path.resolve(opts['--backup-root']); assert.ok(!backupRoot.toLowerCase().startsWith(a.vault.toLowerCase() + path.sep) && backupRoot.toLowerCase() !== a.vault.toLowerCase(), 'Backups must be outside the vault');
+  removeAbandoned(a.main);
+  if (planned.state === 'current') return planned;
   mkdirSync(backupRoot, { recursive: true }); directory(backupRoot);
   const backupDir = path.join(backupRoot, 'fdm-completion-' + randomUUID()); mkdirSync(backupDir);
   // A rollback always gives back the audited original; an add-on being replaced is kept next to it.

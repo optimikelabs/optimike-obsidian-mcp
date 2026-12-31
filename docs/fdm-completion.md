@@ -104,7 +104,8 @@ node scripts/install-fdm-completion.mjs rollback --receipt "C:\ObsidianBackups\f
 
 Rollback restores the original `main.js` exactly. It refuses changed settings,
 manifest or concurrently replaced assets. An interrupted installation retains
-an `applying` receipt and the original asset for guarded recovery. If metadata
+an `applying` receipt and the original asset for guarded recovery. The next install or
+rollback removes the temporary `main.js.optimike-<UUID>` it may have left. If metadata
 has subsequently changed, inspect the receipt and backup before manual recovery;
 do not overwrite a newer plugin build. An upstream FDM update may replace the
 add-on, in which case the conservative certification window remains in force.
