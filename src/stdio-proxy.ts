@@ -48,6 +48,7 @@ import {
 import { APPLY_CONFIRMATION_INPUT_KEY } from "./services/applyConfirmation.js";
 import {
   Client,
+  ProtocolError,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import {
@@ -799,6 +800,23 @@ function backendOutcomeUnknownAfterRetryError(): Error {
   );
 }
 
+/**
+ * Only an answer can reject a call. Without one (timeout, closed connection),
+ * a call that is not proven read-only may have run.
+ */
+function backendCallError(failure: unknown, originalError: unknown): Error {
+  const answered =
+    originalError instanceof SdkHttpError ||
+    originalError instanceof ProtocolError;
+  return failure instanceof BackendOperationError &&
+    !failure.networkReplayAuthorized &&
+    !answered
+    ? new Error(
+        "MCP backend_outcome_unknown: no answer came back for a non-read-only call that may have run; the proxy did not replay it.",
+      )
+    : backendApplicationError(originalError);
+}
+
 /** The backend refused the request before running it: nothing changed. */
 class BackendNotAdmittedError extends Error {
   readonly code = HTTP_ADMISSION_ERROR_CODE;
@@ -1159,7 +1177,7 @@ async function withBackendRetry<T>(
       error instanceof BackendOperationError ? error.era : "legacy",
     );
     if (failureKind === "application") {
-      throw backendApplicationError(originalError);
+      throw backendCallError(error, originalError);
     }
 
     console.error(
@@ -1202,7 +1220,7 @@ async function withBackendRetry<T>(
         retryError instanceof BackendOperationError ? retryError.era : "legacy",
       );
       if (retryFailureKind === "application") {
-        throw backendApplicationError(retryOriginal);
+        throw backendCallError(retryError, retryOriginal);
       }
       if (
         retryError instanceof BackendOperationError &&

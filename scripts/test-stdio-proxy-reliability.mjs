@@ -999,7 +999,8 @@ try {
   releaseDrainTimeoutSibling.resolve();
   await assert.rejects(
     drainTimeoutSibling,
-    /MCP backend rejected the request \(status=unknown\)/u,
+    /backend_outcome_unknown/u,
+    "a write that got no answer may have run: it is never reported as rejected",
   );
   assert.equal(
     state.drainTimeoutMutationRequests,
