@@ -11,6 +11,7 @@ import type { DirectVaultFreshness } from "../../../services/headlessVaultReader
 import { projectSearchResponse } from "./projection.js";
 import { exactMatches } from "../../../services/headlessExactSearch.js";
 import { RegexMatcher } from "../../../services/regexMatcher.js";
+import { deniedFolders } from "../../../services/deniedFolders.js";
 import { scanOpenVaultFolder } from "../../../services/vaultFolderScan.js";
 import { headlessSearchEnabled, headlessSearchError, searchHeadless } from "../../../services/headlessVaultSearch.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
@@ -321,7 +322,7 @@ export const processObsidianGlobalSearch = async (
   const listsNotes = params.useRegex || params.caseSensitive;
   const livePathPrefix = listsNotes && searchPathPrefix ? path.join(searchPathPrefix) : searchPathPrefix;
   // Every note path of a live search passes here before the note is read.
-  const accepts = (notePath: string) => notePath.startsWith(livePathPrefix);
+  const accepts = (notePath: string) => notePath.startsWith(livePathPrefix) && !deniedFolders().denies(notePath);
   const progress: Omit<PartialSearchCoverage, "partial" | "reason"> = {
     source: obsidianService ? "live" : "shared-cache",
     phase: "candidate_discovery",
@@ -411,7 +412,8 @@ export const processObsidianGlobalSearch = async (
     try {
       found = await scanOpenVaultFolder(service, config.obsidianVaultPath, {
         accepts,
-        entersDirectory: (directory) => directory.startsWith(livePathPrefix) || livePathPrefix.startsWith(directory),
+        entersDirectory: (directory) => (directory.startsWith(livePathPrefix) || livePathPrefix.startsWith(directory)) &&
+          !deniedFolders().denies(directory),
         ...pattern,
         ...(!params.useRegex && { literal: params.query }),
         emptyIsAnswer: !listsNotes,

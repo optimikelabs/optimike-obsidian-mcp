@@ -30,6 +30,7 @@ services/localBasesService.ts
 services/obsidianRestAPI/headlessLinkAttachments.ts
 services/obsidianRestAPI/headlessLinkSnapshotWorker.ts
 services/obsidianRestAPI/vaultCache/service.ts
+services/operations/diskFull.ts
 services/operations/filesystemDatePolicy.ts
 services/operations/filesystemVaultIdentity.ts
 services/operations/filesystemWriteEffect.ts
@@ -44,6 +45,7 @@ services/operations/journalHygiene.ts
 services/operations/obsidianNoteReplaceJournal.ts
 services/operations/publicationJournalTrial.ts
 services/operations/saveJournalEffectLock.ts
+services/operations/undoStore.ts
 services/operon/service.ts
 services/producedSemanticSnapshot.ts
 services/runtimeState.ts
@@ -64,6 +66,8 @@ services/sqliteWal.ts
 services/syncVaultBinding.ts
 services/upstreamSyncReceipt.ts
 services/vaultFileService.ts
+services/vaultFolderScan.ts
+services/vaultFolderScanWorker.ts
 services/vaultInstructions.ts
 services/vaultInstructionsRoot.ts
 services/vaultInstructionsSeal.ts
