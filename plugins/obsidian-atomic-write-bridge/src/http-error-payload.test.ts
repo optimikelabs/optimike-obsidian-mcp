@@ -43,6 +43,17 @@ function loadPayloadFactory(): Promise<Function> {
   return payloadFactoryPromise;
 }
 
+test("a note Obsidian Sync just brought is the one retryable refusal, with a checked time", async () => {
+  const payloadFactory = await loadPayloadFactory();
+  const retryAt = "2026-12-31T21:00:42.000Z";
+  const payload = payloadFactory("date_preparation_sync_arriving", undefined, { retryAt, path: "Private.md" });
+  assert.equal(payload.retryable, true);
+  assert.equal(payload.error.reasonCode, "date_preparation_sync_arriving");
+  assert.deepEqual(payload.error.details, { retryAt });
+  assert.equal(payloadFactory("date_preparation_sync_arriving", undefined, { retryAt: "Private.md" }).error.details, undefined);
+  assert.equal(payloadFactory("date_preparation_unchanged").error.reasonCode, "date_preparation_unchanged");
+});
+
 test("HTTP error payloads redact arbitrary note, Canvas, and filesystem values", async () => {
   const payloadFactory = await loadPayloadFactory();
   const secret =

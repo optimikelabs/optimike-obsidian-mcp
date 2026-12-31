@@ -259,6 +259,8 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   // Asset host refusal: the hostname the caller itself supplied, nothing more.
   "refusedHost",
   "retryable",
+  // UTC instant from which a retryable refusal can be sent again.
+  "retryAt",
   "affectedNoteCount",
   "recoveryAllowed",
   "applyAllowed",
@@ -608,6 +610,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "date_preparation_unverified",
   "date_preparation_bridge_upgrade_required",
   "date_preparation_fdm_pending",
+  "date_preparation_sync_arriving",
   "date_preparation_not_started",
   "date_preparation_would_remove_comments",
   "date_preparation_would_change_values",
@@ -758,7 +761,7 @@ const TARGET_BASE_FEATURES = new Set([
 
 function isSafeDiagnosticString(field: string, value: string): boolean {
   if (field === "requestId") return UUID.test(value);
-  if (field === "timestamp") {
+  if (field === "timestamp" || field === "retryAt") {
     return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u.test(value);
   }
   if (field === "transport") {
@@ -970,6 +973,8 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
     return "La note n'a pas été créée. Un plugin de dates est actif dans ce coffre et le contenu n'a aucune propriété : ajoutez au moins une propriété en tête de la note, puis relancez le plan.";
   if (reasonCode === "date_preparation_fdm_pending")
     return "Le gestionnaire de dates ou une autre préparation occupe encore la file ; rien n'a été modifié par cette préparation. Relancez le plan dans une trentaine de secondes.";
+  if (reasonCode === "date_preparation_sync_arriving")
+    return "Obsidian Sync vient d'apporter cette note, et le gestionnaire de dates n'y écrit rien pendant environ une minute. Rien n'a été modifié et la note n'est pas verrouillée. Relancez le plan à partir de l'heure indiquée dans retryAt (UTC).";
   if (reasonCode === "date_preparation_not_started")
     return "La préparation des dates n'a pas démarré ; rien n'a été modifié par cette préparation. Relisez la note puis relancez le plan.";
   if (reasonCode === "note_write_bridge_upgrade_required")

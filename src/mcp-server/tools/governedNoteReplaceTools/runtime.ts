@@ -591,10 +591,10 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
       prepared = await this.delegate.prepareDate({ contractVersion: 1, path, expectedSha256: source.sha256, bindingFingerprint: source.bindingFingerprint,
         ...(fenceEpoch ? { fence: { contractVersion: 1, epoch: fenceEpoch, attemptId: attempt } } : {}) });
     } catch (error) {
-      throw await this.preparationFailure(error, fenceKey, source.bindingFingerprint, fenceEpoch, attempt, unverified, fail);
+      throw await this.preparationFailure(error, fenceKey, source, fenceEpoch, attempt, unverified, fail);
     }
     if (prepared.datePreparation?.kind !== "date-manager-before-plan") {
-      throw await this.preparationFailure(undefined, fenceKey, source.bindingFingerprint, fenceEpoch, attempt, unverified, fail);
+      throw await this.preparationFailure(undefined, fenceKey, source, fenceEpoch, attempt, unverified, fail);
     }
     // From here the preparation has acted: every refusal keeps the lock, never replays and names its check.
     const refuse = (check: DatePreparationCheck) => {
@@ -698,17 +698,26 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
   /**
    * The lock stays only if the preparation may have acted. The Bridge decides:
    * only a revocation verdict `revoked_before_effect` proves that this attempt
-   * never reached its effect point and never will.
+   * never reached its effect point and never will. After that point, only its
+   * own answer that the date manager is idle and changed nothing, confirmed by a
+   * fresh read of the same bytes, releases the lock.
    */
   private async preparationFailure(
-    error: unknown, key: string, binding: string, fenceEpoch: string | undefined, attempt: string,
+    error: unknown, key: string, source: { path: string; sha256: string; bindingFingerprint: string }, fenceEpoch: string | undefined, attempt: string,
     unverified: () => McpError, fail: () => McpError,
   ): Promise<McpError> {
     if (!fenceEpoch) return unverified();
+    const details = error instanceof McpError ? error.details as { reasonCode?: unknown; retryAt?: unknown } | undefined : undefined;
+    const reason = details?.reasonCode;
+    const unchanged = reason === "date_preparation_unchanged" || reason === "date_preparation_sync_arriving" ? source : undefined;
     // Even a Bridge fence refusal is checked: a replayed token may have acted before.
-    if (!(await this.releaseUnstartedPreparation(key, binding, { epoch: fenceEpoch, attemptId: attempt }))) return unverified();
-    const reason = error instanceof McpError ? (error.details as { reasonCode?: unknown } | undefined)?.reasonCode : undefined;
-    if (reason === "atomic_write_creation_property_missing") return fail();
+    if (!(await this.releaseUnstartedPreparation(key, source.bindingFingerprint, { epoch: fenceEpoch, attemptId: attempt }, unchanged))) return unverified();
+    if (reason === "atomic_write_creation_property_missing" || reason === "date_preparation_unchanged") return fail();
+    if (reason === "date_preparation_sync_arriving") {
+      return new McpError(BaseErrorCode.CONFLICT,
+        "Obsidian Sync vient d'apporter cette note ; rien n'a été modifié. Relancez le plan à partir de l'heure indiquée dans retryAt.",
+        { reasonCode: "date_preparation_sync_arriving", retryable: true, mutationMayHaveApplied: false, ...(details?.retryAt ? { retryAt: details.retryAt } : {}) });
+    }
     if (reason === "date_preparation_fdm_pending") {
       return new McpError(BaseErrorCode.CONFLICT,
         "Le gestionnaire de dates traite encore cette note (note récente ou modification en attente) ; rien n'a été modifié. Relancez le plan dans une trentaine de secondes.",
@@ -719,7 +728,9 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
       { reasonCode: "date_preparation_not_started" });
   }
 
-  private async releaseUnstartedPreparation(key: string, binding: string, token?: { epoch: string; attemptId: string }): Promise<boolean> {
+  private async releaseUnstartedPreparation(
+    key: string, binding: string, token?: { epoch: string; attemptId: string }, unchanged?: { path: string; sha256: string },
+  ): Promise<boolean> {
     const lock = this.journal.getDatePreparationFence(key);
     const target = token ?? (lock?.fenceEpoch ? { epoch: lock.fenceEpoch, attemptId: lock.attemptId } : undefined);
     if (!target || !this.delegate.resolveEffectFence) return false;
@@ -728,11 +739,17 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
       response = await this.delegate.resolveEffectFence({ contractVersion: 1, bindingFingerprint: binding, mode: "revoke", attempts: [target], includeLegacy: false });
     } catch { return false; }
     const result = response?.results?.[0];
-    if (response?.bindingFingerprint !== binding || result?.epoch !== target.epoch || result.attemptId !== target.attemptId ||
-        result.verdict !== "revoked_before_effect") return false;
+    if (response?.bindingFingerprint !== binding || result?.epoch !== target.epoch || result.attemptId !== target.attemptId) return false;
+    if (result.verdict !== "revoked_before_effect") {
+      if (!unchanged || result.verdict !== "effect_settled") return false;
+      try {
+        const current = await this.delegate.read({ contractVersion: 1, path: unchanged.path });
+        if (current.path !== unchanged.path || current.bindingFingerprint !== binding || current.sha256 !== unchanged.sha256) return false;
+      } catch { return false; }
+    }
     // Only this revoked attempt's own lock is released; a newer attempt keeps its lock.
     this.journal.resolveDatePreparationFence(key, target.attemptId, {
-      contractVersion: 1, closedAt: new Date().toISOString(), reasonCode: "automatic_not_started",
+      contractVersion: 1, closedAt: new Date().toISOString(), reasonCode: result.verdict === "effect_settled" ? "automatic_unchanged" : "automatic_not_started",
       previousState: "date_preparation_unverified", guarantee: "no_further_effect", priorEffect: "none",
       attempts: [{ ...target, verdict: result.verdict }],
     });

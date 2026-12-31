@@ -619,6 +619,7 @@ console.log("Log privacy contract passed.");
 
 for (const [code, field, reason, message] of [
   [BaseErrorCode.CONFLICT, "reasonCode", "date_preparation_fdm_pending", /rien n.a été modifié.*trentaine de secondes/iu],
+  [BaseErrorCode.CONFLICT, "reasonCode", "date_preparation_sync_arriving", /Obsidian Sync.*rien n.a été modifié.*pas verrouillée.*retryAt/iu],
   [BaseErrorCode.CONFLICT, "reasonCode", "date_preparation_would_change_values", /rien n.a été modifié.*ajouter lui-même la date de création dans Obsidian.*guillemets.*que pour un code ou un numéro de téléphone/iu],
   [BaseErrorCode.CONFLICT, "reasonCode", "date_preparation_not_started", /rien n.a été modifié.*relisez/iu],
   [BaseErrorCode.FORBIDDEN, "reason", "effect_attempt_limit_reached", /limite.*tentatives/iu],
@@ -630,6 +631,13 @@ for (const [code, field, reason, message] of [
   assert.equal(wire.error.details.reasonCode, reason);
   assert.match(wire.error.message, message);
   assert.doesNotMatch(JSON.stringify(wire), new RegExp(marker, "u"));
+}
+
+// retryAt leaves the server only as a UTC instant.
+for (const [retryAt, published] of [["2026-12-31T21:00:42.000Z", true], [marker, false], ["Notes/Privé.md", false]]) {
+  const wire = publicMcpToolErrorPayload(new McpError(BaseErrorCode.CONFLICT, marker, { reasonCode: "date_preparation_sync_arriving", retryable: true, retryAt }), { operation: "test", params: {} });
+  assert.equal(wire.error.details.retryAt, published ? retryAt : undefined);
+  assert.equal(wire.error.details.retryable, true);
 }
 
 // date_preparation_unverified publishes only its closed, content-free sub-cause.

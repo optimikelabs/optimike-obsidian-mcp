@@ -32,6 +32,13 @@ let resolveAvailable = true;
 let scenario = "success";
 const fence = new EffectFence({ requireFence: () => false, now: () => now, registry: { epochs: [] } });
 const sent = [];
+const RETRY_AT = "2026-10-27T10:00:42.000Z";
+const AFTER_EFFECT = {
+  unchanged_after_effect: "date_preparation_unchanged",
+  arriving_after_effect: "date_preparation_sync_arriving",
+  unchanged_but_edited: "date_preparation_unchanged",
+  silent_after_effect: "atomic_write_creation_property_missing",
+};
 
 const fake = {
   ...nativeFormatFixture(binding),
@@ -61,12 +68,19 @@ const fake = {
     const refuse = (code, reasonCode) => { throw new McpError(code, "bridge refusal", { reasonCode }); };
     if (scenario === "changed_before_effect") refuse(BaseErrorCode.CONFLICT, "resource_changed");
     if (scenario === "fdm_pending") refuse(BaseErrorCode.CONFLICT, "date_preparation_fdm_pending");
+    if (scenario === "sync_arriving") throw new McpError(BaseErrorCode.CONFLICT, "bridge refusal", { reasonCode: "date_preparation_sync_arriving", retryAt: RETRY_AT });
     if (scenario === "command_missing") refuse(BaseErrorCode.VALIDATION_ERROR, "atomic_write_creation_property_missing");
     if (scenario === "lost_before_arrival") throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "no response");
     if (scenario === "replayed_after_effect") {
       // An earlier delivery of the same token passed the effect point; this one is refused.
       fence.enter(payload.fence)();
       refuse(BaseErrorCode.FORBIDDEN, "effect_fence_refused");
+    }
+    if (AFTER_EFFECT[scenario]) {
+      // The date manager ignored the command: the attempt settled without a change.
+      fence.enter(payload.fence)();
+      if (scenario === "unchanged_but_edited") content = content.replace("corps", "corps retouché");
+      throw new McpError(BaseErrorCode.CONFLICT, "bridge refusal", { reasonCode: AFTER_EFFECT[scenario], retryAt: RETRY_AT });
     }
     const settle = fence.enter(payload.fence);
     const statMs = Date.now();
@@ -109,6 +123,38 @@ try {
     assert.equal(content, undated, name);
     // The attempt is revoked: a late delivery of the same request can never act.
     assert.throws(() => fence.enter(sent.at(-1).fence), undefined, name);
+  }
+
+  // 1b. A note Obsidian Sync just brought: retryable, dated refusal, no lock.
+  // 1c. The date manager ignored the command and the Bridge proved that nothing
+  // changed: no lock either, so the next plan runs without an owner review.
+  for (const [name, expected] of [
+    ["sync_arriving", "date_preparation_sync_arriving"],
+    ["arriving_after_effect", "date_preparation_sync_arriving"],
+    ["unchanged_after_effect", "atomic_write_creation_property_missing"],
+  ]) {
+    scenario = name;
+    const result = await plan();
+    assert.equal(reasonOf(result), expected, name);
+    assert.equal(locks(), 0, `${name} must not leave a lock`);
+    assert.equal(content, undated, name);
+    assert.throws(() => fence.enter(sent.at(-1).fence), undefined, name);
+    if (expected !== "date_preparation_sync_arriving") continue;
+    const { error: wire } = publicMcpToolErrorPayload(result.error, { operation: "obsidian_text_patch_plan", toolName: "obsidian_text_patch_plan", params: { path: NOTE } });
+    assert.equal(wire.details.retryAt, RETRY_AT);
+    assert.equal(wire.details.retryable, true);
+    assert.equal(wire.details.nextAction, "retry");
+    assert.equal(wire.details.mutationMayHaveApplied, false);
+    assert.match(wire.message, /Obsidian Sync.*Rien n'a été modifié.*pas verrouillée.*retryAt/u);
+  }
+  // Without that proof, or when the note no longer has the same bytes, it stays.
+  for (const name of ["silent_after_effect", "unchanged_but_edited"]) {
+    scenario = name;
+    assert.equal(reasonOf(await plan()), "date_preparation_unverified", name);
+    assert.equal(locks(), 1, name);
+    now += 60_000;
+    assert.equal((await runtime.releaseDatePreparationLock(NOTE, { dryRun: false, reasonCode: "operator_review" })).result, "closed");
+    content = undated;
   }
 
   // 2. The effect started and the response was lost: the lock stays.

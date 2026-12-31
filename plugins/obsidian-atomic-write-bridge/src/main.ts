@@ -33,7 +33,7 @@ import {
 } from "./contract.js";
 import { getFrontmatterDateIntegrationContract } from "./modifiedTimeIntegrations.js";
 import { dateManagementScope, createTemplateDateGuard } from "./dateManagementScope.js";
-import { createDatePreparation, DatePreparationDeferred, DatePreparationError, FILE_STAT_PROVENANCE_CONTRACT_VERSION } from "./datePreparation.js";
+import { createDatePreparation, DatePreparationArriving, DatePreparationDeferred, DatePreparationUnchanged, DatePreparationError, FILE_STAT_PROVENANCE_CONTRACT_VERSION } from "./datePreparation.js";
 import { readNoteUtf8 } from "./readNoteUtf8.js";
 import { createFdmCompletion } from './fdmCompletion.js';
 import { projectNoteLinks } from "./noteLinks.js";
@@ -140,7 +140,7 @@ type AtomicPublicErrorDescriptor = {
   code: string;
   reasonCode: string;
   status: "blocked" | "conflict" | "not_found" | "rejected";
-  retryable: false;
+  retryable: boolean;
   message: string;
 };
 
@@ -215,6 +215,15 @@ const ATOMIC_PUBLIC_ERRORS: Record<string, AtomicPublicErrorDescriptor> = {
     code: "date_preparation_fdm_pending", reasonCode: "date_preparation_fdm_pending", status: "conflict", retryable: false,
     message: "The date manager still has pending work for this note; nothing was prepared. Plan again shortly.",
   },
+  date_preparation_sync_arriving: {
+    code: "date_preparation_sync_arriving", reasonCode: "date_preparation_sync_arriving", status: "conflict", retryable: true,
+    message: "Obsidian Sync just brought this note and the date manager leaves it alone for now; nothing was prepared. Plan again from retryAt.",
+  },
+  // Internal: tells the server that it can release the lock of this attempt.
+  date_preparation_unchanged: {
+    code: "date_preparation_unchanged", reasonCode: "date_preparation_unchanged", status: "blocked", retryable: false,
+    message: "The date manager did not date this note; its content is unchanged and nothing is pending.",
+  },
   effect_fence_refused: {
     code: "effect_fence_refused", reasonCode: "effect_fence_refused", status: "blocked", retryable: false,
     message: "The write attempt was revoked, replayed or superseded; it produced no effect.",
@@ -237,7 +246,7 @@ const ATOMIC_PUBLIC_ERRORS: Record<string, AtomicPublicErrorDescriptor> = {
 
 function safeErrorDetails(
   details: unknown,
-): { actualSha256: string } | undefined {
+): { actualSha256: string } | { retryAt: string } | undefined {
   if (!isObjectLike(details)) {
     return undefined;
   }
@@ -246,6 +255,8 @@ function safeErrorDetails(
   } catch {
     return undefined;
   }
+  const retryAt = safeProperty(details, "retryAt");
+  if (typeof retryAt === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(retryAt)) return { retryAt };
   const actualSha256 = safeProperty(details, "actualSha256");
   return typeof actualSha256 === "string" &&
     /^[a-f0-9]{64}$/u.test(actualSha256)
@@ -922,7 +933,9 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
           if (safeInstanceOf(error, BindingConflictError)) sendJson(res, 409, errorPayload("binding_conflict"));
           else if (safeInstanceOf(error, EffectFenceRefused)) sendJson(res, 403, errorPayload("effect_fence_refused"));
           else if (safeInstanceOf(error, DatePreparationDeferred)) sendJson(res, 409, errorPayload("date_preparation_fdm_pending"));
+          else if (error instanceof DatePreparationArriving) sendJson(res, 409, errorPayload("date_preparation_sync_arriving", undefined, { retryAt: new Date(error.retryAtMs).toISOString() }));
           else if (safeInstanceOf(error, HashConflictError)) sendJson(res, 409, errorPayload("hash_conflict", undefined, safeHashConflictDetails(error)));
+          else if (safeInstanceOf(error, DatePreparationUnchanged)) sendJson(res, 422, errorPayload("date_preparation_unchanged"));
           else if (safeInstanceOf(error, DatePreparationError)) sendJson(res, 422, errorPayload("atomic_write_creation_property_missing"));
           else sendJson(res, 500, errorPayload("date_preparation_failed"));
         }

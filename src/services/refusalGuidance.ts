@@ -28,7 +28,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "base_query_row_disappeared", "base_query_selection_unavailable",
     "semantic_query_embedding_failed",
     "operon_index_not_settled", "operon_filesystem_cache_partial", "operon_filesystem_note_unreadable",
-    "date_preparation_fdm_pending", "move_preference_unavailable", "delete_trash_preference_unavailable",
+    "date_preparation_fdm_pending", "date_preparation_sync_arriving", "move_preference_unavailable", "delete_trash_preference_unavailable",
     "asset_plan_busy", "asset_file_download_failed",
     "vault_instructions_unavailable",
   ],
