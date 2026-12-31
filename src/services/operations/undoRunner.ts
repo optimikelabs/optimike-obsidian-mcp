@@ -225,10 +225,11 @@ export class UndoRunner implements StepRunner {
     const record = steps[index], key = `undo:${runId}:${index}:${record.attempt}`;
     record.state = "running";
     execution.save();
-    let receipt: UndoReceipt;
-    try { receipt = await operation.plan(key); }
-    catch (error) { return this.refused(error, record); } // A plan writes nothing, and an earlier one of this key would have answered.
-    const added = await this.unannounced(record.step, receipt.affectedPaths ?? [], steps);
+    let receipt: UndoReceipt, added: string | undefined;
+    try {
+      receipt = await operation.plan(key);
+      added = await this.unannounced(record.step, receipt.affectedPaths ?? [], steps);
+    } catch (error) { return this.refused(error, record); } // Nothing is written yet, and an earlier plan of this key would have answered.
     if (added !== undefined) return { state: "refused", reasonCode: "move_unannounced_file", blockingPath: added, planRef: undefined };
     record.planRef = receipt.planRef;
     execution.save();

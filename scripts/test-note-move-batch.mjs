@@ -80,7 +80,7 @@ async function setup(name, env) {
   t.end = async () => { await t.server.close(); await vault.close(); };
   return t;
 }
-const states = (view) => view.steps.map((step) => step.state);
+const states = (view) => view.steps?.map((step) => step.state);
 const repeat = (state, count) => Array(count).fill(state);
 
 // --- 12. Ten linked notes into a missing folder: one plan, no broken link, back to the byte -------------------------------
@@ -402,6 +402,23 @@ sections.added = async () => {
   assert.ok(rest.affectedPaths.includes("Nouvelle.md"));
   assert.equal((await t.apply(rest)).state, "done");
   t.tidy(all, moves(FOUR), "in two plans");
+
+  // Obsidian closes while the batch checks a note that was taken back alone: the notes already moved are still told.
+  t.reset(linked());
+  const cut = await t.planned(moves(FOUR)), route = t.vault.route;
+  t.vault.set(to(4), "quelqu'un\n");
+  await t.undo((await t.apply(cut)).steps[0].planRef);
+  t.vault.notes.delete(to(4));
+  let checking = false;
+  t.vault.route = function (method, url, body) {
+    if (url.pathname.endsWith("/native-note-move/preflight")) checking = true;
+    return checking && url.pathname.endsWith("/notes/read") && body.path === from(1) ? "drop" : route.call(this, method, url, body);
+  };
+  const told = await t.apply(cut);
+  assert.deepEqual([told.isError, states(told), told.steps?.[3].reasonCode, told.nextAction], [false, ["done", "done", "done", "pending"], "move_requires_obsidian", "apply"], JSON.stringify(told));
+  t.vault.route = route;
+  assert.equal((await t.apply(cut)).state, "done");
+  assert.deepEqual([t.moved().filter((note) => note === from(4)).length, t.vault.notes.has(from(1))], [1, true]);
   await t.end();
 };
 sections["taken-back"] = async () => {
@@ -476,6 +493,17 @@ sections["disk-full"] = async () => {
   await cut("before the third is sent", () => {
     t.vault.route = function (method, url, body) { if (t.moved().length === 2 && body?.path === from(3)) full("-undo.sqlite"); return route.call(this, method, url, body); };
   });
+
+  // The last note moved, and only the end of the batch could not be recorded: called again, it is done, disk still full.
+  t.reset(linked());
+  const last = await t.planned(moves(FOUR));
+  t.vault.after = (_, body) => { if (body.sourcePath === from(4)) full("-undo.sqlite"); };
+  for (const turn of [1, 2]) {
+    const view = await t.apply(last);
+    assert.deepEqual([view.isError, view.state, view.nextAction, t.moved()], [false, "done", "none", FOUR.map(from)], `${turn}: ${JSON.stringify(view)}`);
+  }
+  full(""); t.vault.after = undefined;
+  assert.equal((await t.apply(last)).state, "done");
 
   // Nothing moved yet: an ordinary refusal, and the same call works once there is room.
   t.reset(linked());
