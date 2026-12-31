@@ -18,20 +18,23 @@ export type VaultScanJob = {
   words?: string[];
   snippets: number;
   contextLength: number;
-  maxCandidates: number;
-  /** Next file to read, then candidates found, shared by the workers of one search. */
-  progress: Int32Array;
+  /** More snippet text than this for one note stops the search. */
+  maxSnippetChars: number;
+  /** Index of the next file to read, shared by the workers of one search. */
+  next: Int32Array;
 };
 export type ScannedNote = {
   path: string;
-  mtime: number;
+  numericMtime: number;
   ctime: number;
   matchCount: number;
   matches: { context: string; matchText: string; position: number }[];
 };
 type Outcome = { candidate: boolean; note?: ScannedNote };
+/** What a worker found since its last message. The last message has `done`. */
+export type ScanBatch = { read: number; candidates: number; notes: ScannedNote[]; done?: true; outOfMemory?: true };
 
-const { files, pattern, flags, literal, words, snippets, contextLength, maxCandidates, progress } = workerData as VaultScanJob;
+const { files, pattern, flags, literal, words, snippets, contextLength, maxSnippetChars, next } = workerData as VaultScanJob;
 // Like Obsidian: invalid UTF-8 is replaced and one leading BOM is dropped.
 const decoder = new TextDecoder();
 
@@ -75,6 +78,8 @@ function readNote(diskPath: string) {
   throw new Error("The note kept changing while it was read.");
 }
 
+const outOfMemory = new Error("The snippets of one note exceed the memory limit.");
+
 function hasWords(content: string): boolean {
   const text = content.toLowerCase();
   return words!.every((word) => text.includes(word));
@@ -91,18 +96,22 @@ function search(notePath: string, { bytes, stat }: ReturnType<typeof readNote>):
   if (!matchCount) return { candidate: severalWords };
   // One word: checked after the match, which rules out nearly every note first.
   if (words?.length === 1 && !hasWords(content)) return { candidate: false };
+  let chars = 0;
   return {
     candidate: true,
     note: {
       path: notePath,
       // Rounded as Obsidian does.
-      mtime: Math.round(stat.mtimeMs),
+      numericMtime: Math.round(stat.mtimeMs),
       ctime: Math.round(stat.birthtimeMs),
       matchCount,
       matches: spans.map(({ index, length }) => {
         const start = Math.max(0, index - contextLength);
+        const end = Math.min(content.length, index + length + contextLength);
+        chars += end - start + length;
+        if (chars > maxSnippetChars) throw outOfMemory;
         return {
-          context: content.substring(start, Math.min(content.length, index + length + contextLength)),
+          context: content.substring(start, end),
           matchText: content.substring(index, index + length),
           position: index - start,
         };
@@ -111,32 +120,46 @@ function search(notePath: string, { bytes, stat }: ReturnType<typeof readNote>):
   };
 }
 
-const outcomes = new Map<number, Outcome>();
-const recent: number[] = [];
 const pause = new Int32Array(new SharedArrayBuffer(4));
+const recent: number[] = [];
+let batch: ScanBatch = { read: 0, candidates: 0, notes: [] };
 
-function scan(index: number): number {
+function send(last?: Pick<ScanBatch, "done" | "outOfMemory">): void {
+  parentPort!.postMessage({ ...batch, ...last });
+  batch = { read: 0, candidates: 0, notes: [] };
+}
+
+function scan(index: number, lastRead: boolean): void {
   const { path, diskPath } = files[index]!;
   let read = readNote(diskPath);
-  // Emptied a moment ago: most likely a write in place whose text is on its way.
-  for (let waits = 1; !read.stat.size && waits < MAX_READS && read.stat.mtimeMs >= Date.now() - RECENT_MS; waits++) {
-    Atomics.wait(pause, 0, 0, EMPTIED_WAIT_MS);
-    read = readNote(diskPath);
+  if (read.stat.mtimeMs >= Date.now() - RECENT_MS) {
+    if (!lastRead) {
+      recent.push(index);
+      return;
+    }
+    // Emptied a moment ago: most likely a write in place whose text is on its way.
+    for (let waits = 1; !read.stat.size && waits < MAX_READS; waits++) {
+      Atomics.wait(pause, 0, 0, EMPTIED_WAIT_MS);
+      read = readNote(diskPath);
+    }
   }
-  const outcome = search(path, read);
-  const known = outcomes.get(index)?.candidate ?? false;
-  if (outcome.candidate !== known) Atomics.add(progress, 1, outcome.candidate ? 1 : -1);
-  if (outcome.candidate) outcomes.set(index, outcome);
-  else outcomes.delete(index);
-  return read.stat.mtimeMs;
+  const { candidate, note } = search(path, read);
+  batch.read++;
+  if (candidate) batch.candidates++;
+  if (note) batch.notes.push(note);
 }
 
-for (let start; (start = Atomics.add(progress, 0, BATCH)) < files.length;) {
-  if (Atomics.load(progress, 1) > maxCandidates) break;
-  for (let index = start; index < Math.min(start + BATCH, files.length); index++) {
-    if (scan(index) >= Date.now() - RECENT_MS) recent.push(index);
+try {
+  for (let start; (start = Atomics.add(next, 0, BATCH)) < files.length;) {
+    for (let index = start; index < Math.min(start + BATCH, files.length); index++) scan(index, false);
+    send();
   }
+  for (const [count, index] of recent.entries()) {
+    scan(index, true);
+    if (count % BATCH === BATCH - 1) send();
+  }
+  send({ done: true });
+} catch (error) {
+  if (error !== outOfMemory) throw error;
+  send({ outOfMemory: true });
 }
-recent.forEach(scan);
-
-parentPort!.postMessage([...outcomes.values()].flatMap(({ note }) => note ?? []));

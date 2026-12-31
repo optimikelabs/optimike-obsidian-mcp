@@ -157,7 +157,7 @@ export interface HeadlessSearchMetadata {
 
 export interface PartialSearchCoverage {
   partial: true;
-  reason: "time_budget" | "candidate_limit" | "result_limit" | "file_scan_incomplete";
+  reason: "time_budget" | "candidate_limit" | "result_limit" | "memory_limit" | "file_scan_incomplete";
   source: "live" | "shared-cache";
   phase: "candidate_discovery" | "file_scan";
   candidatesScanned: number;
@@ -255,11 +255,14 @@ const API_SEARCH_TIMEOUT_MS = config.obsidianApiSearchTimeoutMs;
 const GLOBAL_SEARCH_BUDGET_MS = 40_000;
 // Share of the budget kept for the cache fallback while live search has examined nothing.
 const CACHE_FALLBACK_SHARE = 1 / 4;
-// Share of the budget the vault folder scan may take before the search goes through Obsidian.
-const FOLDER_SCAN_SHARE = 1 / 4;
+// Share of the budget after which a vault folder scan returns what it has found.
+const FOLDER_SCAN_SHARE = 1 / 2;
 const LIVE_READ_CONCURRENCY = 8;
 const MAX_LIVE_SEARCH_CANDIDATES = 1_000;
 const MAX_CACHE_MATCHING_FILES = 1_000;
+
+const newestFirst = (a: { path: string; numericMtime: number }, b: { path: string; numericMtime: number }) =>
+  b.numericMtime - a.numericMtime || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
 const budgetExpired = new Error("Global search time budget expired");
 const liveWindowExpired = new Error("Live search examined no note within its time window");
@@ -369,15 +372,13 @@ export const processObsidianGlobalSearch = async (
     candidatesKnown: null,
   };
 
-  let reachedLimit: "candidate_limit" | "result_limit" | undefined;
+  let reachedLimit: PartialSearchCoverage["reason"] | undefined;
   let skippedCandidate = false;
   // A note within the date filter was read. candidatesScanned also counts the others.
   let examinedNote = false;
 
   function respond(reason?: PartialSearchCoverage["reason"]) {
-    allFilteredResults.sort((a, b) => {
-      return b.numericMtime - a.numericMtime || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-    });
+    allFilteredResults.sort(newestFirst);
     const coverage = reason && { ...progress, reason, partial: true as const };
     const response = projectSearchResponse(params, allFilteredResults, totalMatchesCount, strategyMessage, undefined, coverage || undefined);
     logger.info(`Global search processing completed. ${response.message}`, opContext);
@@ -455,18 +456,27 @@ export const processObsidianGlobalSearch = async (
         ...searchPattern(params),
         ...(!params.useRegex && { literal: params.query }),
         ...(!listsNotes && { words: params.query.toLowerCase().split(" ").filter(Boolean) }),
-        snippets: params.maxMatchesPerFile,
+        snippets: params.responseMode === "compact" ? 0 : params.maxMatchesPerFile,
         contextLength: params.contextLength,
-        maxCandidates: MAX_LIVE_SEARCH_CANDIDATES,
-      }, AbortSignal.any([searchSignal, AbortSignal.timeout(budgetMs * FOLDER_SCAN_SHARE)]));
+        keeps: matchesDateFilter,
+        order: newestFirst,
+        shown: params.page * params.pageSize,
+        timeLimitMs: budgetMs * FOLDER_SCAN_SHARE,
+      }, searchSignal);
     } catch {
       checkBudget();
       logger.debug("The vault folder cannot answer this search. Searching through Obsidian.", opContext);
       return false;
     }
+    // Not through Obsidian: a regex that never ends would run in this thread and block the server.
+    if (found.stopped === "time_budget" && !found.read) budget.abort(budgetExpired);
     checkBudget();
-    for (const { path: notePath, matches, matchCount, mtime, ctime } of found.notes) {
-      if (matchesDateFilter(mtime)) addResult(notePath, matches, matchCount, mtime, ctime, opContext);
+    progress.phase = "file_scan";
+    progress.candidatesScanned = found.read;
+    progress.candidatesDiscovered = progress.candidatesKnown = found.files;
+    reachedLimit = found.stopped;
+    for (const { path: notePath, matches, matchCount, numericMtime, ctime } of found.notes) {
+      addResult(notePath, matches, matchCount, numericMtime, ctime, opContext);
     }
     strategyMessage = `Searched the open vault folder, ${found.candidates} potential files. ` +
       `Processed ${allFilteredResults.length} files matching all filters. `;
@@ -684,7 +694,7 @@ export const processObsidianGlobalSearch = async (
     ctime: number,
     matchContext: RequestContext,
   ): void {
-    if (!limitedMatches.length) return;
+    if (!matchCount) return;
     if (progress.source === "shared-cache" && allFilteredResults.length === MAX_CACHE_MATCHING_FILES) {
       reachedLimit = "result_limit";
       return;

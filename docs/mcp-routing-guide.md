@@ -64,8 +64,14 @@ call, without an index, so it returns the text currently on disk. In every
 other case, including a vault that contains symbolic links, the search goes
 through Obsidian and returns the same kind of result more slowly.
 
-Live search scans at most 1,000 in-scope candidates. Shared-cache search
-scans within the time budget and keeps at most 1,000 matching notes.
+When live search reads the vault folder, it returns every matching note, with
+exact counts and complete pages. After 20 seconds, or when the snippets of the
+requested page would take too much memory, it stops and returns what it found
+as partial results.
+
+When live search goes through Obsidian, it scans at most 1,000 in-scope
+candidates. Shared-cache search scans within the time budget and keeps at most
+1,000 matching notes.
 An empty or failed cache can start a shared refresh within the request.
 The refresh can finish after the request deadline.
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { renameSync } from "node:fs";
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -91,15 +92,16 @@ const { ObsidianRestApiService } = await import("../dist/services/obsidianRestAP
 const { processObsidianGlobalSearch, ObsidianGlobalSearchInputSchemaShape } =
   await import("../dist/mcp-server/tools/obsidianGlobalSearchTool/logic.js");
 const { VaultCacheService } = await import("../dist/services/obsidianRestAPI/vaultCache/service.js");
+const { scanOpenVaultFolder } = await import("../dist/services/vaultFolderScan.js");
 const { searchHeadless } = await import("../dist/services/headlessVaultSearch.js");
 const { z } = await import("zod/v3");
 const schema = z.object(ObsidianGlobalSearchInputSchemaShape);
 const api = new ObsidianRestApiService();
 
-async function search(params) {
+async function search(params, { budgetMs } = {}) {
   const before = simpleSearches;
   const { message, ...result } = await processObsidianGlobalSearch(
-    schema.parse({ responseMode: "detailed", ...params }), { requestId: "open-vault", timestamp: "" }, api, undefined);
+    schema.parse({ responseMode: "detailed", ...params }), { requestId: "open-vault", timestamp: "" }, api, undefined, undefined, budgetMs);
   return { result, usedObsidian: simpleSearches > before || message.includes("API search successful") };
 }
 const paths = ({ result }) => result.results.map((note) => note.path).sort();
@@ -108,7 +110,7 @@ beforeEach(async () => {
   mounted = vault;
   bridge = true;
   for (const folder of [vault, other]) {
-    for (const name of await readdir(folder)) await rm(path.join(folder, name), { recursive: true, force: true });
+    await Promise.all((await readdir(folder)).map((name) => rm(path.join(folder, name), { recursive: true, force: true })));
   }
 });
 async function write(relative, content, folder = vault) {
@@ -222,11 +224,80 @@ test("a vault with a linked folder is searched through Obsidian", async () => {
   assert.equal((await search({ query: "zyglomètre" })).usedObsidian, true);
 });
 
-test("above a thousand candidates the partial answer of a search through Obsidian is kept", async () => {
-  await Promise.all(Array.from({ length: 1_001 }, (_, i) => write(`${i}.md`, i ? "alpha puis bravo" : "alpha bravo")));
-  for (const params of [{ query: "alpha bravo" }, { query: "alpha", caseSensitive: true }]) {
-    const { result, usedObsidian } = await search(params);
-    assert.equal(usedObsidian, true, JSON.stringify(params));
-    assert.equal(result.coverage?.reason, "candidate_limit", JSON.stringify(params));
+test("above a thousand notes the folder gives every result, and a search through Obsidian still says it is partial", async () => {
+  await Promise.all(Array.from({ length: 1_203 }, async (_, i) => {
+    const file = await write(`${i}.md`, i % 4 ? "alpha bravo" : "alpha puis bravo");
+    await utimes(file, 1_700_000_000 + i % 300, 1_700_000_000 + i % 300);
+  }));
+  const byNewest = Array.from({ length: 1_203 }, (_, i) => i).sort((a, b) => b % 300 - a % 300 || (`${a}.md` < `${b}.md` ? -1 : 1));
+  for (const params of [{ query: "alpha" }, { query: "alpha", caseSensitive: true }, { query: "^alpha", useRegex: true, responseMode: "compact" }]) {
+    const seen = [];
+    for (let page = 1; page <= 2; page++) {
+      const { result, usedObsidian } = await search({ ...params, page, pageSize: 1_000 });
+      assert.deepEqual([usedObsidian, result.coverage, result.totalFilesFound, result.totalMatchesFound, result.hasMore],
+        [false, undefined, 1_203, 1_203, page < 2], JSON.stringify(params));
+      if (params.responseMode !== "compact") assert.ok(result.results.every((note) => note.matches[0].matchText === "alpha"));
+      seen.push(...result.results.map((note) => note.path));
+    }
+    assert.deepEqual(seen, byNewest.map((i) => `${i}.md`), JSON.stringify(params));
   }
+  bridge = false;
+  const { result, usedObsidian } = await search({ query: "alpha" });
+  assert.equal(usedObsidian, true);
+  assert.equal(result.coverage.reason, "candidate_limit");
+  assert.equal(result.totalFilesFound, 1_000);
+});
+
+test("a search that reaches the time limit returns what it found as partial, and never starts again through Obsidian", async () => {
+  await write("Sans fin.md", `${"a".repeat(60)}!`);
+  const endless = { query: "mot|^(a+)+$", useRegex: true };
+  await assert.rejects(search(endless, { budgetMs: 2_000 }), { code: "TIMEOUT" });
+
+  await Promise.all(Array.from({ length: 600 }, async (_, i) => utimes(await write(`${i}.md`, "mot"), 1_700_000_000, 1_700_000_000)));
+  // Longer than the delay to obtain the proof of the vault, which must outlive it.
+  const { result, usedObsidian } = await search(endless, { budgetMs: 12_000 });
+  assert.equal(usedObsidian, false);
+  assert.equal(result.coverage.reason, "time_budget");
+  assert.equal(result.coverage.candidatesKnown, 601);
+  assert.ok(result.coverage.candidatesScanned < 601);
+  assert.ok(result.totalFilesFound > 0);
+  assert.equal(result.totalFilesFound, result.coverage.candidatesScanned);
+});
+
+test("snippets that the page does not show are not kept, and a page too large for the memory limit is partial", async () => {
+  // Each note gives 2 million characters of snippets, against a limit of 32 million.
+  await Promise.all(Array.from({ length: 40 }, async (_, i) => {
+    const file = await write(`${i}.md`, `${"mot ".repeat(5)}${"x".repeat(400_000)}`);
+    await utimes(file, 1_700_000_000 + i, 1_700_000_000 + i);
+  }));
+  const params = { query: "mot", contextLength: 1_000_000 };
+  const small = { ...params, page: 2, pageSize: 2 };
+  const direct = await search(small);
+  assert.equal(direct.usedObsidian, false);
+  assert.equal(direct.result.coverage, undefined);
+  assert.deepEqual(direct.result.results.map(({ path, matches }) => [path, matches.length]), [["37.md", 5], ["36.md", 5]]);
+  bridge = false;
+  assert.deepEqual(direct.result, (await search(small)).result);
+  bridge = true;
+  assert.equal((await search(params)).result.coverage.reason, "memory_limit");
+  await write("Une seule.md", "mot ".repeat(100_000));
+  const alone = await search({ ...params, maxMatchesPerFile: 100_000, modified_since: "2024-01-01" });
+  assert.equal(alone.usedObsidian, false);
+  assert.equal(alone.result.coverage.reason, "memory_limit");
+});
+
+test("a note renamed after the folder was listed is found under its new name", async () => {
+  const file = await write("Avant.md", "mot");
+  let renamed;
+  const scan = {
+    entersDirectory: () => true, pattern: "mot", flags: "g", literal: "mot", words: ["mot"],
+    snippets: 1, contextLength: 5, keeps: () => true, order: () => 0, shown: 50, timeLimitMs: 10_000,
+  };
+  scan.accepts = (notePath) => {
+    if (!renamed) renameSync(file, path.join(vault, "Après.md"));
+    renamed = true;
+    return notePath.endsWith(".md");
+  };
+  const { notes } = await scanOpenVaultFolder(api, vault, scan, new AbortController().signal);
+  assert.deepEqual(notes.map((note) => note.path), ["Après.md"]);
 });

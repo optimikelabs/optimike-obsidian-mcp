@@ -68,7 +68,13 @@ texte présent sur le disque. Dans tous les autres cas, y compris un coffre qui
 contient des liens symboliques, la recherche passe par Obsidian et renvoie le
 même type de résultat, plus lentement.
 
-En live, la recherche examine au plus 1 000 candidats dans le périmètre.
+Quand la recherche en live lit le dossier du coffre, elle renvoie toutes les
+notes qui correspondent, avec un total exact et des pages complètes. Au bout de
+20 secondes, ou si les extraits de la page demandée prenaient trop de mémoire,
+elle s’arrête et renvoie ce qu’elle a trouvé comme résultat partiel.
+
+Quand la recherche en live passe par Obsidian, elle examine au plus 1 000
+candidats dans le périmètre.
 Avec le cache partagé, elle examine les candidats dans le temps imparti et
 conserve au plus 1 000 notes correspondantes. Un cache vide ou en erreur peut
 relancer une actualisation partagée pendant la recherche. Cette actualisation
