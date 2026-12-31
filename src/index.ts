@@ -14,6 +14,7 @@ import { requestContextService, retryWithDelay } from "./utils/index.js";
 import { logger, McpLogLevel } from "./utils/internal/logger.js"; // Import logger instance early
 import { failureCause, reportFatal, StartupFailure } from "./utils/internal/startupFailure.js";
 // Import Services
+import { deniedFolders } from "./services/deniedFolders.js";
 import { ObsidianRestApiService } from "./services/obsidianRestAPI/index.js";
 import { VaultCacheService } from "./services/obsidianRestAPI/vaultCache/index.js"; // Import VaultCacheService
 import { prewarmSemanticSearch } from "./mcp-server/tools/semanticSearchTool/registration.js";
@@ -227,6 +228,12 @@ const start = async () => {
     `Starting ${config.mcpServerName} v${config.mcpServerVersion} (Transport: ${transportType})...`,
     startupContext,
   );
+
+  const protection = deniedFolders().summary?.protection;
+  if (protection) {
+    console.error(protection);
+    logger.info(protection, startupContext);
+  }
 
   let step = "Starting the Obsidian connection";
   try {

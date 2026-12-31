@@ -59,6 +59,16 @@ async function cacheReady(server) {
   throw new Error("The vault cache did not become ready.");
 }
 
+const PROTECTION = "Protection active: 2 folders closed to AI access.";
+/** The number, for the owner who wants to check, and never a name. */
+async function assertProtectionStated(server) {
+  const status = await server.call("obsidian_runtime_status");
+  assert.deepEqual(JSON.parse(status.text).deniedFolders, { protection: PROTECTION, closedFolderCount: 2 });
+  assert.deepEqual(leaks(status.raw), []);
+  assert.ok(server.stderr().split("\n").includes(PROTECTION), server.stderr());
+  assert.deepEqual(leaks(server.stderr()), []);
+}
+
 const parts = {
   async rules() {
     const names = TOOL_SURFACE_REGISTRY.map((entry) => entry.name).sort();
@@ -138,6 +148,7 @@ const parts = {
     const before = JSON.parse((await server.call("external_move_plan", move(DENIED))).text);
     assert.equal(before.sourceRelativePath, DENIED, JSON.stringify(before));
     server = await restart(SETTING);
+    await assertProtectionStated(server);
     const refused = async (name, args) => {
       const answer = await server.call(name, args);
       assert.equal(reason(answer), "EXTERNAL_ROOT_PATH_NOT_ALLOWED", `${name}: ${answer.text}`);
@@ -166,7 +177,10 @@ const parts = {
     const inside = { rootId: "coffre", relativePath: OPEN }, closed = { rootId: "coffre", relativePath: DENIED };
     const move = { rootId: "voisin", sourceRelativePath: OUTSIDE.relativePath, targetRelativePath: "Payée.md", idempotencyKey: "avant-fermeture" };
     const plan = await answered("external_move_plan", move);
-    await answered("external_stat", closed); // no setting anywhere: nothing changes
+    // No setting anywhere: nothing changes.
+    await answered("external_stat", closed);
+    assert.equal("deniedFolders" in await answered("obsidian_runtime_status"), false);
+    assert.doesNotMatch(server.stderr(), /Protection active/u);
 
     await server.startBackend(SETTING);
     await new Promise((done) => setTimeout(done, 1_100));
@@ -208,6 +222,7 @@ const parts = {
     const citing = "Citation.md", text = `---\nlié: "[[Zorglub]]"\nlie: "[[Absente]]"\n---\n${twins.flat().map((link) => `[[${link}]] ![[${link}]]`).join("\n")}\n`;
     await withServer({ before: (vault) => writeFileSync(path.join(vault, citing), text, "utf8") }, async (server, { vault, obsidian }) => {
       await cacheReady(server);
+      await assertProtectionStated(server);
       const refused = async (tool, args, expected = "denied_folder") => {
         const answer = await server.call(tool, args);
         assert.equal(reason(answer), expected, `${tool} ${JSON.stringify(args)}: ${answer.text}`);
@@ -380,6 +395,11 @@ async function sweep(mode) {
     else if (answer.raw !== other) {
       const at = [...answer.raw].findIndex((char, index) => char !== other[index]);
       differences.push(`${label}\n  with    …${answer.raw.slice(Math.max(0, at - 150), at + 150)}\n  without …${other.slice(Math.max(0, at - 150), at + 150)}`);
+    }
+    if (DENIED_FOLDER_RULES[answer.name] === "disabled" && other.length > 0) {
+      assert.equal(reason(answer), "denied_folders_tool_off", label);
+      assert.match(answer.text, /turned off because the vault owner closed one or more folders[^"]+(?:operon_\w+|bases_query|ask the vault owner)/u, label);
+      continue;
     }
     // A closed task is unknown, like a task that never existed.
     const expected = answer.kind === "open" ? !answer.isError : REFUSED.has(reason(answer)) || (answer.name === "operon_get_task" && /"code\\*":\s*\\*"NOT_FOUND/u.test(answer.raw));

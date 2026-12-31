@@ -15,6 +15,7 @@ import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
 const SETTING = "OBSIDIAN_DENIED_FOLDERS";
 export const DENIED_FOLDER = "denied_folder";
 export const DENIED_FOLDER_MISSING = "denied_folder_missing";
+const DENIED_FOLDERS_TOOL_OFF = "denied_folders_tool_off";
 /** How long one directory's links, or the presence of a denied folder, stay known. */
 const OBSERVATION_TTL_MS = 1_000;
 
@@ -33,6 +34,11 @@ function missingFolderRefusal(): McpError {
     `A folder listed in ${SETTING} was renamed, moved or deleted. Vault access stays closed until the owner corrects the setting or restores the folder.`,
     { reasonCode: DENIED_FOLDER_MISSING },
   );
+}
+
+/** The whole tool is off, whatever the request: the public boundary adds what to use instead. */
+export function toolOffRefusal(): McpError {
+  return new McpError(BaseErrorCode.FORBIDDEN, "This tool is turned off while folders are closed.", { reasonCode: DENIED_FOLDERS_TOOL_OFF });
 }
 
 export function isDeniedFolderRefusal(error: unknown): error is McpError {
@@ -128,6 +134,13 @@ export class DeniedFolders {
       const vault = foldPath(realpathSync.native(this.vault)), other = foldPath(realpathSync.native(absolute));
       return startsWith(vault, other) || startsWith(other, vault);
     } catch { return true; }
+  }
+
+  /** For the owner and the AI alike: how many folders, never which ones. */
+  get summary(): { protection: string; closedFolderCount: number } | undefined {
+    if (!this.active) return undefined;
+    const count = new Set(this.denied.map(({ key }) => key.join("/"))).size;
+    return { protection: `Protection active: ${count} folder${count > 1 ? "s" : ""} closed to AI access.`, closedFolderCount: count };
   }
 
   /** gitignore patterns for the scanners that run in worker threads. */

@@ -198,6 +198,7 @@ type PublicRuntimeStatus = {
   ok: boolean;
   transport: string;
   runtimeMode: string;
+  deniedFolders?: { protection: string; closedFolderCount: number };
   runtime: {
     packageVersion: string;
     nodeVersion: string;
@@ -528,6 +529,7 @@ export function projectPublicRuntimeStatus(
     transport: allowedValue(value.transport, PUBLIC_TRANSPORTS) ?? "unknown",
     runtimeMode:
       allowedValue(value.runtimeMode, PUBLIC_RUNTIME_MODES) ?? "unknown",
+    ...(deniedFolders().active && { deniedFolders: deniedFolders().summary }),
     runtime: {
       packageVersion: publicVersion(runtime.packageVersion) ?? "unknown",
       nodeVersion: publicVersion(runtime.nodeVersion) ?? "unknown",

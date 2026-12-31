@@ -95,7 +95,7 @@ import { publicationToolRefusal } from "./mcp-server/toolErrorBoundary.js";
 import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessPublicationSession } from "./services/operations/headlessMarkdownPlanPolicy.js";
 import { config, profileExternalMoveJournalPath } from "./config/index.js";
 import { ensureLocalBackendRunning } from "./runtime/localBackend.js";
-import { DeniedFoldersSettingError } from "./services/deniedFolders.js";
+import { deniedFolders, DeniedFoldersSettingError } from "./services/deniedFolders.js";
 import { publicMcpToolErrorPayload } from "./utils/internal/errorHandler.js";
 import { DENIED_FOLDERS_STATEMENT_PATH, DeniedFoldersPeer } from "./services/deniedFoldersPeer.js";
 import {
@@ -1341,6 +1341,8 @@ async function start() {
 
   await ensureBackendConnected();
   await deniedFoldersPeer.assertStartable();
+  const protection = deniedFolders().summary?.protection;
+  if (protection) console.error(protection);
   if (externalRootsService) {
     externalRootsService.policy = () => deniedFoldersPeer.externalRoots();
     await deniedFoldersPeer.externalRoots();

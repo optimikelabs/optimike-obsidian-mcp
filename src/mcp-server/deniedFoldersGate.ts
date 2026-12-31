@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/server";
-import { deniedFolderRefusal, deniedFolders } from "../services/deniedFolders.js";
+import { deniedFolderRefusal, deniedFolders, toolOffRefusal } from "../services/deniedFolders.js";
 
 /**
  * OBSIDIAN_DENIED_FOLDERS at the edge of the tools: the first refusal, and the
@@ -53,6 +53,23 @@ export const DENIED_FOLDER_RULES: Readonly<Record<string, DeniedFolderRule>> = {
     operon_recover_mutation operon_create_periodic_task operon_update_periodic_scheduling`),
 };
 
+/** What still answers the same need, when something does. */
+const INSTEAD_OF: Readonly<Record<string, string>> = {
+  bases_check: "bases_query returns the computed values of one Base.",
+  operon_query_saved_filter: "operon_query_tasks accepts the same kind of conditions as arguments.",
+  operon_find_tasks: "Use operon_query_tasks with search, dates or statuses.",
+  operon_resolve_task: "Use operon_query_tasks with search or pathIncludes to find the operonId.",
+  operon_get_relationships: "operon_get_task returns the relations of one task.",
+  operon_build_context: "Use operon_get_task, then read the notes it names.",
+  operon_get_diagnostics: "operon_status reports the state of the connection.",
+  operon_validate: "operon_status reports the state of the connection.",
+  operon_create_periodic_task: "operon_create_task can write in a daily note given by its path.",
+};
+
+/** The end of the refusal of a tool that is turned off. */
+export const insteadOfTool = (name: string): string =>
+  Object.hasOwn(INSTEAD_OF, name) ? INSTEAD_OF[name]! : "No other tool does the same thing: ask the vault owner to do it in Obsidian.";
+
 /** Arguments that name a place in the vault. What only excludes a place needs no check. */
 const PATH_ARGUMENTS = new Set([
   "path", "filePath", "dirPath", "searchInPath", "sourcePath", "destinationPath", "targetPath", "targetFolder",
@@ -103,7 +120,7 @@ export function installDeniedFoldersGate(server: McpServer): void {
   server.registerTool = ((name: string, configuration: any, callback: (...args: any[]) => any) =>
     register(name, configuration, async (...args: any[]) => {
       const rule = DENIED_FOLDER_RULES[name];
-      if (!rule || rule === "disabled") throw deniedFolderRefusal();
+      if (!rule || rule === "disabled") throw toolOffRefusal();
       if (rule === "neutral") return callback(...args);
       deniedFolders().assertLocated();
       if (rule === "external-root") return callback(...args);
