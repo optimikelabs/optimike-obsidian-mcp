@@ -1661,6 +1661,71 @@ test("OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS accepts 60 to 3600 and keeps the pri
   });
 });
 
+test("OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS starts the workers without a client and renews them before they idle out", async t => {
+  const { OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS: _idle, OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS: _warm, ...environment } = process.env;
+  const warmMs = ([warm, idle]) => promisify(execFile)(process.execPath, ["--input-type=module", "--eval",
+    'const { config } = await import("./dist/config/index.js"); console.log(config.obsidianHeadlessSearchKeepWarmMs);'],
+  { env: { ...environment, OBSIDIAN_RUNTIME_MODE: "headless-readonly", OBSIDIAN_VAULT: vault,
+    ...(warm !== undefined && { OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS: warm }),
+    ...(idle !== undefined && { OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS: idle }) } })
+    .then(({ stdout }) => Number(stdout.trim()), error => error);
+  const accepted = [[[undefined], 0], [["30"], 30_000], [["59"], 59_000], [["599", "600"], 599_000]];
+  // A period that reaches the idle delay would let the workers stop between two searches.
+  const refused = [["29"], ["60"], ["600", "600"], ["77.5", "600"], [""]];
+  const outcomes = await Promise.all([...accepted.map(([values]) => values), ...refused].map(warmMs));
+  accepted.forEach(([values, ms], at) => assert.equal(outcomes[at], ms, String(values)));
+  refused.forEach((values, at) => assert.match(outcomes[accepted.length + at].stderr ?? "", /headless_search_keep_warm_invalid: /u, String(values)));
+  assert.equal(outcomes[accepted.length + 3].stderr.includes("77.5"), false, "the refused value is echoed");
+  await t.test("the commented example starts on its own", async () => {
+    const [, example] = (await readFile(".env.server.example", "utf8")).match(/^# OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS=(.*)$/mu);
+    assert.equal(await warmMs([example]), Number(example) * 1000);
+  });
+
+  const corpus = path.join(scratch, "keep-warm");
+  const clockFile = path.join(scratch, "keep-warm-clock.txt");
+  await writeIndexCorpus(corpus, ["Warm"], 4, 10);
+  await mkdir(path.join(corpus, "Held"));
+  await writeFile(path.join(corpus, "Held", "Note.md"), "heldword\n");
+  const options = {
+    vaultPath: corpus,
+    preload: workerClock,
+    env: { LEXICAL_CLOCK_FILE: clockFile, LEXICAL_GATE_DIR: path.join(corpus, "Held"), OBSIDIAN_HEADLESS_HYBRID_SEARCH: "true",
+      OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS: "60", OBSIDIAN_HEADLESS_SEARCH_KEEP_WARM_SECONDS: "59" },
+  };
+  await t.test("the semantic worker outlives the gap between two maintenance searches", async () => {
+    await withClient(async () => {
+      const call = workerControl(clockFile);
+      const { threads: [thread] } = await call("gated");
+      // The first maintenance search takes 2 seconds: the next one comes 61 seconds after the semantic job was sent.
+      await call("advance", { ms: 2_000 });
+      await call("release", { thread });
+      for (let round = 1; round <= 3; round++) {
+        await call("timer", { name: "warmHeadlessSearch", armed: round });
+        const { workers, semantic } = await call("workers");
+        assert.deepEqual(workers.map(({ jobs, stopRequested }) => ({ jobs, stopRequested })), [{ jobs: round, stopRequested: false }]);
+        assert.deepEqual(semantic.map(({ stopRequested }) => stopRequested), [false], "the semantic worker stopped between two maintenance searches");
+        await call("advance", { ms: 59_000 });
+      }
+    }, options);
+  });
+
+  await t.test("two clients that arrive during the maintenance search go first and keep its worker", async () => {
+    await withClient(async client => {
+      const call = workerControl(clockFile);
+      const { threads: [thread] } = await call("gated");
+      const clients = Promise.all([1, 2].map(() => good(client, { query: "budgetword", mode: "ranked", searchInPath: "Warm" })));
+      // The maintenance search and both clients have started; its read is still held.
+      await Promise.race([call("timer", { name: "expireSearchDeadline", armed: 3 }), clients]);
+      const { workers: [maintenance] } = await call("workers");
+      assert.equal(maintenance.stop, 1, "the maintenance search was not cancelled");
+      await call("release", { thread });
+      for (const { totalFilesFound } of await clients) assert.equal(totalFilesFound, 4);
+      const { workers: [kept] } = await call("workers");
+      assert.deepEqual([kept.thread, kept.stopRequested], [thread, false], "the maintenance worker was lost");
+    }, options);
+  });
+});
+
 test("a ranked index above the budget evicts the least recently used indexes of other notes without changing results", async () => {
   // Each folder's estimated indexes fit the test budget alone, not together.
   const corpus = path.join(scratch, "index-eviction");

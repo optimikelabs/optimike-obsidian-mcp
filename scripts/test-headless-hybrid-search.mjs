@@ -689,6 +689,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
   let expireJob;
   let expireIdle;
   let expireLexical;
+  const maintained = Promise.withResolvers();
   // The deadline of each lexical search, in the order the searches started.
   const lexicalDeadlines = [];
   let clockOffset = 0;
@@ -700,6 +701,10 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     else if (callback.name === "expireIdleSearchWorker") expireLexical = callback;
     else if (callback.name === "expireSearchDeadline") lexicalDeadlines.push(callback);
     else if (callback.name === "expireIdleSemanticWorker") expireIdle = { callback, ms };
+    else if (callback.name === "warmHeadlessSearch") {
+      maintained.resolve();
+      return { unref() {} };
+    }
     else if (callback.name === "stopWaitingForPrimary" && Atomics.load(replyGate, 2)) {
       // #421 holds the primary worker at its reply gate only to send the next searches to the overflow worker:
       // their wait for it ends at once instead of after 4 seconds.
@@ -857,7 +862,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
       QUERY_EMBEDDER_MODEL: model.model_key, ENABLE_QUERY_EMBEDDING: "true",
       OLLAMA_BASE_URL: "http://127.0.0.1:" + encoder.address().port,
     });
-    const { searchHeadless } = await import("../dist/services/headlessVaultSearch.js");
+    const { keepHeadlessSearchWarm, searchHeadless } = await import("../dist/services/headlessVaultSearch.js");
+    const { config } = await import("../dist/config/index.js");
     const run = (extra = {}) => searchHeadless({
       query: noMatch, mode: "ranked", responseMode: "compact", page: 1, pageSize: 100,
       maxMatchesPerFile: 3, contextLength: 100, freshRead: true, ...extra,
@@ -1304,6 +1310,28 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     await Promise.race([encoded20s, once(active, "exit")]);
     await expectReady();
     assert.equal(semanticStarts, coldStarts, "the worker and its encoder stay loaded");
+
+    // A maintenance search on a cold worker, whose model takes 12 seconds to load, makes the first client search
+    // semantic. Its next run is captured and never happens.
+    await stopIdle();
+    const modelLoading = Promise.withResolvers();
+    const modelLoaded = Promise.withResolvers();
+    beforeReply = () => { modelLoading.resolve(); return modelLoaded.promise; };
+    config.obsidianHeadlessSearchKeepWarmMs = 59_000;
+    keepHeadlessSearchWarm();
+    const maintenanceJob = outcome;
+    const maintenanceEncoding = notice(active, message => message === "encoding");
+    await maintained.promise;
+    Atomics.store(loads, 1, 0);
+    Atomics.notify(loads, 1);
+    await Promise.all([modelLoading.promise, maintenanceEncoding]);
+    Atomics.store(loads, 1, 1);
+    if (expireJob.ms <= 12_000) expireJob.callback();
+    modelLoaded.resolve();
+    await Promise.race([maintenanceJob, once(active, "exit")]);
+    const maintenanceStarts = semanticStarts;
+    assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "ready", "the maintenance search did not warm the encoder");
+    assert.equal(semanticStarts, maintenanceStarts);
 
     // A black-holed encoder times out after the lexical request has returned.
     mode = "hang";
