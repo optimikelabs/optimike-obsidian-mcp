@@ -244,7 +244,11 @@ export class UndoRunner implements StepRunner {
   /** The vault already shows what the step had to do. */
   private async reached(step: Step): Promise<boolean> {
     if (step.type === "ensure_folder") return false;
-    if (step.type === "trash") return (await this.engine.read(step.path)) === undefined;
+    // An absent note proves nothing: the person may have renamed it. Only the Bridge knows what went to the trash.
+    if (step.type === "trash") {
+      if ((await this.engine.read(step.path)) === undefined) throw new Error("not provable");
+      return false;
+    }
     if (step.type === "move") {
       const [source, target] = await Promise.all([this.engine.read(step.from), this.engine.read(step.to)]);
       return !source && !!target && this.masked(target.content, await this.keys()) === step.maskedSha256;

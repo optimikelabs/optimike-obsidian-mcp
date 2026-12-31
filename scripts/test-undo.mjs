@@ -531,7 +531,6 @@ sections.faults = async () => {
     assert.equal(stopped.nextAction, "apply", JSON.stringify(stopped));
     assert.equal((await t.plan(other.planRef)).error.details.reasonCode, "undo_requires_obsidian");
     assert.equal((await t.server.call("obsidian_undo_status", {})).isError, false, "the list answers without Obsidian");
-    t.vault.closed = false;
     t.vault.restart();
     await finish(plan);
     assert.deepEqual(t.vault.bytes(), before, `closed ${when} write ${index}`);
@@ -761,6 +760,20 @@ sections.review = async () => {
   hook = undefined;
   for (let turn = 0; turn < 10 && (view = await t.apply(plan)).state !== "done"; turn++) await wait(200);
   assert.deepEqual([view.state, t.vault.notes.has("Neuve.md"), t.vault.trash.length], ["done", false, 1]);
+
+  // Obsidian closes on the request, starts again, and the person renames the note: nothing went to the trash.
+  plan = await created();
+  t.vault.before = () => { t.vault.before = undefined; t.vault.closed = true; return "drop"; };
+  assert.equal((await t.apply(plan)).state, "uncertain");
+  t.vault.restart();
+  t.vault.closed = false;
+  t.vault.set("Gardée.md", t.vault.notes.get("Neuve.md"));
+  t.vault.notes.delete("Neuve.md");
+  for (let turn = 0; turn < 3; turn++) {
+    view = await t.apply(plan);
+    assert.deepEqual([view.state, view.steps[0].state, view.steps[0].reasonCode], ["uncertain", "uncertain", "undo_step_uncertain"], JSON.stringify(view));
+  }
+  assert.deepEqual([t.vault.bytes(), t.vault.trash.length], [{ "Gardée.md": "neuve\n" }, 0]);
 
   // Another server takes the undo over while this one writes.
   t.reset({ "Note.md": "ancien\n" });
