@@ -4,6 +4,7 @@ import { config } from "../../../config/index.js";
 import { BaseRowsPatchRuntime } from "../../../services/baseRowsPatchRuntime.js";
 import { restBaseRowSelection } from "../../../services/baseRowSelection.js";
 import { registerBaseRowsPatchTools } from "../baseRowsPatchTools/index.js";
+import { readOnlyFilesStatus } from "../../../services/readOnlyFiles.js";
 import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessPublicationSession } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { registerNoteCreateTools } from "../noteCreateTools/index.js";
 import { registerVaultFileCreateTools } from "../vaultFileCreateTools/index.js";
@@ -165,6 +166,7 @@ export async function registerRuntimeTools(
                       // How created notes are kept in their directories (see the headless profile guide).
                       createProtection: config.headlessCreateProtection ?? null } : {}) },
                 }),
+                ...(readOnlyFilesStatus() && { readOnlyFiles: readOnlyFilesStatus() }),
                 capabilityManifest: exposed
                   ? restrictCapabilityManifest(capabilityManifest, exposed)
                   : capabilityManifest,

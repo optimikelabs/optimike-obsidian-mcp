@@ -1,5 +1,6 @@
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { isReadOnlyFile, READ_ONLY_FILE, READ_ONLY_FILE_MESSAGE } from "../readOnlyFiles.js";
 import { config } from "../../config/index.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { headlessPatchOutdated, isHeadlessReplacement } from "./headlessMarkdownPlanPolicy.js";
@@ -85,7 +86,7 @@ export async function applyHeadlessNoteReplace(journal: ObsidianNoteReplaceJourn
   if (!config.headlessCreateSaveJournalDirectory) return move(journal, plan, "rejected", "save_journal_required");
   const admitted = await planner.replacementCommand(plan);
   if ("refusal" in admitted) {
-    const reason = "headless_markdown_seal_" + admitted.refusal;
+    const reason = admitted.refusal === READ_ONLY_FILE ? READ_ONLY_FILE : "headless_markdown_seal_" + admitted.refusal;
     return move(journal, plan, SEAL_CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
   }
   // The worker's row exists (planned) before the plan says applying: from then on a missing row is a lost journal,
@@ -156,6 +157,7 @@ export async function reconcileHeadlessNoteReplace(journal: ObsidianNoteReplaceJ
 }
 
 const MESSAGES: Record<string, string> = {
+  [READ_ONLY_FILE]: READ_ONLY_FILE_MESSAGE,
   [SYNC_RUNNING_RETRY]: "Sync was running, so the note was not changed. The plan stays valid: send the same apply again in a moment.",
   [NOT_STARTED_RETRY]: "Recover proved, under the vault lock, that the interrupted replacement never started: the note was not changed and the plan stays valid. Send the same apply again.",
   [DATED_ATTEMPT_STOPPED]: "The replacement stopped after its dates were set and before any write, so the note was not changed. A plan is dated once: plan the replacement again.",
@@ -200,6 +202,9 @@ export function headlessSyncBlocked(): McpError {
 export function headlessNoteReplaceRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure" | "path" | "operationId">) {
   const family = plan.headlessMarkdown?.family;
   if (!isHeadlessReplacement(family)) return undefined;
+  if (plan.status === "planned" && isReadOnlyFile(plan.path)) {
+    return { reasonCode: READ_ONLY_FILE, message: READ_ONLY_FILE_MESSAGE, mutationMayHaveApplied: false, retryable: false };
+  }
   if (plan.status === "planned" && headlessPatchOutdated(plan.headlessMarkdown)) {
     return { reasonCode: PATCH_OUTDATED, message: MESSAGES[PATCH_OUTDATED]!, mutationMayHaveApplied: false, retryable: false };
   }

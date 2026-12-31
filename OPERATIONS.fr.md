@@ -81,6 +81,7 @@ Variables de réglage utiles :
 - `MCP_GUARDED_MAX_WRITE_CHARS`
 - `MCP_GUARDED_MAX_BATCH_OPERATIONS`
 - `MCP_VAULT_INSTRUCTIONS=off|advise|enforce`, `MCP_VAULT_INSTRUCTIONS_MIN`, `MCP_VAULT_INSTRUCTIONS_FILES` ([instructions d’agent du coffre](docs/vault-instructions.fr.md))
+- `OBSIDIAN_READ_ONLY_FILES` : noms de fichiers qu’aucun agent ne peut écrire sans Obsidian ([fichiers en lecture seule](docs/headless-server-profile.fr.md#fichiers-que-le-propriétaire-garde-en-lecture-seule))
 - `OBSIDIAN_STARTUP_BLOCKING=false` pour un démarrage non bloquant plus confortable
 
 Le comportement d’écriture par défaut est `MCP_WRITE_MODE=full`. Les hôtes qui veulent une posture publique plus stricte peuvent définir explicitement `MCP_WRITE_MODE=guarded` ou `MCP_WRITE_MODE=readonly` ; l’agent n’a pas à choisir un mode à chaque écriture.

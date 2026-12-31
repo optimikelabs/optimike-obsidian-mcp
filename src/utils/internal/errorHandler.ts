@@ -348,6 +348,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "headless_markdown_publish_path_forbidden",
   "headless_publication_create_only",
   "hidden_path_write_refused",
+  "read_only_file",
   "headless_recovery_database_blocked",
   "headless_markdown_invalid_path",
   "headless_create_target_exists",
@@ -907,6 +908,8 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
     return "The filesystem link index contains an invalid reference. Rebuild it with a fresh filesystem cache database.";
   if (reasonCode === "hidden_path_write_refused")
     return "Direct write tools refuse hidden vault paths (a path segment starting with '.'). Retrying will not change the result.";
+  if (reasonCode === "read_only_file")
+    return "The vault owner protected this file: it can be read, but not changed, created, moved, renamed or deleted here. Nothing was written. Do not retry, and do not try another tool or path: if it must change, ask the vault owner.";
   if (reasonCode === "headless_publication_create_only")
     return "Headless publication only allows the configured Markdown note families in configured agent directories.";
   if (reasonCode === "headless_markdown_invalid_path")

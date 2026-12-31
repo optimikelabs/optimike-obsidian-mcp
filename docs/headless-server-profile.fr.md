@@ -580,6 +580,43 @@ symbolique, une jonction Windows, un lien dans un dossier parent et un fichier �
 plusieurs liens physiques sont refusés. Le planificateur Markdown vérifie ce
 reçu avant de sceller chaque nouveau plan.
 
+### Fichiers que le propriétaire garde en lecture seule
+
+`OBSIDIAN_READ_ONLY_FILES` liste des noms de fichiers qu'aucun agent ne peut
+écrire sans Obsidian, quel que soit leur dossier. Le réglage est vide par
+défaut, et rien ne change alors. Il vise les fichiers qui disent aux agents
+comment travailler : un agent qui peut les réécrire change les règles que les
+suivants appliquent.
+
+```dotenv
+OBSIDIAN_READ_ONLY_FILES=AGENTS.md, CLAUDE.md, _INSTRUCTIONS.md, README.md
+```
+
+- Un à huit noms de fichiers Markdown simples (en `.md`, sans dossier), séparés
+  par des virgules. Le format est celui de `MCP_VAULT_INSTRUCTIONS_FILES`, dont
+  les noms (`AGENTS.md` par défaut) sont protégés aussi dès que ce réglage est
+  posé.
+- Le dernier segment du chemin est comparé, sans tenir compte de la casse, de la
+  forme Unicode (NFC, NFD) ni des caractères invisibles. `Mon AGENTS.md` est une
+  note ordinaire.
+- Refusés au plan ou à l'essai à blanc, puis de nouveau à l'application :
+  modifier ou remplacer la note, changer une propriété ou une étiquette, une
+  modification composée, une ligne de Base, créer un tel fichier, déplacer ou
+  renommer depuis ou vers un tel nom, et le supprimer. Un renommage d'étiquette
+  dans tout le coffre qui atteint un tel fichier ne change rien.
+- Un plan scellé avant l'activation du réglage répond `applyAllowed: false`, et
+  son application est refusée sans aucun effet.
+- Le refus est `read_only_file`, avec `nextAction: "stop"` : le propriétaire a
+  protégé le fichier, et réessayer ne sert à rien. La lecture reste permise.
+- `obsidian_runtime_status` contient alors `readOnlyFiles` : les noms, et
+  `active: true`. Quand Obsidian est ouvert (`live`, `hybrid`), le réglage n'est
+  pas appliqué et le statut dit `active: false`.
+- Une valeur que le serveur ne peut pas lire l'arrête au démarrage
+  (`read_only_files_invalid`), au lieu de ne rien protéger.
+
+Le réglage couvre les outils de ce serveur. Il n'empêche pas une personne,
+Obsidian, Sync ou un autre programme de modifier ces fichiers.
+
 ### Plans Markdown scellés en option
 
 En mode `headless-filesystem` avec `MCP_WRITE_MODE=guarded`, renseignez

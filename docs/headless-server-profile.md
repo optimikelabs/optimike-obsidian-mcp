@@ -529,6 +529,39 @@ symbolic link, a Windows junction, a link in a parent directory and a file with
 several hard links are refused. The Markdown planner uses this check before
 sealing each new plan.
 
+### Files the owner keeps read-only
+
+`OBSIDIAN_READ_ONLY_FILES` lists file names that no agent may write without
+Obsidian, in whatever folder they are. It is empty by default, and then nothing
+changes. It is meant for the files that tell agents how to work: an agent that
+can rewrite them changes the rules the next ones follow.
+
+```dotenv
+OBSIDIAN_READ_ONLY_FILES=AGENTS.md, CLAUDE.md, _INSTRUCTIONS.md, README.md
+```
+
+- One to eight plain Markdown file names (ending in `.md`, no folder), separated
+  by commas. The same format as `MCP_VAULT_INSTRUCTIONS_FILES`, whose names
+  (`AGENTS.md` by default) are protected too as soon as this setting is set.
+- The last segment of the path is compared, without letter case, Unicode form
+  (NFC, NFD) or invisible characters. `My AGENTS.md` is an ordinary note.
+- Refused at the plan or the dry run, and again at the application: changing or
+  replacing the note, setting a property or a tag, a composed change, a Base
+  row, creating such a file, moving or renaming from or to such a name, and
+  deleting it. A vault-wide tag rename that reaches such a file changes nothing.
+- A plan sealed before the setting was turned on answers `applyAllowed: false`,
+  and its application is refused without any effect.
+- The refusal is `read_only_file`, with `nextAction: "stop"`: the owner
+  protected the file, and retrying does not help. Reading stays allowed.
+- `obsidian_runtime_status` then holds `readOnlyFiles`: the names, and
+  `active: true`. While Obsidian is open (`live`, `hybrid`), the setting is not
+  applied and the status says `active: false`.
+- A value the server cannot read stops it at startup
+  (`read_only_files_invalid`), rather than protect nothing.
+
+The setting covers this server's tools. It does not stop a person, Obsidian,
+Sync or another program from changing these files.
+
 ### Optional sealed Markdown plans
 
 In `headless-filesystem` with `MCP_WRITE_MODE=guarded`, set

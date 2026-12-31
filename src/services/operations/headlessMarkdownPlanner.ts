@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { READ_ONLY_FILE } from "../readOnlyFiles.js";
 import { PUBLICATION_SCOPE } from "./headlessPublicationScope.js";
 import { constants, existsSync, type BigIntStats } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
@@ -307,7 +308,8 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     let permissions;
     try { permissions = await this.permissions(seal.family, plan.path, seal.composedFrontmatter); }
     catch (error) {
-      return { refusal: error instanceof McpError && error.details?.reasonCode === PUBLICATION_SCOPE ? "publish_path_forbidden" : "permission" };
+      const reason = error instanceof McpError ? error.details?.reasonCode : undefined;
+      return { refusal: reason === READ_ONLY_FILE ? READ_ONLY_FILE : reason === PUBLICATION_SCOPE ? "publish_path_forbidden" : "permission" };
     }
     let datePolicy;
     try { datePolicy = await this.datePolicy(); } catch { return { refusal: "policy" }; }

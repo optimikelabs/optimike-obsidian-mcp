@@ -25,6 +25,8 @@ What the server proves is that the agent received the applicable instructions, i
 
 An invalid value stops the server at startup without echoing the value.
 
+To stop agents from rewriting these files without Obsidian, see [Files the owner keeps read-only](headless-server-profile.md#files-the-owner-keeps-read-only).
+
 ### Read instruction files from local disk
 
 On the backend, set `OBSIDIAN_VAULT` to the canonical absolute path of the vault open in Obsidian and set `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`. Both the MCP server and the Desktop **Optimike Atomic Write Bridge** plugin (0.11.0 or later) must support the root proof and communicate directly on the same host. The Bridge can keep all its write permissions disabled.

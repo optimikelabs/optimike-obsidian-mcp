@@ -271,6 +271,18 @@ const EnvSchema = z
         }
       }),
     MCP_VAULT_INSTRUCTIONS_JOURNAL_PATH: z.string().optional(),
+    OBSIDIAN_READ_ONLY_FILES: z
+      .string()
+      .default("")
+      .superRefine((raw, ctx) => {
+        if (raw.trim() && parseVaultInstructionFileNames(raw) === undefined) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message:
+              "OBSIDIAN_READ_ONLY_FILES must list 1 to 8 plain Markdown file names (ending in .md, without a folder) separated by commas, or be empty.",
+          });
+        }
+      }),
     MCP_ASSET_FOLDER: z.string().min(1).max(800).optional(),
     MCP_ASSET_IMPORT_ENABLED: z.enum(["true", "false"]).default("false").transform(v => v === "true"),
     MCP_ASSET_CHATGPT_FILE_INGRESS_ENABLED: z
@@ -632,6 +644,8 @@ if (!parsedEnv.success) {
       console.error("semantic_budget_invalid: " + issue.message);
     if (issue.path[0] === "OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY")
       console.error((issue.path[1] === "directories" ? "headless_replace_directories_unset: " : "headless_replace_vault_identity_invalid: ") + issue.message);
+    if (issue.path[0] === "OBSIDIAN_READ_ONLY_FILES")
+      console.error("read_only_files_invalid: " + issue.message);
     if (issue.path[0] === "OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS")
       console.error("headless_search_idle_invalid: " + issue.message);
     if (issue.path[0] === "OAUTH_RESOURCE_URL")
@@ -848,6 +862,13 @@ export const config = {
   vaultInstructionsFiles: parseVaultInstructionFileNames(
     env.MCP_VAULT_INSTRUCTIONS_FILES,
   )!,
+  // The names this server already treats as rules are protected with the listed ones: never one without the other.
+  readOnlyFiles: env.OBSIDIAN_READ_ONLY_FILES.trim()
+    ? [...new Set([
+        ...parseVaultInstructionFileNames(env.OBSIDIAN_READ_ONLY_FILES)!,
+        ...parseVaultInstructionFileNames(env.MCP_VAULT_INSTRUCTIONS_FILES)!,
+      ])]
+    : [],
   vaultInstructionsJournalPath:
     env.MCP_VAULT_INSTRUCTIONS_JOURNAL_PATH ||
     path.join(

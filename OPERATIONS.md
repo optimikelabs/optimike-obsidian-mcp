@@ -81,6 +81,7 @@ Useful tuning:
 - `MCP_GUARDED_MAX_WRITE_CHARS`
 - `MCP_GUARDED_MAX_BATCH_OPERATIONS`
 - `MCP_VAULT_INSTRUCTIONS=off|advise|enforce`, `MCP_VAULT_INSTRUCTIONS_MIN`, `MCP_VAULT_INSTRUCTIONS_FILES` ([vault agent instructions](docs/vault-instructions.md))
+- `OBSIDIAN_READ_ONLY_FILES`: file names no agent may write without Obsidian ([read-only files](docs/headless-server-profile.md#files-the-owner-keeps-read-only))
 - `OBSIDIAN_STARTUP_BLOCKING=false` for faster non-blocking startup
 
 Default write behavior is `MCP_WRITE_MODE=full`. Hosts that want a stricter public/runtime posture can explicitly set `MCP_WRITE_MODE=guarded` or `MCP_WRITE_MODE=readonly`; agents do not need to choose a mode per write.

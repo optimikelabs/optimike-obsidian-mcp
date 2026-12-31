@@ -3,6 +3,7 @@ import { resolveUniqueVaultDiskPath } from "../vaultPathIdentity.js";
 import { config } from "../../config/index.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { nativeNotePath } from "../nativeNoteMoveContract.js";
+import { assertNotReadOnlyFile } from "../readOnlyFiles.js";
 import { getWritePolicyStatus } from "../writePolicy.js";
 
 export const HEADLESS_MARKDOWN_FAMILIES = ["note-replace", "text-patch", "frontmatter-patch", "note-create"] as const;
@@ -53,6 +54,7 @@ export function headlessPatchOutdated(seal: { family: HeadlessMarkdownFamily; un
 }
 
 export async function headlessMarkdownPolicy(family: HeadlessMarkdownFamily, target: string) {
+  assertNotReadOnlyFile(target);
   try { nativeNotePath(target); } catch {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "A visible vault-relative Markdown path is required.",
       { reasonCode: "headless_markdown_invalid_path" });

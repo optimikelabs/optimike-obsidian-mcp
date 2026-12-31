@@ -3,6 +3,7 @@ import { DatePreparationStatusSchema } from "../datePreparationProvenance.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { receiptDateRewrite } from "./filesystemDatePolicy.js";
 import { applyHeadlessNoteReplace, headlessNoteReplaceRefusal, reconcileHeadlessNoteReplace, recoverHeadlessNoteReplace } from "./headlessNoteReplaceApply.js";
+import { isReadOnlyFile } from "../readOnlyFiles.js";
 import { headlessMarkdownPublishable, headlessPatchOutdated, isHeadlessReplacement } from "./headlessMarkdownPlanPolicy.js";
 import { createHash } from "node:crypto";
 import type {
@@ -663,7 +664,7 @@ function receipt(
     recoveryAllowed: recoverable,
     applyAllowed: plan.status === "planned" && (!plan.headlessMarkdown
       || (isHeadlessReplacement(plan.headlessMarkdown.family) && headlessMarkdownPublishable(plan.headlessMarkdown)
-        && !headlessPatchOutdated(plan.headlessMarkdown))),
+        && !headlessPatchOutdated(plan.headlessMarkdown) && !isReadOnlyFile(plan.path))),
   };
 }
 
