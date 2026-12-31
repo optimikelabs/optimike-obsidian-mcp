@@ -92,9 +92,10 @@ export class UndoService {
         undo: reasonCode ? { state: "unavailable", reasonCode } : { state: "kept" },
         undoneBy: undone ? UNDO_PREFIX + undone.runId : null, undoOf: run?.changeRef ?? null, ...(run?.kind === "moves" && run.state !== "done" && !undone ? { unfinished: true as const } : {}) });
     }
+    // An undo left alone is not proposed: "undo that", said again, would bring the mistake back.
     const mine = views.filter((view) => view.thisConnection && view.undoneBy === null);
     return { contractVersion: UNDO_CONTRACT_VERSION, changes: views, truncated, ...(this.store.earlierLost ? { undoNotice: EARLIER_CHANGES_LOST } : {}), nextAction: views.length === 0 ? "none"
-      : mine.length === 1 && !mineBeyond && mine[0].undo.state === "kept" ? "obsidian_undo_plan" : "ask_person" };
+      : mine.length === 1 && !mineBeyond && mine[0].undo.state === "kept" && mine[0].kind !== "undo" ? "obsidian_undo_plan" : "ask_person" };
   }
 
   private unavailable(change: StoredChange): string | undefined {

@@ -128,6 +128,31 @@ sections.edit = async () => {
   await t.end();
 };
 
+// --- The default profile offers no write that undo does not cover: "undo that" never meets a dead end there -------------
+sections.standard = async () => {
+  const t = await setup("standard", { MCP_TOOL_PROFILE: "standard" });
+  const { tools } = await t.server.client.listTools();
+  Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: t.vault.url });
+  const { vaultInstructionsToolRole } = await import("../dist/mcp-server/vaultInstructionsGate.js");
+  const writes = tools.map(({ name }) => [name, vaultInstructionsToolRole(name)]).filter(([name, role]) => role && !name.startsWith("obsidian_undo_"));
+  assert.deepEqual(writes.filter(([, role]) => role.kind === "direct"), []);
+  assert.deepEqual(writes.filter(([name, role]) => role.kind === "apply" && name.endsWith("_apply")).map(([name]) => name).sort(),
+    ["frontmatter_patch", "note_create", "note_move", "note_replace", "text_patch"].map((family) => `obsidian_${family}_apply`));
+  // A tag added to a note, then "undo that" without any reference.
+  for (const text of ["---\ntags:\n  - projet   # à garder\nstatut: actif\n---\ncorps\n", "---\r\nstatut: actif\r\n---\r\nsans étiquette"]) {
+    t.reset({ "Note.md": text });
+    await t.server.client.close();
+    await t.start();
+    await t.server.write("obsidian_frontmatter_patch", { path: "Note.md", operations: [{ op: "set", key: "tags", value: ["projet", "urgent"] }] });
+    assert.match(t.vault.notes.get("Note.md"), /urgent/u);
+    const list = await t.server.call("obsidian_undo_status", {});
+    assert.equal(list.nextAction, "obsidian_undo_plan", JSON.stringify(list));
+    await t.undo(list.changes[0].changeRef);
+    assert.equal(t.vault.notes.get("Note.md"), text);
+  }
+  await t.end();
+};
+
 // --- 2. The date line belongs to the plugin: it does not block, and its current value stays ------------------------------
 sections.dates = async () => {
   const t = await setup("dates");
@@ -794,6 +819,29 @@ sections.review = async () => {
   steal(null);
   assert.equal((await t.apply(plan)).state, "done");
 
+  // "Undo that", said twice: the only candidate left is the undo itself, and undoing it brings the mistake back.
+  const alone = await startServer(t.vault, { name: `${t.name}-alone` });
+  t.reset({ "Note.md": "ancien\n" });
+  const mistake = await alone.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") });
+  assert.equal((await alone.call("obsidian_undo_status", {})).nextAction, "obsidian_undo_plan");
+  const taken = await alone.call("obsidian_undo_plan", { changeRef: mistake.planRef, idempotencyKey: "seul" });
+  assert.equal((await alone.call("obsidian_undo_apply", { planRef: taken.planRef, idempotencyKey: "seul" })).state, "done");
+  const repeated = await alone.call("obsidian_undo_status", {});
+  assert.equal(repeated.nextAction, "ask_person");
+  // "Put it back": asked by the person, the same list gives the undo to undo, and so does the answer of the undo itself.
+  const [top, original] = repeated.changes;
+  assert.deepEqual([top.kind, top.undoOf, top.undo.state, original.undoneBy], ["undo", mistake.planRef, "kept", top.changeRef], JSON.stringify(repeated));
+  assert.equal(top.changeRef, taken.planRef);
+  // The original reference, taken by mistake, leads to the undo that can still be undone.
+  assert.equal((await alone.call("obsidian_undo_plan", { changeRef: mistake.planRef, idempotencyKey: "origine" })).error.details.redoRef, top.changeRef);
+  const back = await alone.call("obsidian_undo_plan", { changeRef: top.changeRef, idempotencyKey: "remets" });
+  assert.equal((await alone.call("obsidian_undo_apply", { planRef: back.planRef, idempotencyKey: "remets" })).state, "done");
+  assert.equal(t.vault.notes.get("Note.md"), "nouveau\n");
+  const { tools } = await alone.client.listTools(), told = (name) => tools.find((tool) => tool.name === name).description;
+  assert.match(told("obsidian_undo_status"), /never just take the first.*kind undo/su);
+  assert.match(told("obsidian_undo_plan"), /redo.*that undo's planRef/su);
+  await alone.close();
+
   // The list: one candidate on the page, others beyond it; then a single change, which cannot be undone.
   assert.equal((await t.server.call("obsidian_undo_status", { limit: 1 })).nextAction, "ask_person");
   const fresh = await startServer(t.vault, { name: t.name });
@@ -923,9 +971,43 @@ sections.disk = async () => {
   t.vault.after = () => { t.vault.after = undefined; full("-undo.sqlite"); };
   const view = await t.apply(plan);
   assert.deepEqual([view.isError, view.state, t.vault.notes.get("Note.md")], [false, "done", "un\n"], JSON.stringify(view));
+  // Called again on the same full disk: an earlier call wrote, so nothing says that nothing was written.
+  refused(await t.apply(plan), "disk_full_after_write", true);
   full("");
   assert.equal((await t.apply(plan)).state, "done");
   assert.equal(t.vault.effects.length, 2, "the finished step is not repeated");
+
+  // The disk fills up while the previous text is read: the refusal cannot be recorded either. It is, once there is room.
+  const route = t.vault.route.bind(t.vault);
+  let filling = false;
+  t.vault.route = (method, url, body) => {
+    if (filling && url.pathname.endsWith("/notes/read")) { filling = false; full(".sqlite"); }
+    return route(method, url, body);
+  };
+  for (const [family, args] of writes.slice(2)) {
+    t.reset(notes);
+    const key = randomUUID(), before = t.vault.bytes(), planned = await t.server.call(`${family}_plan`, { ...args, idempotencyKey: key });
+    filling = true;
+    refused(await t.server.call(`${family}_apply`, { planRef: planned.planRef, idempotencyKey: key }), "disk_full", false);
+    full("");
+    const known = await t.server.call(`${family}_status`, { planRef: planned.planRef });
+    assert.deepEqual([known.outcome, known.refusal?.reasonCode, t.vault.bytes()], ["rejected", "disk_full", before], `${family} ${JSON.stringify(known)}`);
+  }
+  t.reset(notes);
+  const moved = await t.plan((await t.server.write(...writes[2])).planRef);
+  // The undo reads the note twice before its move is sent, then the move keeps its text.
+  t.vault.route = (method, url, body) => {
+    if (filling && url.pathname.endsWith("/native-note-move/preflight")) { filling = false; armed = true; }
+    if (armed && url.pathname.endsWith("/notes/read")) { armed = false; full(".sqlite"); }
+    return route(method, url, body);
+  };
+  let armed = false;
+  filling = true;
+  assert.notEqual((await t.apply(moved)).state, "done");
+  assert.ok(t.vault.notes.has("Autre.md"));
+  full("");
+  assert.equal((await t.apply(moved)).state, "done", "room again: the undo goes on without a restart");
+  assert.deepEqual(t.vault.bytes(), Object.fromEntries(Object.entries(notes).sort()));
   await t.end();
 };
 

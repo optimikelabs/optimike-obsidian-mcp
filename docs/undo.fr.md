@@ -14,7 +14,9 @@ Cela ne touche ni à l’historique d’Obsidian (Ctrl+Z) ni à la récupératio
 
 Un aperçu reste valable 24 heures. Chaque étape passe par les mêmes opérations gouvernées qu’une écriture ordinaire, avec les mêmes contrôles et les mêmes reçus.
 
-Une annulation est aussi un changement. Pour rétablir ce qui a été annulé, annuler l’annulation : donner sa référence (`redoRef`) comme `changeRef`.
+Une annulation est aussi un changement. Pour rétablir ce qui a été annulé, annuler l’annulation : donner sa référence comme `changeRef` (le `planRef` de l’annulation, `redoRef` dans un refus, ou le `changeRef` du changement de sorte `undo` dans la liste).
+
+« Annule » dit deux fois ne ramène pas l’erreur : quand le seul changement restant est une annulation, la liste répond `ask_person` au lieu de la proposer. Un agent qui prend toujours le premier changement de la liste tournerait en rond.
 
 La liste marque par `thisConnection` les changements faits par la connexion qui demande. Quand plusieurs changements correspondent à la demande, l’agent reçoit la consigne de demander à la personne. Un appelant dont l’identité n’est pas vérifiée n’a pas cette marque.
 

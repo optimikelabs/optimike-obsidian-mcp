@@ -68,8 +68,10 @@ const CHANGE_COLUMNS = `seq, operation_id AS operationId, change_ref AS changeRe
 const RUN_COLUMNS = `run_id AS runId, kind, key_digest AS keyDigest, intent_digest AS intentDigest, change_ref AS changeRef,
   steps, state, owner, lease_until AS leaseUntil, created_at AS createdAt, updated_at AS updatedAt`;
 
-/** SQLITE_CORRUPT and SQLITE_NOTADB, whatever their extended code. */
-const isDamaged = (error: unknown): boolean => [11, 26].includes(((error as { errcode?: number })?.errcode ?? 0) % 256);
+const sqliteCode = (error: unknown): number => (error as { errcode?: number })?.errcode ?? 0;
+/** SQLITE_CORRUPT and SQLITE_NOTADB, whatever their extended code, and SQLITE_IOERR_SHORT_READ: a file shorter than it says. */
+const isDamaged = (error: unknown): boolean => [11, 26].includes(sqliteCode(error) % 256) || sqliteCode(error) === 522;
+const isBusy = (error: unknown): boolean => sqliteCode(error) % 256 === 5;
 
 function change(row: Record<string, unknown>): StoredChange {
   return { ...row, otherPaths: JSON.parse(String(row.otherPaths)), dateKeys: JSON.parse(String(row.dateKeys)) } as StoredChange;
@@ -128,11 +130,18 @@ export class UndoStore {
     try {
       // Another server left the file this one still uses.
       while (existsSync(this.fileOf(this.generation + 1))) { this.disconnect(); this.generation += 1; }
+      const until = Date.now() + this.busyTimeoutMs;
       for (let failures = 0; ; failures++) {
         try {
           this.connection ??= this.open();
           return work();
         } catch (error) {
+          // Several servers may start the same new file at once, and SQLite does not always wait by itself there.
+          if (!this.connection && isBusy(error) && Date.now() < until) {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+            failures -= 1;
+            continue;
+          }
           if (isDiskFull(error, this.file)) throw diskFullRefusal(false);
           if (!isDamaged(error) || failures === 5) throw error;
           this.disconnect();

@@ -1,5 +1,5 @@
 // Several notes moved behind one plan, on a disposable vault: `node scripts/test-note-move-batch.mjs [section...]`.
-// Sections: together-shortest, together-absolute, together-relative, stopped, cut-server-before-1 to -4, cut-server-after-1 to -4, cut-obsidian, order, refused, dates, links, changed, added, unfinished, taken-back, disk-full, damaged, edited-after-cut. Each starts its own server.
+// Sections: together-shortest, together-absolute, together-relative, stopped, cut-server-before-1 to -4, cut-server-after-1 to -4, cut-obsidian, order, refused, dates, links, changed, added, unfinished, taken-back, disk-full, damaged, edited-after-cut, said-twice. Each starts its own server.
 import { damage } from "./test-support/damaged-database.mjs";
 import { isolatedStateDirectory } from "./test-support/isolated-state.mjs";
 import { startServer, UndoVault } from "./test-support/undo-vault.mjs";
@@ -113,6 +113,22 @@ for (const format of ["shortest", "absolute", "relative"]) sections[`together-${
   assert.deepEqual(t.vault.bytes(), after, `${format}: and forth again`);
   const listed = await t.server.call("obsidian_undo_status", {});
   assert.ok(listed.changes.some((change) => change.kind === "moves" && change.tool === "obsidian_note_move" && change.noteCount === 10), JSON.stringify(listed.changes));
+  await t.end();
+};
+
+// "Undo that", said twice after a batch: like any undo, the undo of a batch is not proposed. It stays one explicit call away.
+sections["said-twice"] = async () => {
+  const t = await setup("said-twice"), next = async () => (await t.server.call("obsidian_undo_status", {})).nextAction;
+  t.reset(linked());
+  const before = t.vault.bytes(), plan = await t.planned(moves());
+  assert.equal((await t.apply(plan)).state, "done");
+  const after = t.vault.bytes();
+  assert.equal(await next(), "obsidian_undo_plan");
+  const back = await t.undo(plan.planRef);
+  assert.deepEqual(t.vault.bytes(), before);
+  assert.equal(await next(), "ask_person");
+  await t.undo(back.planRef);
+  assert.deepEqual(t.vault.bytes(), after);
   await t.end();
 };
 

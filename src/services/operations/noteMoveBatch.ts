@@ -157,7 +157,7 @@ export class NoteMoveBatch {
     catch (error) {
       // This call wrote nothing, but an earlier one did: "nothing was written, plan again" would hide the notes already moved.
       const next = known.steps.findIndex((step) => step.state !== "done");
-      if (reasonOf(error) !== "disk_full" || known.steps.every((step) => step.state === "pending")) throw error;
+      if (!["disk_full", "disk_full_after_write"].includes(reasonOf(error) ?? "") || known.steps.every((step) => step.state === "pending")) throw error;
       // Every note has moved: only the end of the batch is not recorded yet.
       if (next < 0) return this.worded(known);
       const sent = ["running", "uncertain"].includes(known.steps[next].state);

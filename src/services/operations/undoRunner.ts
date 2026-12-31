@@ -3,6 +3,7 @@ import { isPublicReasonCode } from "../../utils/internal/errorHandler.js";
 import { isCanvasPath } from "../nativeNoteMoveContract.js";
 import { runTrace } from "./changeTrace.js";
 import { operationDigest } from "./contract.js";
+import { diskFullRefusal } from "./diskFull.js";
 import { linkPath, linkSpellingPairs, maskedLinksSha256, spellsPath } from "./linkForms.js";
 import {
   RUN_PREFIXES, UNDO_CONTRACT_VERSION, type RunKind, type RunState, type RunView, type Step, type StepRunner, type StepState,
@@ -53,6 +54,8 @@ function publicReason(reason: string | undefined): string {
   const known = reason === undefined ? undefined : REASONS[reason] ?? reason;
   return known !== undefined && isPublicReasonCode(known) ? known : "undo_step_refused";
 }
+/** An earlier call of this run may have written. */
+const wroteBefore = (steps: readonly StepRecord[]) => steps.some(({ state, planRef }) => state === "done" || (planRef !== undefined && ["running", "uncertain"].includes(state)));
 const settledWithoutEffect = (outcome: string | null) => ["rejected", "conflict", "failed", "expired"].includes(outcome ?? "");
 
 /**
@@ -133,7 +136,12 @@ export class UndoRunner implements StepRunner {
     if (run.state === "done") return this.viewOf(run);
     if (run.state === "planned" && this.now() - run.createdAt > RUN_PLAN_LIFETIME_MS) return refuse("undo_plan_unavailable");
     // One executor: across processes by the lease, inside this process by the set.
-    if (this.active.has(runId) || !this.store().claimRun(runId, this.owner, LEASE_MS)) return { ...this.viewOf(run), state: "in_progress", nextAction: "status" };
+    const earlier = wroteBefore(JSON.parse(run.steps) as StepRecord[]);
+    // A full disk is told as such; "nothing was written" would be false once an earlier call wrote.
+    const told = (error: unknown) => earlier && reasonOf(error) === "disk_full" ? diskFullRefusal(true) : error;
+    let claimed: boolean;
+    try { claimed = !this.active.has(runId) && this.store().claimRun(runId, this.owner, LEASE_MS); } catch (error) { throw told(error); }
+    if (!claimed) return { ...this.viewOf(run), state: "in_progress", nextAction: "status" };
     this.active.add(runId);
     const started = this.now();
     const renewal = setInterval(() => { try { this.store().claimRun(runId, this.owner, LEASE_MS); } catch { /* Tried again. */ } }, LEASE_MS / 4);
@@ -170,7 +178,7 @@ export class UndoRunner implements StepRunner {
         const view = this.viewOf(stored);
         return view.state === "done" ? view : { ...view, state: "in_progress", nextAction: "status" };
       }
-      if (execution.sent === undefined) return error instanceof TakenOver ? refuse("undo_plan_unavailable") : Promise.reject(error);
+      if (execution.sent === undefined) return error instanceof TakenOver ? refuse("undo_plan_unavailable") : Promise.reject(told(error));
       // This call wrote, and can no longer record it: only its own memory says how far it went.
       for (const [index, record] of steps.entries()) if (record.state === "running")
         Object.assign(record, index === execution.sent ? { state: "uncertain", reasonCode: "undo_step_uncertain" } : { state: "pending" });
