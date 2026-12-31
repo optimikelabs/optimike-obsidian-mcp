@@ -42,6 +42,7 @@ async function installed(t, writeMode, extraEnv = {}) {
   const rest = path.join(vault, ".obsidian", "plugins", "obsidian-local-rest-api", "data.json");
   fs.mkdirSync(path.dirname(rest), { recursive: true });
   fs.writeFileSync(path.join(vault, "A.md"), "a\n");
+  fs.mkdirSync(path.join(vault, "Privé"));
   fs.writeFileSync(rest, JSON.stringify({ apiKey: "key", enableInsecureServer: true, insecurePort: restPort }));
   const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: path.join(home, "AppData", "Local"), MCP_LOG_LEVEL: "error", SEMANTIC_SEARCH_PREWARM: "false", ...extraEnv };
   for (const name of ["XDG_STATE_HOME", "MCP_BACKEND_ENTRY", "NODE_OPTIONS"]) if (!(name in extraEnv)) delete env[name];
@@ -97,6 +98,19 @@ test("an installed server offers the standard tools only, by its launcher and by
   for (const client of [ai, all]) for (const name of ["obsidian_delete_note", "obsidian_update_note"]) {
     assert.match((await refusal(client, name, { filePath: "A.md" })).message, /not part of this installation.*Nothing was changed/u);
   }
+});
+
+for (const mode of ["none", "jwt"]) test(`MCP_AUTH_MODE=${mode} inherited from the application does not stop the installed server, and a folder closed there stays closed`, { timeout: 90_000 }, async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "optimike-surface-env-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const hook = path.join(directory, "hook.mjs");
+  fs.writeFileSync(hook, `import fs from "node:fs"; import { registerHooks } from "node:module";
+    registerHooks({ load(url, context, next) { const name = /\\/dist\\/(index|stdio-proxy)\\.js$/u.exec(url)?.[1];
+      if (name) fs.writeFileSync(${JSON.stringify(directory)} + "/" + name + ".json", JSON.stringify([process.env.MCP_AUTH_MODE ?? null, process.env.OBSIDIAN_DENIED_FOLDERS ?? null]));
+      return next(url, context); } });`);
+  const { ai } = await installed(t, "readonly", { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}`, MCP_AUTH_MODE: mode, OBSIDIAN_DENIED_FOLDERS: "Privé" });
+  assert.equal((await ai.callTool({ name: "obsidian_runtime_status", arguments: {} })).isError ?? false, false);
+  for (const name of ["index", "stdio-proxy"]) assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, `${name}.json`), "utf8")), [null, "Privé"], name);
 });
 
 test("the list follows the standard profile of the installed version: a tool added there appears", async (t) => {

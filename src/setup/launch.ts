@@ -57,6 +57,9 @@ function enter(state: InstallState): void {
   process.env[process.platform === "win32" ? "LOCALAPPDATA" : "XDG_STATE_HOME"] = state.stateBase;
   // Logs belong to the running version; a LOGS_DIR meant for another program stops the server.
   delete process.env.LOGS_DIR;
+  // The relay and the server of an installation talk without this setting: any value inherited from
+  // the application stops them both. Other inherited settings stay: some of them close folders.
+  delete process.env.MCP_AUTH_MODE;
   Object.assign(process.env, serverEnvironment(state));
   // The server reads a .env file from its working directory: never the user's project.
   process.chdir(installRoot());
