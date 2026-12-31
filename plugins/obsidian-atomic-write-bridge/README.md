@@ -16,6 +16,7 @@ configuration](../../docs/vault-instructions.md#read-instruction-files-from-loca
 - `GET /extensions/obsidian-atomic-write-bridge/status`
 - `POST /extensions/obsidian-atomic-write-bridge/notes/read`
 - `POST /extensions/obsidian-atomic-write-bridge/notes/links` (read-only semantic observation)
+- `POST /extensions/obsidian-atomic-write-bridge/notes/links/resolve` (read-only: the note each of at most 200 link paths leads to)
 - `POST /extensions/obsidian-atomic-write-bridge/notes/inspect` (read-only vault-aware check of candidate Markdown)
 - `POST /extensions/obsidian-atomic-write-bridge/notes/cas`
 - `POST /extensions/obsidian-atomic-write-bridge/canvas/read`
@@ -183,6 +184,12 @@ These are primitive copies of `TFile.stat` observed just before the FDM command,
 ## Version 0.9.1 — native-move refusal reasons
 
 A native move refused because the source or a note linking to it holds more than 200 links, unresolved links or backlinks now answers `move_reference_limit` instead of `metadata_snapshot_unavailable`; `move_neighborhood_limit` stays for more than 16 notes linking to the source. The bounds are unchanged. No setting or route changes.
+
+## Giving a note back
+
+Used by the MCP to [undo](../../docs/undo.md) a deletion. `note-create/preflight` and `/apply` accept `restore: true` (advertised as `noteCreate.restore`): the note comes back byte for byte under the name it had, so the rules on new names, readable properties and creation dates do not apply. The rest does: the `allowNoteCreates` setting, an existing parent folder, no other note at this path or under a name that differs only by case, exclusive create.
+
+`notes/links/resolve` takes `{ contractVersion, path, links }` and returns `targets`, in the same order: the vault path that `metadataCache.getFirstLinkpathDest` gives for each link path written in `path`, or `null`. It is advertised as `noteLinks.resolve`.
 
 ## Version 0.9.0 — exclusive Base and Canvas creation
 
