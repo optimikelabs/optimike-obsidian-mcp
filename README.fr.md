@@ -73,11 +73,19 @@ Le chemin `/mcp` sans qualificatif utilise désormais `standard` ; `/mcp/full` r
 
 ## Démarrage rapide
 
-**Première installation ? Suivre [Première installation](docs/getting-started.fr.md)** : réglages d’Obsidian, serveur, extensions, interrupteurs d’écriture, Claude Desktop, Claude Code ou Codex, et une première note vérifiée.
+**Collez ceci dans Claude Code ou Codex** (Claude Desktop seul ne peut pas l’exécuter, mais il sera relié aussi). Il faut [Node.js](https://nodejs.org) 22.13 ou plus récent, dont l’installateur demande votre mot de passe administrateur, et Obsidian Desktop.
+
+```text
+Installe-moi Optimike Obsidian MCP : lance « npx -y optimike-obsidian-mcp@latest guide » et suis les instructions affichées.
+```
+
+Votre IA vous montre ce qui va changer, demande quel coffre relier et si elle peut y écrire, installe le serveur et les extensions, relie Claude Code, Codex et Claude Desktop, puis vérifie que tout répond. L’écriture reste coupée tant que vous n’avez pas cliqué sur **Autoriser** dans Obsidian. La page qu’elle lit est [llms-install.md](llms-install.md) (en anglais). Plus tard, collez `Mets à jour Optimike Obsidian MCP : lance « npx -y optimike-obsidian-mcp@latest update » et suis ce qui s’affiche.` Le serveur et les extensions changent ensemble, et la version précédente revient seule si la vérification échoue.
+
+**Vous préférez le faire à la main, ou depuis les sources ? Suivre [Première installation](docs/getting-started.fr.md)** : réglages d’Obsidian, serveur, extensions, interrupteurs d’écriture, Claude Desktop, Claude Code ou Codex, et une première note vérifiée.
 
 **ChatGPT, ou Claude sur le web et au téléphone ? Suivre [Utiliser son coffre depuis ChatGPT et Claude](docs/connect-from-anywhere.fr.md)** : le tunnel d’OpenAI, ou votre propre adresse HTTPS protégée.
 
-En bref, avec Node.js `>=22.13.0` :
+Depuis les sources, en bref, avec Node.js `>=22.13.0` :
 
 ```bash
 git clone https://github.com/optimikelabs/optimike-obsidian-mcp.git
@@ -87,23 +95,14 @@ npm run build
 node dist/stdio-proxy.js --tool-profile standard
 ```
 
-Binaires du package :
-
-```text
-optimike-obsidian-mcp
-optimike-obsidian-mcp-proxy
-```
+Binaires du package : `optimike-obsidian-mcp` (le serveur ; avec `guide`, `setup`, `update`, `rollback` ou `uninstall`, l’installateur) et `optimike-obsidian-mcp-proxy`.
 
 Configuration Codex (`OBSIDIAN_BASE_URL` demande le serveur HTTP de Local REST API, coupé par défaut) :
 
 ```toml
 [mcp_servers.optimike-obsidian-mcp-stdio]
 command = "node"
-args = [
-  "/chemin/vers/optimike-obsidian-mcp/dist/stdio-proxy.js",
-  "--tool-profile",
-  "standard"
-]
+args = ["/chemin/vers/optimike-obsidian-mcp/dist/stdio-proxy.js", "--tool-profile", "standard"]
 
 [mcp_servers.optimike-obsidian-mcp-stdio.env]
 OBSIDIAN_VAULT = "/chemin/vers/coffre"
