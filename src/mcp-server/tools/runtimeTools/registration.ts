@@ -146,6 +146,7 @@ export async function registerRuntimeTools(
                   expectedDestructiveVaultAttestation:
                     params.expectedDestructiveVaultAttestation,
                 }),
+                ...(governedNoteReplaceRuntime?.undoRecorder && { previousTexts: governedNoteReplaceRuntime.undoRecorder.summary }),
                 ...(headlessRead && { headlessRead }),
                 ...(searchEnabled && {
                   headlessSearch: {

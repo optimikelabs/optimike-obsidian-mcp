@@ -364,6 +364,8 @@ const start = async () => {
       obsidianService,
       vaultCacheService,
     );
+    const undoLine = governedNoteReplaceRuntime?.undoRecorder?.startupLine;
+    if (undoLine) process.stderr.write(`${undoLine}\n`);
     step = "Note creation without Obsidian is not configured correctly";
     await governedNoteReplaceRuntime?.checkStartup();
     step = "Opening the governed write journals";
