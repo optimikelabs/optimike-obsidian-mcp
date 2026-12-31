@@ -70,7 +70,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "frontmatter_number_non_finite", "frontmatter_value_too_deep", "frontmatter_value_too_large",
     "unsupported_frontmatter_key", "unsupported_frontmatter_value",
     // Creation, deletion, move.
-    "create_content_invalid", "create_domain_mismatch", "create_format_invalid", "create_key_mismatch",
+    "create_content_invalid", "create_dates_require_frontmatter", "create_domain_mismatch", "create_format_invalid", "create_key_mismatch",
     "create_markdown_invalid", "invalid_create_key", "invalid_create_reference",
     "file_create_parent_missing", "file_create_request_invalid", "note_create_request_invalid",
     "delete_domain_mismatch", "delete_key_mismatch", "delete_reference_invalid", "invalid_delete_key",
