@@ -180,14 +180,15 @@ Le reçu passe à `running` avant la lecture de la copie : le serveur refuse don
 
 | `refusal` | Sens | Sortie |
 | --- | --- | --- |
-| `server_copy_missing_files` | Au moins un fichier ou dossier que `ob` supprimerait sur le serveur manque, ou un fichier a pris la place d’un dossier, ou l’inverse. Aucune option ne l’accepte. | Remettre les fichiers manquants, ou réparer la copie (ci-dessous). |
+| `server_copy_missing_files` | Au moins un fichier ou dossier que `ob` supprimerait sur le serveur manque, ou un fichier et un dossier portent le même nom ici et sur le serveur, même si celui du serveur est seulement annoncé. Aucune option ne l’accepte. | Remettre les fichiers manquants, ou réparer la copie (ci-dessous). |
 | `server_copy_too_many_changes` | Trop de fichiers modifiés (plus de `--max-changes`, 5 par défaut) ou trop de fichiers nouveaux (plus de `--max-new-files`, 50 par défaut). Seul le contenu compte, pas les dates. | Si ces fichiers sont attendus, lancer une fois à la main avec `--accept-changes <nombre>`, le total exact des deux que le refus affiche. Sinon, réparer la copie. |
 | `server_copy_diverged_file` | Un fichier ne correspond ni à la version d’avant ni à celle que le serveur a annoncée, et `ob` l’enverrait par-dessus. C’est un changement fait des deux côtés, ou un téléchargement coupé. Aucune option ne l’accepte. | Réparer la copie. Ce fichier est peut-être la seule version de son texte : ne pas le supprimer. |
 | `server_copy_name_collision` | Deux fichiers ou dossiers portent un nom que `ob` lit comme un seul : seuls le type d’espace ou la forme des accents diffèrent. `ob` n’en verrait qu’un et supprimerait le contenu de l’autre sur le serveur. | Réparer la copie. |
 | `server_copy_link` | La partie synchronisée du coffre contient un lien (lien symbolique ou jonction), même interne ou cassé. `ob` peut écrire à travers lui, jusque hors du coffre. | Déplacer le lien hors du coffre, sans toucher à sa cible. Si un vrai fichier ou dossier doit exister à cet endroit, l’y copier. |
 | `server_copy_write_in_progress` | Une écriture du serveur tient encore le verrou après 10 secondes. | Rien à faire si la passe suivante part. Sinon, lire le statut de la dernière opération et finir sa reprise. |
 | `server_copy_conflict_strategy` | `ob` fusionne les conflits au lieu de garder les deux versions. | `ob sync-config --path <coffre-absolu> --conflict-strategy conflict` |
-| `server_copy_merge_failed` | `ob` n’a pas pu lire une des deux versions d’un fichier modifié des deux côtés (`Merge failed`), et a été tué pour qu’il n’envoie pas celle de cette copie par-dessus l’autre. Toutes les passes `--server-copy` suivantes sont refusées : `ob` croit avoir reçu l’autre version. Aucune option ne l’accepte. | Réparer la copie. Le texte d’ici reste dans le dossier à part, et `ob` télécharge la version du serveur. |
+| `server_copy_merge_failed` | `ob` n’a pas pu lire une des deux versions d’un fichier modifié des deux côtés (`Merge failed`), et a été tué pour qu’il n’envoie pas celle de cette copie par-dessus l’autre. Toutes les passes `--server-copy` suivantes sont refusées : `ob` croit avoir reçu l’autre version. Seule la réussite d’une passe `--fresh-copy` lève ce refus. | Réparer la copie. Le texte d’ici reste dans le dossier à part, et `ob` télécharge la version du serveur. |
+| `server_copy_not_fresh` | `--fresh-copy` a été demandé, mais le mode n’est pas `bidirectional`, `state.db` (ou `-wal`, `-shm`) est encore là, ou il reste un fichier ou un dossier synchronisé dans le coffre. Le refus dit lequel. | Remettre le mode `bidirectional`, ou reprendre l’étape 2 de la réparation avec un nouveau dossier à part. |
 | `server_copy_deletion_stopped` | `ob` a commencé à supprimer un fichier ou un dossier sur le serveur pendant la passe, et a été tué. Une suppression a pu déjà partir. | Regarder les fichiers supprimés dans Obsidian sur un autre appareil et restaurer ce qui manque. La passe suivante contrôle de nouveau la copie. |
 
 `vault_root_changed`, `vault_unreadable` et `sync_state_unknown` gardent leur sens.
@@ -207,21 +208,24 @@ Le serveur n’écrit que si le reçu est `ok` et le dernier succès assez réce
 **Réparer la copie.** C’est une première installation dans le même dossier : `ob` oublie l’ancien état, télécharge tout et n’a rien à supprimer sur le serveur. Sa configuration reste, donc aucun mot de passe n’est demandé.
 
 1. Arrêter la minuterie et le serveur, puis vérifier qu’aucun `ob` ne tourne (ci-dessus).
-2. Mettre à part le contenu du coffre et `state.db`, avec ses fichiers `-wal` et `-shm`, dans un dossier neuf hors de toute synchronisation. Garder le dossier du coffre lui-même. L’état se trouve dans `~/.config/obsidian-headless/sync/<id-du-coffre>` sous Linux (ou sous `$XDG_CONFIG_HOME`), et dans `~/.obsidian-headless/sync/<id-du-coffre>` ailleurs ; `ob sync-status --path <coffre-absolu>` affiche l’identifiant. Ne pas déplacer `config.json`.
+2. Mettre à part le contenu du coffre et `state.db`, avec ses fichiers `-wal` et `-shm`, dans un dossier neuf hors de toute synchronisation, à chaque tentative. Garder le dossier du coffre lui-même. L’état se trouve dans `~/.config/obsidian-headless/sync/<id-du-coffre>` sous Linux (ou sous `$XDG_CONFIG_HOME`), et dans `~/.obsidian-headless/sync/<id-du-coffre>` ailleurs ; `ob sync-status --path <coffre-absolu>` affiche l’identifiant. Ne pas déplacer `config.json`.
 
    ```text
-   mkdir -p <à-part>/coffre <à-part>/etat
+   mkdir <à-part> <à-part>/coffre <à-part>/etat
    find <coffre-absolu> -mindepth 1 -maxdepth 1 ! -name '.*' -exec mv {} <à-part>/coffre/ \;
    mv <dossier-de-l-état>/state.db* <à-part>/etat/
+   ls -A <coffre-absolu> <dossier-de-l-état> <à-part>/coffre <à-part>/etat
    ```
 
-   Les éléments cachés à la racine restent en place : `ob` les ignore, et le serveur peut en avoir besoin (marqueur d’un coffre de test, réglages non synchronisés). Exception : si `ob` synchronise des réglages, déplacer aussi leur dossier (`.obsidian`).
-3. Lancer une passe à la main : la commande du producteur, avec `--server-copy --max-changes 0 --max-new-files 0`. Avec zéro, la garde refuse s’il reste un fichier synchronisé dans le coffre ou si `state.db` est encore là.
-4. Si la passe n’aboutit pas (reçu autre que `ok`), refaire les étapes 2 et 3 avec un autre dossier à part. Garder le premier.
-5. Comparer : `diff -rq <à-part>/coffre <coffre-absolu>`. Remettre en place seulement ce que Sync ignore et dont le serveur a besoin : dossiers exclus, fichiers cachés, réglages non synchronisés.
-6. Relancer le serveur et la minuterie. Réécrire par le serveur le texte utile qui n’existe que dans le dossier à part, sans dépasser les deux plafonds entre deux passes. Garder ce dossier jusque-là.
+   `mkdir` échoue si le dossier à part existe déjà : en choisir un autre. Vérifier avec `ls` que tout a été déplacé. Si un déplacement s’est arrêté en route, garder ce qui est déjà sorti et mettre le reste dans un autre dossier neuf, sans mélanger les deux.
 
-Ne jamais restaurer une sauvegarde de cette copie par-dessus elle : d’anciennes versions passeraient pour des changements récents. Une sauvegarde sert seulement à reprendre une note. Pour une première mise en route, partir d’un dossier vide. Si elle est interrompue, elle reprend d’elle-même, sauf si un fichier est resté incomplet (`server_copy_diverged_file`) : réparer alors la copie.
+   Les éléments cachés à la racine restent en place : `ob` les ignore, et le serveur peut en avoir besoin (marqueur d’un coffre de test, réglages non synchronisés). Exception : si `ob` synchronise des réglages, déplacer aussi leur dossier (`.obsidian`).
+3. Lancer une passe à la main : la commande du producteur, avec `--server-copy --fresh-copy`. L’option refuse la passe (`server_copy_not_fresh`) si la copie ou l’état n’a pas été mis à part en entier. Ne jamais la mettre dans un service ou une minuterie.
+4. Exiger le code de sortie 0 et un reçu `ok` dont `lastSuccessfulPull.startedAt` est postérieur au lancement. Sinon, refaire les étapes 2 et 3 avec un nouveau dossier à part, même si `ob` a écrit `Fully synced`. Garder tous les dossiers à part.
+5. Comparer chaque dossier à part : `diff -rq <à-part>/coffre <coffre-absolu>`. Remettre en place seulement ce que Sync ignore et dont le serveur a besoin : dossiers exclus, fichiers cachés, réglages non synchronisés.
+6. Relancer le serveur et la minuterie. Réécrire par le serveur le texte utile qui n’existe que dans le dossier à part, sans dépasser les deux plafonds entre deux passes. Garder les dossiers à part jusque-là.
+
+Ne jamais restaurer une sauvegarde de cette copie par-dessus elle : d’anciennes versions passeraient pour des changements récents. Une sauvegarde sert seulement à reprendre une note. Pour une première mise en route, partir d’un dossier vide, avec `--fresh-copy` pour cette passe seulement. Si elle est interrompue, la passe ordinaire suivante reprend là où elle s’est arrêtée, sauf si un fichier est resté incomplet (`server_copy_diverged_file`) : réparer alors la copie.
 
 **Quand `ob` ne garde pas deux versions.** Avec la stratégie `conflict`, une note modifiée ici et ailleurs donne d’habitude une copie « Conflicted copy ». Dans les cas suivants, `ob` envoie la version de cette copie par-dessus l’autre, sans copie de conflit :
 
@@ -234,9 +238,11 @@ La garde ne refuse que ce qui est déjà visible avant la passe. La version de l
 
 Une lecture ratée (`Merge failed`) arrête la passe et bloque les suivantes. Mais l’envoi a pu partir juste avant l’arrêt : après la réparation, le coffre contient alors le texte d’ici, et l’autre version est dans l’historique Sync. Comparer les deux avant de conclure.
 
+**Ne manquer aucun refus.** L’[alerte](#être-prévenu-que-sync-est-bloqué-ou-arrêté) ne lit que le dernier reçu : un refus suivi d’une passe réussie avant son prochain contrôle n’est jamais annoncé. La lancer donc aussi après chaque passe, réussie ou non, par le même service et avant la passe suivante (`ExecStopPost=` pour systemd, ou un script qui lance les deux séparés par `;`, pas par `&&`). Garder aussi sa propre minuterie : elle seule voit un producteur arrêté.
+
 Ne jamais mettre `--accept-changes` ni `--accept-vault-root` dans un service ou une minuterie. En mode `pull-only`, `ob` n’envoie rien et la garde ordinaire s’applique.
 
-Non couvert : jusqu’à `--max-changes` anciennes versions par passe ; un fichier supprimé ailleurs puis revenu ici, compté comme nouveau dès que `ob` a oublié la suppression, ce qu’il fait d’habitude dans la passe qui la reçoit ; les conflits sans seconde version, ci-dessus ; un `Merge failed` quand le producteur est tué avant d’écrire le reçu, ou quand le reçu est ensuite perdu ; un changement fait par un autre programme pendant la passe, sauf les suppressions ; une autre version de `ob` que la 0.0.14, dont il faut d’abord comparer les règles.
+Non couvert : jusqu’à `--max-changes` anciennes versions par passe ; un fichier supprimé ailleurs puis revenu ici, compté comme nouveau dès que `ob` a oublié la suppression, ce qu’il fait d’habitude dans la passe qui la reçoit ; les conflits sans seconde version, ci-dessus ; un `Merge failed` quand le producteur est tué avant d’écrire le reçu, ou quand le reçu est ensuite perdu ; un dossier d’ici et un fichier du même nom annoncé pendant la passe ; un changement fait par un autre programme pendant la passe, sauf les suppressions ; une copie reliée par liens physiques : ne jamais la sauvegarder ni la relier ainsi, car `ob` écrit dans le fichier lui-même et changerait aussi l’autre nom ; une autre version de `ob` que la 0.0.14, dont il faut d’abord comparer les règles.
 
 Le contrôle interne d’admission exige `OBSIDIAN_RUNTIME_MODE=headless-filesystem`, une politique d’écriture différente de `readonly` et un nombre entier de secondes de 1 à 600 dans `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` (par exemple 60). Le reçu doit être un fichier ordinaire : un lien symbolique, une jonction ou un fichier à liens physiques multiples est refusé. L’âge est mesuré depuis le **début** du dernier pull réussi. Le contrôle exige un reçu v3 avec les deux liaisons et prépare les futures écritures gouvernées sur disque. Les opérations MCP et HTTP conservent leurs droits actuels.
 

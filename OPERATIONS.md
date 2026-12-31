@@ -180,14 +180,15 @@ The receipt becomes `running` before the copy is read, so the server refuses new
 
 | `refusal` | Meaning | Way out |
 | --- | --- | --- |
-| `server_copy_missing_files` | At least one file or folder that `ob` would delete on the server is missing, or a file took the place of a folder, or the reverse. No option accepts it. | Put the missing files back, or repair the copy (below). |
+| `server_copy_missing_files` | At least one file or folder that `ob` would delete on the server is missing, or a file and a folder have the same name here and on the server, even if the server's one is only announced. No option accepts it. | Put the missing files back, or repair the copy (below). |
 | `server_copy_too_many_changes` | Too many changed files (more than `--max-changes`, 5 by default) or too many new files (more than `--max-new-files`, 50 by default). Only the content counts, not the dates. | If these files are expected, run once by hand with `--accept-changes <number>`, the exact total of both that the refusal shows. Otherwise repair the copy. |
 | `server_copy_diverged_file` | A file matches neither the version before nor the one the server announced, and `ob` would send it over that one. It was changed on both sides, or its download was cut. No option accepts it. | Repair the copy. This file may be the only version of its text: do not delete it. |
 | `server_copy_name_collision` | Two files or folders have names that `ob` reads as one: only the kind of space or the form of the accents differs. `ob` would see one of them and delete the content of the other on the server. | Repair the copy. |
 | `server_copy_link` | The synced part of the vault holds a link (symbolic link or junction), even an internal or broken one. `ob` can write through it, even out of the vault. | Move the link out of the vault, and leave its target alone. If a real file or folder must exist there, copy it in. |
 | `server_copy_write_in_progress` | A server write still holds the lock after 10 seconds. | Nothing to do if the next pass starts. Otherwise read the status of the last operation and finish its recovery. |
 | `server_copy_conflict_strategy` | `ob` merges conflicts instead of keeping both versions. | `ob sync-config --path <absolute-vault> --conflict-strategy conflict` |
-| `server_copy_merge_failed` | `ob` could not read one of the two versions of a file changed on both sides (`Merge failed`), and was killed so that it does not send this copy's version over the other one. Every later `--server-copy` pass is refused: `ob` believes it received the other version. No option accepts it. | Repair the copy. The text from here stays in the aside folder, and `ob` downloads the server's version. |
+| `server_copy_merge_failed` | `ob` could not read one of the two versions of a file changed on both sides (`Merge failed`), and was killed so that it does not send this copy's version over the other one. Every later `--server-copy` pass is refused: `ob` believes it received the other version. Only a successful `--fresh-copy` pass lifts this refusal. | Repair the copy. The text from here stays in the aside folder, and `ob` downloads the server's version. |
+| `server_copy_not_fresh` | `--fresh-copy` was asked, but the mode is not `bidirectional`, `state.db` (or `-wal`, `-shm`) is still there, or a synced file or folder is left in the vault. The refusal says which. | Set the mode back to `bidirectional`, or do step 2 of the repair again with a new aside folder. |
 | `server_copy_deletion_stopped` | `ob` started to delete a file or folder on the server during the pass, and was killed. One deletion may already have left. | Look at the deleted files in Obsidian on another device and restore what is missing. The next pass checks the copy again. |
 
 `vault_root_changed`, `vault_unreadable` and `sync_state_unknown` keep their meaning.
@@ -207,21 +208,24 @@ The server writes only while the receipt is `ok` and the last success is recent 
 **Repair the copy.** This is a first installation in the same folder: `ob` forgets its earlier state, downloads everything and has nothing to delete on the server. Its configuration stays, so it asks for no password.
 
 1. Stop the timer and the server, then check that no `ob` is running (above).
-2. Set aside the content of the vault and `state.db`, with its `-wal` and `-shm` files, in a new folder outside any sync. Keep the vault folder itself. The state is in `~/.config/obsidian-headless/sync/<vault-id>` on Linux (or under `$XDG_CONFIG_HOME`), and in `~/.obsidian-headless/sync/<vault-id>` elsewhere; `ob sync-status --path <absolute-vault>` shows the id. Do not move `config.json`.
+2. Set aside the content of the vault and `state.db`, with its `-wal` and `-shm` files, in a new folder outside any sync, at every attempt. Keep the vault folder itself. The state is in `~/.config/obsidian-headless/sync/<vault-id>` on Linux (or under `$XDG_CONFIG_HOME`), and in `~/.obsidian-headless/sync/<vault-id>` elsewhere; `ob sync-status --path <absolute-vault>` shows the id. Do not move `config.json`.
 
    ```text
-   mkdir -p <aside>/vault <aside>/state
+   mkdir <aside> <aside>/vault <aside>/state
    find <absolute-vault> -mindepth 1 -maxdepth 1 ! -name '.*' -exec mv {} <aside>/vault/ \;
    mv <state-folder>/state.db* <aside>/state/
+   ls -A <absolute-vault> <state-folder> <aside>/vault <aside>/state
    ```
 
-   Hidden items at the root stay in place: `ob` ignores them, and the server may need them (marker of a test vault, settings that are not synced). Exception: if `ob` syncs settings, move their folder (`.obsidian`) as well.
-3. Run one pass by hand: the producer command, with `--server-copy --max-changes 0 --max-new-files 0`. With zero, the guard refuses if a synced file is left in the vault or if `state.db` is still there.
-4. If the pass does not succeed (a receipt other than `ok`), do steps 2 and 3 again with another aside folder. Keep the first one.
-5. Compare: `diff -rq <aside>/vault <absolute-vault>`. Put back only what Sync ignores and the server needs: excluded folders, hidden files, settings that are not synced.
-6. Start the server and the timer again. Write the useful text that exists only in the aside folder again through the server, within both limits between two passes. Keep that folder until then.
+   `mkdir` fails if the aside folder already exists: choose another one. Check with `ls` that everything was moved. If a move stopped halfway, keep what is already out and put the rest in another new folder, without mixing the two.
 
-Never restore a backup of this copy over it: earlier versions would look like recent changes. Use a backup only to take one note back. For a first start, use an empty folder. If it is stopped, it resumes by itself, unless a file was left incomplete (`server_copy_diverged_file`): then repair the copy.
+   Hidden items at the root stay in place: `ob` ignores them, and the server may need them (marker of a test vault, settings that are not synced). Exception: if `ob` syncs settings, move their folder (`.obsidian`) as well.
+3. Run one pass by hand: the producer command, with `--server-copy --fresh-copy`. The option refuses the pass (`server_copy_not_fresh`) if the copy or the state was not entirely set aside. Never put it in a service or timer.
+4. Require exit code 0 and an `ok` receipt whose `lastSuccessfulPull.startedAt` is later than the launch. Otherwise do steps 2 and 3 again with a new aside folder, even if `ob` printed `Fully synced`. Keep every aside folder.
+5. Compare each aside folder: `diff -rq <aside>/vault <absolute-vault>`. Put back only what Sync ignores and the server needs: excluded folders, hidden files, settings that are not synced.
+6. Start the server and the timer again. Write the useful text that exists only in the aside folder again through the server, within both limits between two passes. Keep the aside folders until then.
+
+Never restore a backup of this copy over it: earlier versions would look like recent changes. Use a backup only to take one note back. For a first start, use an empty folder, with `--fresh-copy` for that pass only. If it is stopped, the next ordinary pass resumes where it stopped, unless a file was left incomplete (`server_copy_diverged_file`): then repair the copy.
 
 **When `ob` does not keep two versions.** With the `conflict` strategy, a note changed here and elsewhere usually gives a “Conflicted copy”. In these cases `ob` sends this copy's version over the other one, without a conflict copy:
 
@@ -234,9 +238,11 @@ The guard refuses only what it can already see before the pass. The other device
 
 A failed read (`Merge failed`) stops the pass and blocks the next ones. But the upload may have left just before the stop: after the repair, the vault then holds the text from here, and the other version is in the Sync history. Compare both before you conclude.
 
+**Miss no refusal.** The [alert](#being-told-that-sync-is-blocked-or-stopped) reads only the last receipt: a refusal followed by a successful pass before its next check is never told. So also run it after each pass, successful or not, from the same service and before the next pass (`ExecStopPost=` for systemd, or a script that runs both separated by `;`, not `&&`). Keep its own timer too: only that one sees a stopped producer.
+
 Never put `--accept-changes` or `--accept-vault-root` in a service or timer. In `pull-only` mode `ob` sends nothing, and the ordinary guard applies.
 
-Not covered: up to `--max-changes` earlier versions in one pass; a file deleted elsewhere that comes back here, which counts as new once `ob` has forgotten the deletion, usually in the pass that receives it; the conflicts without a second version, above; a `Merge failed` when the producer is killed before it writes the receipt, or when the receipt is lost later; a change another program makes during the pass, except for deletions; another `ob` version than 0.0.14, whose rules must be compared first.
+Not covered: up to `--max-changes` earlier versions in one pass; a file deleted elsewhere that comes back here, which counts as new once `ob` has forgotten the deletion, usually in the pass that receives it; the conflicts without a second version, above; a `Merge failed` when the producer is killed before it writes the receipt, or when the receipt is lost later; a folder here and a file of the same name announced during the pass; a change another program makes during the pass, except for deletions; a hard-linked copy: never back it up or link it that way, because `ob` writes into the file itself and would also change the other name; another `ob` version than 0.0.14, whose rules must be compared first.
 
 The internal admission check requires `OBSIDIAN_RUNTIME_MODE=headless-filesystem`, a write policy other than `readonly`, and an explicit whole number of seconds from 1 to 600 in `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` (for example 60). The receipt must be a regular file: a symbolic link, a junction or a hard-linked file is refused. It bounds age from the **start** of the last successful pull and requires a v3 receipt with both bindings. This prepares later governed filesystem writes. MCP and HTTP operations retain their existing permissions.
 

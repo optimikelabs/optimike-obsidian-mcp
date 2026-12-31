@@ -116,19 +116,30 @@ async function writeInProgress(vault) {
 }
 
 /** Why a pass must not start from this copy, or null. Details are counts: a path never leaves this function. */
-export async function serverCopyRefusal(vault, state, client, { limit, newLimit, accepted }) {
+export async function serverCopyRefusal(vault, state, client, { limit, newLimit, accepted, fresh }) {
   if (client.conflictStrategy !== "conflict") return { refusal: "server_copy_conflict_strategy" };
   if (!existsSync(path.join(state, "config.json"))) return { refusal: "sync_state_unknown" };
   if (await writeInProgress(vault)) return { refusal: "server_copy_write_in_progress" };
+  if (fresh && ["", "-wal", "-shm"].some(suffix => existsSync(path.join(state, "state.db" + suffix)))) {
+    return { refusal: "server_copy_not_fresh", detail: "state.db, state.db-wal or state.db-shm is still there" };
+  }
   const { local, server, pending, known: stateKnown } = readState(path.join(state, "state.db"));
   const { files, folders } = await listCopy(vault, client);
+  if (fresh) {
+    const left = [...folders].filter(([file, folder]) => syncs(file, folder, client)).length;
+    return left ? { refusal: "server_copy_not_fresh", detail: left + " synced files or folders still there" } : null;
+  }
 
   // ob applies what the server announced (pending) first: such a file is downloaded again, not deleted.
-  // A folder in the place of a file replaces it on the server, which loses it as well. The reverse blocks that folder.
   let missing = 0;
   for (const [file, { folder, deleted }] of server) {
-    if (deleted || !syncs(file, folder, client)) continue;
-    if (folders.has(file) ? folders.get(file) !== folder : !pending.has(file)) missing++;
+    if (!deleted && syncs(file, folder, client) && !folders.has(file) && !pending.has(file)) missing++;
+  }
+  // A folder in the place of a file replaces it on the server, which loses it as well, even when the file is only
+  // announced or of a type not synced here. The reverse blocks that folder. Of several announcements ob applies the last.
+  for (const [file, folder] of folders) {
+    if (syncs(file, folder, client) && [server.get(file), pending.get(file)?.at(-1)]
+      .some(record => record && !record.deleted && record.folder !== folder)) missing++;
   }
   if (missing) return { refusal: "server_copy_missing_files", detail: missing + " missing" };
 

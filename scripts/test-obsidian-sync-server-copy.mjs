@@ -196,6 +196,53 @@ const cases = {
     }));
   },
 
+  async "an announced file or folder of the other type"() {
+    const every = ["--max-changes", "1000", "--max-new-files", "1000"];
+    const place = title("lieu"), archive = title("lieu", ".zip");
+    const announce = (f, file, records) => f.put("pending_files", records.map(fields => f.remote(file, "ailleurs", fields)));
+    const note = {}, folder = { folder: true, hash: "", size: 0 }, deleted = { deleted: true };
+    // The server never had this path before: only the announcement tells.
+    for (const [index, [label, file, isFolder, records]] of [["folder here, note announced", place, true, [note]],
+      ["note here, folder announced", place, false, [folder]], ["the last announcement counts", place, true, [folder, deleted, note]],
+      ["folder here, attachment announced that is not synced here", archive, true, [note]]].entries()) {
+      const f = await fixture("type-" + index);
+      if (isFolder) await mkdir(f.at(file)); else await f.write(file, "ici");
+      announce(f, file, records);
+      for (const extra of [[], every, ["--accept-changes", "1"]]) await f.refused("server_copy_missing_files", label, extra);
+    }
+    const f = await fixture("type-usual");
+    await f.synced([title("supprimée")]);
+    announce(f, title("neuve"), [note]);
+    announce(f, title("supprimée"), [deleted]);
+    for (const name of ["Dossier", "Ancien"]) await mkdir(f.at(name + " " + MARK));
+    announce(f, "Dossier " + MARK, [folder]);
+    announce(f, "Ancien " + MARK, [note, deleted]);
+    await f.allowed("new note, folder already here, note deleted elsewhere", ["--server-copy", "--max-changes", "0", "--max-new-files", "0"]);
+  },
+
+  async "a fresh copy starts from nothing"() {
+    const fresh = ["--fresh-copy", "--max-changes", "1000", "--max-new-files", "1000"];
+    const settings = { configs: ["app"], excludedFolders: ["Exclu"] };
+    for (const [index, [label, prepare]] of [...Object.entries({
+      "complete copy left with its state": f => f.synced([title("note")]),
+      "state.db": f => writeFile(path.join(f.state, "state.db"), ""),
+      "state.db-wal": f => writeFile(path.join(f.state, "state.db-wal"), ""),
+      "state.db-shm": f => writeFile(path.join(f.state, "state.db-shm"), ""),
+      "a note": f => f.write(title("note"), "x"),
+      "an empty folder": f => mkdir(f.at("Dossier " + MARK)),
+      "a synced settings file": f => f.write(".obsidian/app.json", "{}"),
+      "pull-only": f => { f.config.syncMode = "pull-only"; },
+    })].entries()) {
+      const f = await fixture("fresh-" + index, settings);
+      await prepare(f);
+      await f.refused("server_copy_not_fresh", label, fresh);
+    }
+    const f = await fixture("fresh-empty", settings);
+    for (const file of [".test-vault", ".obsidian/workspace.json", "Exclu/" + title("note")]) await f.write(file, "local");
+    await f.allowed("only what ob ignores is left", ["--server-copy", "--fresh-copy"]);
+    await f.allowed("an ordinary pass on an unchanged copy needs no option");
+  },
+
   async "what ob leaves alone is not missing"() {
     const f = await fixture("left-alone", { fileTypes: ["image"], configs: ["app"], excludedFolders: ["Exclu"] });
     await f.synced([title("présente"), title("photo", ".png")]);
@@ -304,14 +351,20 @@ const cases = {
     f.config.syncMode = "bidirectional";
 
     const records = [{ ...f.remote(note, there), content: there }];
-    const repair = ["--max-changes", "0", "--max-new-files", "0"];
-    await move(f.vault, path.join(f.base, "copy-1"), content);
-    await f.refused("server_copy_merge_failed", "content aside, state left", repair);
+    const repair = ["--fresh-copy"];
+    await f.refused("server_copy_not_fresh", "nothing aside", repair);
     await move(f.state, path.join(f.base, "state-1"), database);
+    await holds("state aside, content left");
+    f.config.syncMode = "pull-only";
+    await holds("state aside, pull-only");
+    f.config.syncMode = "bidirectional";
+    await move(f.vault, path.join(f.base, "copy-1"), content);
+    await holds("both aside, but no fresh copy asked");
     f.say([{ records, cut: true }, "\nReceived signal to shut down...\n"]);
     await f.refused(undefined, "the download is cut", repair, {}, 1);
     f.say([{ records }, "Fully synced\n"]);
-    await f.refused("server_copy_merge_failed", "a cut repair starts again", repair);
+    await holds("after a cut repair");
+    await f.refused("server_copy_not_fresh", "a cut repair starts again", repair);
     await move(f.vault, path.join(f.base, "copy-2"), content);
     await move(f.state, path.join(f.base, "state-2"), database);
     await f.allowed("way out: the repair", ["--server-copy", ...repair]);
@@ -395,25 +448,26 @@ const cases = {
     f.say([{ records }, "Fully synced\n", "Disconnected from server\n"]);
     await f.refused("server_copy_missing_files", "damaged copy");
     const at = name => path.join(f.base, name);
-    const repair = ["--max-changes", "0", "--max-new-files", "0"];
+    const repair = ["--fresh-copy"];
     await move(f.state, at("state-1"), database);
-    await f.refused("server_copy_too_many_changes", "state aside, content left", repair);
+    await f.refused("server_copy_not_fresh", "state aside, content left", repair);
     await move(f.vault, at("copy-1"), content);
     await move(at("state-1"), f.state, database);
-    await f.refused("server_copy_missing_files", "content aside, state left", repair);
+    await f.refused("server_copy_not_fresh", "content aside, state left", repair);
     await move(f.state, at("state-1"), database);
 
     f.say([{ records, cut: true }, "\nReceived signal to shut down...\n"]);
     await f.refused(undefined, "the download is cut", repair, {}, 1);
     f.say([{ records }, "Fully synced\n", "Disconnected from server\n"]);
-    await f.refused("server_copy_diverged_file", "the cut file never leaves", repair);
+    await f.refused("server_copy_diverged_file", "the cut file never leaves", ["--max-changes", "1000"]);
+    await f.refused("server_copy_not_fresh", "a cut repair starts again", repair);
     await move(f.vault, at("copy-2"), content);
     await move(f.state, at("state-2"), database);
     await f.allowed("the same steps again", ["--server-copy", ...repair]);
     for (const { path: file, content: text } of records) assert.equal(await readFile(f.at(file), "utf8"), text);
     for (const file of hidden) assert.equal(await readFile(f.at(file), "utf8"), "local", "hidden files stay");
     assert.equal(await readFile(path.join(f.base, "copy-1", title("ici")), "utf8"), "seulement ici");
-    await f.allowed("the next pass is an ordinary one", ["--server-copy", ...repair]);
+    await f.allowed("the next pass is an ordinary one", ["--server-copy", "--max-changes", "0", "--max-new-files", "0"]);
   },
 
   async "state left in the write-ahead log"() {
@@ -449,7 +503,8 @@ const cases = {
     for (const [label, chunks] of [["ob stopped by a signal exits with 0", ["Starting sync:\n", "\nReceived signal to shut down...\n"]],
       ["a title that quotes the message", ["Uploading file Fully synced\n", "Fully synced " + MARK + "\n"]],
       ["a cut line", ["Fully synced"]],
-      ["a title on several lines, then a signal", ["Uploading file a\nFully synced\n", "b.md\n", "\nReceived signal to shut down...\n"]]]) {
+      ["a title on several lines, then a signal", ["Uploading file a\nFully synced\n", "b.md\n", "\nReceived signal to shut down...\n"]],
+      ["the line after a signal", ["\nReceived signal to shut down...\n", "Fully synced\n"]]]) {
       f.say(chunks);
       await f.refused(undefined, label, [], {}, 1);
     }
@@ -592,7 +647,7 @@ const cases = {
 
   async "options that do nothing alone"() {
     const f = await fixture("options");
-    for (const extra of [["--max-changes", "9"], ["--max-new-files", "9"], ["--accept-changes", "9"]]) {
+    for (const extra of [["--max-changes", "9"], ["--max-new-files", "9"], ["--accept-changes", "9"], ["--fresh-copy"]]) {
       const { code, stderr } = await f.run(extra);
       assert.equal(code, 1);
       assert.match(stderr, /need --server-copy/u);

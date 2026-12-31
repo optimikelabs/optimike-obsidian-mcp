@@ -22,6 +22,7 @@ async function main() {
     "max-changes": { type: "string" },
     "max-new-files": { type: "string" },
     "accept-changes": { type: "string" },
+    "fresh-copy": { type: "boolean" },
   } });
   if (![values.vault, values.heartbeat, values["ob-cli"]].every(value => value && path.isAbsolute(value))) {
     throw Error("Pass absolute paths with --vault, --heartbeat, and --ob-cli");
@@ -30,7 +31,7 @@ async function main() {
   if (!/^\d+$/u.test(values["timeout-seconds"]) || timeout < 1 || timeout > 86_400) {
     throw Error("--timeout-seconds must be an integer from 1 to 86400");
   }
-  const copyOptions = ["max-changes", "max-new-files", "accept-changes"].filter(name => values[name] !== undefined);
+  const copyOptions = ["max-changes", "max-new-files", "accept-changes", "fresh-copy"].filter(name => values[name] !== undefined);
   if (copyOptions.length && !values["server-copy"]) throw Error("--" + copyOptions.join(" and --") + " need --server-copy");
   const [limit, newLimit, accepted] = [values["max-changes"] ?? "5", values["max-new-files"] ?? "50", values["accept-changes"] ?? "0"].map(value => {
     if (!/^\d{1,6}$/u.test(value)) throw Error("--max-changes, --max-new-files and --accept-changes must be whole numbers");
@@ -71,7 +72,7 @@ async function main() {
   // Root identity at the last successful pass, carried by every later receipt.
   let lastRoot = null;
   // A merge failed, and ob would now send this copy's version over the other one. Every later receipt says so, until a
-  // server copy pass succeeds, which takes a new state.db.
+  // pass from a fresh copy succeeds.
   let mergeFailed = false;
   try {
     const previous = JSON.parse(await readFile(filename, "utf8"));
@@ -101,13 +102,16 @@ async function main() {
   // Only a bidirectional pass sends anything: pull-only keeps the ordinary guard.
   const serverCopy = values["server-copy"] && client.syncMode === "bidirectional";
   let refusal, detail;
-  if (values["server-copy"] && mergeFailed && existsSync(path.join(stateDirectory(client.vaultId), "state.db"))) {
+  const fresh = values["fresh-copy"];
+  if (values["server-copy"] && mergeFailed && !fresh) {
     refusal = "server_copy_merge_failed";
+  } else if (fresh && !serverCopy) {
+    [refusal, detail] = ["server_copy_not_fresh", "the sync mode is not bidirectional"];
   } else if (serverCopy) {
     // The server writes only while the receipt is "ok": stop it before the copy is read.
     await publish("running", startedAt);
     ({ refusal, detail } = rootChanged ? { refusal: "vault_root_changed" }
-      : await serverCopyRefusal(vault, stateDirectory(client.vaultId), client, { limit, newLimit, accepted })
+      : await serverCopyRefusal(vault, stateDirectory(client.vaultId), client, { limit, newLimit, accepted, fresh })
         .catch(error => ({ refusal: error.refusal ?? (UNREADABLE.includes(error.code) ? "vault_unreadable" : "sync_state_unknown") })) ?? {});
   } else {
     refusal = await guardRefusal(vault, client, rootChanged)
@@ -124,8 +128,8 @@ async function main() {
   let exitCode;
   let stopped;
   // ob can also exit with 0 when a signal stops it early: only "Fully synced" says that a pass is complete, and a
-  // signal cancels it, in case a title on several lines held these words.
-  let complete = !values["server-copy"];
+  // signal cancels it for good, whatever comes before or after.
+  let complete = values["server-copy"] ? undefined : true;
   try {
     exitCode = await new Promise(resolve => {
       const child = spawn(process.execPath, [cli, "sync", "--path", vault], {
@@ -140,7 +144,7 @@ async function main() {
           stopped ??= "server_copy_deletion_stopped";
           child.kill("SIGKILL");
         }
-        if (/^Fully synced\n/mu.test(line)) complete = true;
+        if (/^Fully synced\n/mu.test(line)) complete ??= true;
         if (/^Received signal to shut down/mu.test(line)) complete = false;
         line = line.slice(line.lastIndexOf("\n") + 1);
       });
@@ -167,7 +171,7 @@ async function main() {
   if (exitCode === 0) {
     lastSuccessfulPull = { startedAt, completedAt };
     lastRoot = vaultRoot;
-    if (values["server-copy"]) mergeFailed = false;
+    if (fresh) mergeFailed = false;
   }
   await publish(exitCode === 0 ? "ok" : "error", completedAt, stopped);
   if (stopped) throw Error("Sync pass stopped: " + stopped);
