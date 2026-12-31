@@ -1279,8 +1279,10 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
           const { content, sha256 } = await this.backend.read({ contractVersion: 1, path });
           return { content, sha256 };
         } catch (error) {
-          if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) return undefined;
-          throw error;
+          if (!(error instanceof McpError) || error.code !== BaseErrorCode.NOT_FOUND) throw error;
+          if (["resource_not_found", "note_not_found"].includes(String(error.details?.reasonCode))) return undefined;
+          // Local REST API answers 404 by itself while the Bridge is not loaded: this says nothing about the note.
+          throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The Atomic Write Bridge does not answer.");
         }
       },
       restoreText: ({ path, text, expectedSha256 }) => ({

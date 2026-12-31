@@ -751,6 +751,17 @@ sections.review = async () => {
   let view = await t.apply(plan);
   assert.deepEqual([view.state, view.steps[0].reasonCode, t.vault.notes.get("Neuve.md"), t.vault.trash.length], ["stopped", "undo_note_changed", "neuve\nà la main\n", 0]);
 
+  // The request is lost, then the Bridge has no routes yet: the note is still there, so the undo is not done.
+  plan = await created();
+  let away = false;
+  t.vault.before = () => { t.vault.before = undefined; away = true; return "drop"; };
+  hook = (path) => { if (away && path.startsWith(prefix)) throw Object.assign(new Error("Not Found"), { status: 404, code: 40400 }); };
+  for (let turn = 0; turn < 2; turn++) assert.notEqual((await t.apply(plan)).state, "done", "the note is still there");
+  assert.ok(t.vault.notes.has("Neuve.md"));
+  hook = undefined;
+  for (let turn = 0; turn < 10 && (view = await t.apply(plan)).state !== "done"; turn++) await wait(200);
+  assert.deepEqual([view.state, t.vault.notes.has("Neuve.md"), t.vault.trash.length], ["done", false, 1]);
+
   // (fin de relecture)
   await t.end();
 };
