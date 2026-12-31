@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runFdmInstaller, buildFdmCompletionPatch } from './install-fdm-completion.mjs';
 
+// The installer refuses linked directories, and the temporary directory of macOS is one.
+const temporary = () => mkdtempSync(path.join(realpathSync(os.tmpdir()), 'fdm-installer-'));
+
 test('installer refuses unsupported FDM assets without modifying files or creating backups', () => {
-  const temp = mkdtempSync(path.join(os.tmpdir(), 'fdm-installer-'));
+  const temp = temporary();
   try {
     const vault = path.join(temp, 'vault'), dir = path.join(vault, '.obsidian/plugins/frontmatter-date-manager');
     mkdirSync(dir, { recursive: true });
