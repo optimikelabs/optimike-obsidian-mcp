@@ -172,6 +172,23 @@ try {
     inventory(notes);
   }
 
+  // The state is busy for a moment, as when an earlier ob closes it: the pass waits. Busy for longer, it is refused.
+  const holder = new DatabaseSync(path.join(obState, "state.db"));
+  try {
+    holder.exec("BEGIN EXCLUSIVE");
+    const seen = (await readFile(calls, "utf8")).length;
+    const waiting = allowed("the state is busy for a moment").then(() => null, error => error);
+    while ((await readFile(calls, "utf8")).length === seen) await new Promise(resolve => setTimeout(resolve, 20));
+    await new Promise(resolve => setTimeout(resolve, 800));
+    holder.exec("ROLLBACK");
+    assert.ifError(await waiting);
+    holder.exec("BEGIN EXCLUSIVE");
+    await assert.rejects(run(), error => /Sync pass refused: sync_state_unknown \(ERR_SQLITE_ERROR 5\)/u.test(error.stderr));
+    assert.equal((await receipt()).refusal, "sync_state_unknown", "a state that stays busy is refused");
+  } finally {
+    holder.close();
+  }
+
   // W3: receipt lost, ob state kept, vault empty.
   await rm(receiptPath);
   await rm(vault, { recursive: true });

@@ -1045,6 +1045,41 @@ const cases = {
     }
   },
 
+  async "the lock folder while another process creates it"() {
+    // The server and the first pass start together: the folder appears between two reads of its path.
+    const race = path.join(scratch, "race.mjs");
+    await writeFile(race, [
+      'import fs from "node:fs";',
+      'const real = fs.realpathSync.native, root = process.env.OPTIMIKE_TEST_HEADLESS_LOCK_ROOT;',
+      'fs.realpathSync.native = (target, ...rest) => {',
+      '  try { return real(target, ...rest); } catch (error) {',
+      '    if (error.code === "ENOENT" && target.startsWith(root)) fs.mkdirSync(target, { recursive: true });',
+      '    throw error;',
+      '  }',
+      '};',
+    ].join("\n"));
+    const f = await fixture("lock-race");
+    await f.synced([title("note")]);
+    const lockRoot = path.join(f.base, "lock-root");
+    await f.allowed("the folder appears meanwhile", ["--server-copy"],
+      { OPTIMIKE_TEST_HEADLESS_LOCK_ROOT: lockRoot, NODE_OPTIONS: "--import=" + pathToFileURL(race).href });
+    assert.ok(existsSync(path.join(lockRoot, "locks")), "the other process created it");
+
+    // A link that leads nowhere is still refused, and the log says why without any path.
+    await rm(lockRoot, { recursive: true });
+    await symlink(path.join(f.base, "nowhere"), lockRoot, "junction");
+    const said = await f.refused("sync_state_unknown", "a link that leads nowhere", [], { OPTIMIKE_TEST_HEADLESS_LOCK_ROOT: lockRoot });
+    assert.match(said, /Sync pass refused: sync_state_unknown \(headless_state_path_unresolved_link\)/u);
+    assert.ok(!said.includes(path.basename(scratch)), "no path in the log");
+
+    // The lock worker answers for its own failures: its code reaches the log too.
+    const lock = filesystemLockDirectory(f.vault, vaultIdentity(f.vault));
+    await mkdir(lock, { recursive: true });
+    await writeFile(path.join(lock, "vault.sqlite"), "not a database ".repeat(100));
+    assert.match(await f.refused("sync_state_unknown", "a damaged lock file"),
+      /\(headless_vault_lock_worker_stopped ERR_SQLITE_ERROR 26\)/u);
+  },
+
   async "another folder at the same path"() {
     const f = await fixture("replaced");
     await f.synced([title("note")]);
