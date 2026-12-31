@@ -100,17 +100,28 @@ test("an installed server offers the standard tools only, by its launcher and by
   }
 });
 
-for (const mode of ["none", "jwt"]) test(`MCP_AUTH_MODE=${mode} inherited from the application does not stop the installed server, and a folder closed there stays closed`, { timeout: 90_000 }, async (t) => {
+for (const [variable, value] of [
+  ["MCP_AUTH_MODE", "none"], ["MCP_AUTH_MODE", "jwt"], ["NODE_ENV", "production"], ["MCP_AUTH_SECRET_KEY", "x".repeat(40)],
+  ["MCP_AUTH_JWT_AUDIENCE", "another-server"], ["OAUTH_ALLOWED_SUBJECTS", "someone"],
+]) test(`${variable}=${value.slice(0, 14)} inherited from the application neither stops nor opens the installed server, and a folder closed there stays closed`, { timeout: 90_000 }, async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "optimike-surface-env-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const hook = path.join(directory, "hook.mjs");
   fs.writeFileSync(hook, `import fs from "node:fs"; import { registerHooks } from "node:module";
     registerHooks({ load(url, context, next) { const name = /\\/dist\\/(index|stdio-proxy)\\.js$/u.exec(url)?.[1];
-      if (name) fs.writeFileSync(${JSON.stringify(directory)} + "/" + name + ".json", JSON.stringify([process.env.MCP_AUTH_MODE ?? null, process.env.OBSIDIAN_DENIED_FOLDERS ?? null]));
+      if (name) fs.writeFileSync(${JSON.stringify(directory)} + "/" + name + ".json", JSON.stringify([process.env[${JSON.stringify(variable)}] ?? null, process.env.OBSIDIAN_DENIED_FOLDERS ?? null]));
       return next(url, context); } });`);
-  const { ai } = await installed(t, "readonly", { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}`, MCP_AUTH_MODE: mode, OBSIDIAN_DENIED_FOLDERS: "Privé" });
+  const { ai, launcher } = await installed(t, "readonly", { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}`, [variable]: value, OBSIDIAN_DENIED_FOLDERS: "Privé" });
   assert.equal((await ai.callTool({ name: "obsidian_runtime_status", arguments: {} })).isError ?? false, false);
   for (const name of ["index", "stdio-proxy"]) assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, `${name}.json`), "utf8")), [null, "Privé"], name);
+  // Still this computer only, and still closed to a web page opened in its browser.
+  const { backendPort } = JSON.parse(fs.readFileSync(path.join(path.dirname(launcher), "install.json"), "utf8"));
+  const reached = (host) => new Promise((resolve) => { const socket = net.connect({ host, port: backendPort }, () => { socket.destroy(); resolve(true); }); socket.setTimeout(3000, () => { socket.destroy(); resolve(false); }); socket.on("error", () => resolve(false)); });
+  assert.equal(await reached("127.0.0.1"), true);
+  const others = Object.values(os.networkInterfaces()).flat().filter(({ internal, scopeid }) => !internal && !scopeid);
+  assert.deepEqual((await Promise.all(others.map(({ address }) => reached(address)))).filter(Boolean), [], "another address of this computer answers");
+  const page = await fetch(`http://127.0.0.1:${backendPort}/mcp`, { method: "POST", headers: { origin: "https://example.invalid", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+  assert.equal(page.status, 403);
 });
 
 test("the list follows the standard profile of the installed version: a tool added there appears", async (t) => {

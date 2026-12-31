@@ -51,15 +51,17 @@ export function serverEnvironment(state: InstallState): Record<string, string> {
   };
 }
 
+const ANOTHER_SERVER = ["NODE_ENV", "MCP_AUTH_MODE", "MCP_AUTH_SECRET_KEY", "MCP_AUTH_JWT_AUDIENCE", "OAUTH_ALLOWED_SUBJECTS"];
+
 function enter(state: InstallState): void {
   // Some AI applications start servers with a reduced or redirected environment:
   // every client must reach the same journals and the same backend record.
   process.env[process.platform === "win32" ? "LOCALAPPDATA" : "XDG_STATE_HOME"] = state.stateBase;
   // Logs belong to the running version; a LOGS_DIR meant for another program stops the server.
   delete process.env.LOGS_DIR;
-  // The relay and the server of an installation talk without this setting: any value inherited from
-  // the application stops them both. Other inherited settings stay: some of them close folders.
-  delete process.env.MCP_AUTH_MODE;
+  // Meant for another server too: the relay has no token to give, so each of these only stops this one,
+  // which answers on 127.0.0.1 alone. Other inherited settings stay: some of them close folders.
+  for (const name of ANOTHER_SERVER) delete process.env[name];
   Object.assign(process.env, serverEnvironment(state));
   // The server reads a .env file from its working directory: never the user's project.
   process.chdir(installRoot());
