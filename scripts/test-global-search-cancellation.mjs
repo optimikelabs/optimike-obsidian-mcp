@@ -37,19 +37,20 @@ const reservation = createServer();
 const port = await listen(reservation);
 await close(reservation);
 
+const PARALLEL_READS = 8;
 let run;
 const rest = createServer((req, res) => {
   const json = (body) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
   if (req.url.startsWith("/search/simple/")) return json(candidates);
   const note = { content, stat: { ctime: 1700000000000, mtime: 1700000000000 } };
-  ++run.reads;
-  if (run.reads === 2) {
-    res.once("close", () => { if (!res.writableFinished) run.closed.resolve(); });
-    run.release = () => json(note);
-    run.readStarted.resolve();
-    return;
-  }
-  json(note);
+  // The first note is delivered. The others stay in flight, up to the parallel read limit.
+  if (++run.reads === 1) return json(note);
+  run.held.add(res);
+  res.once("close", () => {
+    run.held.delete(res);
+    if (!res.writableFinished && !run.held.size) run.closed.resolve();
+  });
+  if (run.held.size === PARALLEL_READS) run.readStarted.resolve();
 });
 const restPort = await listen(rest);
 after(async () => {
@@ -101,6 +102,7 @@ const token = await new SignJWT({ cid: "search-test", scp: ["vault:read"] })
 function prepareSearch() {
   run = {
     reads: 0,
+    held: new Set(),
     readStarted: Promise.withResolvers(),
     closed: Promise.withResolvers(),
     settled: Promise.withResolvers(),
@@ -114,11 +116,11 @@ async function assertStopped(t, startedAt) {
     delay(2_000, false, { signal: watchdog.signal }),
   ]);
   watchdog.abort();
-  if (!closed) run.release();
+  if (!closed) for (const res of run.held) res.destroy();
   await run.settled.promise;
   t.diagnostic(JSON.stringify({ restReadAborted: closed, restReads: run.reads, elapsedMs: Math.round(performance.now() - startedAt) }));
-  assert.equal(closed, true, "the already dispatched REST read should close after the client leaves");
-  assert.equal(run.reads, 2, "no new work should be dispatched");
+  assert.equal(closed, true, "the already dispatched REST reads should close after the client leaves");
+  assert.equal(run.reads, 1 + PARALLEL_READS, "no new work should be dispatched");
 }
 
 test("MCP cancellation closes the in-flight REST read and stops the scan", { timeout: 8_000 }, async (t) => {

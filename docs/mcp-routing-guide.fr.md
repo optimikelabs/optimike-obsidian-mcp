@@ -55,6 +55,15 @@ Une recherche complète sans correspondance reste un succès. Si
 `coverage.partial` vaut `true`, une page vide ne permet pas de conclure
 que le coffre ne contient aucune correspondance.
 
+En live, la recherche est la plus rapide quand le serveur tourne sur la même
+machine qu’Obsidian, que `OBSIDIAN_VAULT` désigne le coffre ouvert et que le
+pont Atomic Write est activé. Le pont prouve alors que ce dossier est bien le
+coffre ouvert, et la recherche lit les notes dans le dossier. Elle relit à
+chaque appel toutes les notes du périmètre, sans index : elle renvoie donc le
+texte présent sur le disque. Dans tous les autres cas, y compris un coffre qui
+contient des liens symboliques, la recherche passe par Obsidian et renvoie le
+même type de résultat, plus lentement.
+
 En live, la recherche examine au plus 1 000 candidats dans le périmètre.
 Avec le cache partagé, elle examine les candidats dans le temps imparti et
 conserve au plus 1 000 notes correspondantes. Un cache vide ou en erreur peut

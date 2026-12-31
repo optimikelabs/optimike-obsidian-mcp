@@ -52,6 +52,14 @@ returns `TIMEOUT`. If every candidate is unreadable, it returns
 A completed search with no matches still succeeds. If `coverage.partial`
 is true, an empty page cannot establish that the vault contains no matches.
 
+Live search is fastest when the server runs on the same machine as Obsidian,
+`OBSIDIAN_VAULT` points to the open vault, and the Atomic Write Bridge is
+enabled. The bridge then proves that this folder is the open vault, and the
+search reads the notes from the folder. It reads every note in scope on each
+call, without an index, so it returns the text currently on disk. In every
+other case, including a vault that contains symbolic links, the search goes
+through Obsidian and returns the same kind of result more slowly.
+
 Live search scans at most 1,000 in-scope candidates. Shared-cache search
 scans within the time budget and keeps at most 1,000 matching notes.
 An empty or failed cache can start a shared refresh within the request.
