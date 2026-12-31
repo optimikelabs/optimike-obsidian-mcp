@@ -152,7 +152,7 @@ try {
     assert.equal(wire.details.retryable, true);
     assert.equal(wire.details.nextAction, "retry");
     assert.equal(wire.details.mutationMayHaveApplied, false);
-    assert.match(wire.message, /Obsidian Sync.*Rien n'a été modifié.*pas verrouillée.*retryAt/u);
+    assert.match(wire.message, /Obsidian Sync.*Rien n'a été modifié.*pas verrouillée.*retryAt.*trois fois.*arrêtez.*personne/u);
   }
   // Without that proof, or when the note no longer has the same bytes, it stays.
   for (const name of ["silent_after_effect", "unchanged_but_edited"]) {
@@ -199,6 +199,9 @@ try {
     const next = await plan();
     assert.equal(next.error, undefined, String(next.error));
     assert.match(content, /création: /u);
+    // The plan that releases the lock says so: another conversation may have met the refusal.
+    assert.equal(next.source.datePreparation?.kind, name === "lost_after_effect" ? "earlier-preparation-released" : "date-manager-before-plan", name);
+    assert.match(next.source.datePreparation.message, /verrou vient d'être levé.*Dites-le à la personne/u);
     assert.deepEqual(review(), { reasonCode: "automatic_settled", guarantee: "no_further_effect" });
     runtime.releasePreparation(next.source);
     assert.equal(locks(), 0);
@@ -239,6 +242,7 @@ try {
   const resumed = await plan();
   assert.equal(resumed.error, undefined, String(resumed.error));
   assert.equal(resumed.source.datePreparation.kind, "date-manager-before-plan");
+  assert.doesNotMatch(resumed.source.datePreparation.message, /verrou/u, "an attempt that never started left nothing to report");
   assert.equal(locks(), 1, "a verified preparation stays bound to its plan until released");
   runtime.releasePreparation(resumed.source);
   assert.equal(locks(), 0);

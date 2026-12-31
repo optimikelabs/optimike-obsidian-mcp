@@ -96,7 +96,7 @@ Le verrou ne reste désormais que si la préparation a pu agir :
   son point d'effet et ne l'atteindra jamais : le verrou est levé
   aussitôt et le plan échoue avec une raison réessayable —
   `date_preparation_not_started` (note modifiée entre-temps, requête non
-  arrivée), `date_preparation_fdm_pending` (voir plus bas) ou le refus d'origine
+  arrivée, gestionnaire de dates en erreur), `date_preparation_fdm_pending` (voir plus bas) ou le refus d'origine
   `atomic_write_creation_property_missing`.
 - Un verrou laissé parce que le Bridge ne répondait pas est levé au plan suivant
   sur la note, dès que le Bridge prouve que la tentative n'a pas démarré (elle
@@ -112,7 +112,11 @@ Le verrou ne reste désormais que si la préparation a pu agir :
   `obsidian_operation_close` : effet terminé depuis au moins une minute, ou
   Obsidian relancé. Les profils `standard` et `authoring` n'offrent pas cet
   outil. La preuve est conservée avec `reasonCode: automatic_settled` ; comme une
-  clôture, elle ne certifie pas les dates.
+  clôture, elle ne certifie pas les dates. Le reçu de ce plan le signale dans
+  `datePreparation.message`, avec `kind: earlier-preparation-released` si aucune
+  autre préparation n'a été nécessaire : l'agent le dit à la personne. FDM peut
+  encore dater la note plus tard ; l'écriture, qui compare l'empreinte, est
+  alors refusée sans rien perdre.
 - Un Bridge sans fence, ou un verrou sans jeton quand le Bridge n'exige pas les
   jetons, garde le verrou : revue par le propriétaire nécessaire.
 

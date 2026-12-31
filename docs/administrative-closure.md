@@ -92,7 +92,7 @@ The lock now stays only when the preparation may have acted:
   reached its effect point and never will: the lock is
   released at once and the plan fails with a retryable reason —
   `date_preparation_not_started` (note edited meanwhile, request not
-  delivered), `date_preparation_fdm_pending` (see below) or the original
+  delivered, date manager error), `date_preparation_fdm_pending` (see below) or the original
   `atomic_write_creation_property_missing`.
 - A lock left because the Bridge could not answer is released at the next plan
   on that note once the Bridge proves the attempt never started (that attempt
@@ -107,7 +107,11 @@ The lock now stays only when the preparation may have acted:
   requires: the effect settled at least one minute ago, or Obsidian restarted.
   The `standard` and `authoring` profiles do not offer that tool. The evidence
   is kept with `reasonCode: automatic_settled`; as with a closure, it does not
-  certify the dates.
+  certify the dates. The receipt of that plan reports it in
+  `datePreparation.message`, with `kind: earlier-preparation-released` when no
+  other preparation was needed: the agent tells the person. FDM may still date
+  the note later; the write compares the hash and is then refused, losing
+  nothing.
 - A Bridge without the fence, or a lock without token while the Bridge does not
   require tokens, keeps the lock: owner review is required.
 

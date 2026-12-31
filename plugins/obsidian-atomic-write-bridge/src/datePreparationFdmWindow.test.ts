@@ -22,6 +22,7 @@ function fixture(windowMs = 20_000, timeoutMs = 55_000) {
     recentlyCreated: new Set<string>(), newFileTimers: new Map<string, unknown>(), newFileModified: new Set<string>(),
     modifyTimers: new Map<string, unknown>(), manualPending: new Set<string>(), processingFiles: new Set<string>(),
   };
+  let loaded = fdm;
   const write = (next: string) => {
     content = next;
     file.stat.mtime = Date.parse("2026-10-27T10:00:00Z") + clock;
@@ -48,7 +49,7 @@ function fixture(windowMs = 20_000, timeoutMs = 55_000) {
   };
   const app: any = {
     vault: { getAbstractFileByPath: () => file, readBinary: async () => Uint8Array.from(Buffer.from(content, "utf8")).buffer },
-    plugins: { getPlugin: (id: string) => id === "frontmatter-date-manager" ? fdm : undefined },
+    plugins: { getPlugin: (id: string) => id === "frontmatter-date-manager" ? loaded : undefined },
     workspace: { activeLeaf: null, getLeaf: () => ({ openFile: async () => { f.onOpen(); }, detach() {} }), getActiveFile: () => file,
       setActiveLeaf(value: any) { this.activeLeaf = value; } },
     commands: { commands: { "frontmatter-date-manager:update-timestamps-current-file": {} }, executeCommandById() { commands++; fdm.manual ? fdm.manual() : date(); return true; } },
@@ -58,7 +59,7 @@ function fixture(windowMs = 20_000, timeoutMs = 55_000) {
     enterEffect: () => { effects++; return () => undefined; } });
   const f = { onOpen: () => {}, fdm, prepare, advance, content: () => content, request: () => ({ path: file.path, expectedSha256: sha256(content) }),
     schedule: (delay: number, run: () => void) => { timers.push({ at: clock + delay, run }); }, dateNow: () => date(), commands: () => commands,
-    effects: () => effects, clock: () => clock, write, started, file };
+    reload: () => { loaded = { ...fdm }; }, effects: () => effects, clock: () => clock, write, started, file };
   return f;
 }
 
@@ -149,6 +150,18 @@ test("a revision still queued in Sync gives no remaining time: retry after one f
   assert.equal(f.effects(), 0);
 });
 
+test("a remaining time that is not a number is ignored: retry after one full minute", async () => {
+  for (const left of ["41500", 41_500n, Number.NaN, Promise.resolve(41_500), null]) {
+    const f = fixture(0);
+    f.advance(1_000);
+    f.fdm.isArriving = () => true;
+    f.fdm.settlesIn = () => left;
+    await assert.rejects(f.prepare(f.request()), (error: any) =>
+      error instanceof DatePreparationArriving && error.retryAtMs === f.started + f.clock() + 60_000, String(left));
+    assert.equal(f.effects(), 0);
+  }
+});
+
 test("an arrival about to settle is waited for, and a note that has its date is never delayed", async () => {
   const f = fixture(0);
   f.advance(1_000);
@@ -203,6 +216,13 @@ test("a failed preparation is reported as unchanged only when the bytes are the 
     await outcome((f) => { f.fdm.processingFiles.add(f.file.path); }),
     await outcome((f) => f.write(f.content().replace("statut: actif", "statut: actif\nmodification: 2026-10-27T10:00"))),
     await outcome((f) => { delete f.fdm.processingFiles; }),
+    // An FDM build that renamed a queue, gave it another shape or keys it by file:
+    // its pass is pending (here, FDM's own rate limit) and the Bridge cannot see it.
+    await outcome((f) => { delete f.fdm.manualPending; f.fdm.pendingManual = new Set([f.file.path]); f.schedule(70_000, () => f.dateNow()); }),
+    await outcome((f) => { f.fdm.manualPending = { [f.file.path]: true }; f.schedule(70_000, () => f.dateNow()); }),
+    await outcome((f) => { f.fdm.modifyTimers = new Map([[f.file, {}]]); f.schedule(70_000, () => f.dateNow()); }),
+    // FDM reloaded during the last second: the new instance was never asked.
+    await outcome((f) => { f.schedule(55_100, () => { f.reload(); }); }),
   ];
   for (const error of locked) assert.ok(error instanceof DatePreparationError && !(error instanceof DatePreparationUnchanged), String(error));
 });

@@ -962,7 +962,7 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "invalid_frontmatter")
     return "Le frontmatter doit être une table YAML valide sans clés dupliquées.";
   if (reasonCode === "date_preparation_unverified")
-    return "La préparation des dates a pu ajouter des dates à la note ou en normaliser l'en-tête. Relisez la note et dites à la personne ce qui a changé. Attendez une minute, puis relancez le plan : le verrou se lève dès que cette préparation ne peut plus agir. Avec le profil operational ou full, obsidian_operation_close et datePreparationPaths le lèvent aussi.";
+    return "La préparation des dates a pu ajouter des dates à la note ou en normaliser l'en-tête, sans vérification possible : les plans sur cette note sont bloqués par un verrou. Relisez la note et dites à la personne ce qui a changé, ou que vous ne pouvez pas le savoir si vous ne l'aviez pas lue avant. Attendez une minute, puis relancez le plan : le verrou se lève dès que cette préparation ne peut plus agir. Avec le profil operational ou full, obsidian_operation_close et datePreparationPaths le lèvent aussi.";
   if (reasonCode === "date_preparation_bridge_upgrade_required")
     return "La note n'a pas encore de date de création et le Bridge installé ne peut pas prouver celle que le gestionnaire de dates écrirait. Rien n'a été modifié et la note n'est pas verrouillée. Demandez au propriétaire du coffre de mettre à jour l'Atomic Write Bridge (0.9.2 ou plus), puis relancez le plan. Ne réessayez pas avant.";
   if (reasonCode === "date_preparation_would_remove_comments")
@@ -974,7 +974,7 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (reasonCode === "date_preparation_fdm_pending")
     return "Le gestionnaire de dates ou une autre préparation occupe encore la file ; rien n'a été modifié par cette préparation. Relancez le plan dans une trentaine de secondes.";
   if (reasonCode === "date_preparation_sync_arriving")
-    return "Obsidian Sync vient d'apporter cette note, et le gestionnaire de dates n'y écrit rien pendant environ une minute. Rien n'a été modifié et la note n'est pas verrouillée. Relancez le plan à partir de l'heure indiquée dans retryAt (UTC).";
+    return "Obsidian Sync vient d'apporter cette note, et le gestionnaire de dates n'y écrit rien pendant environ une minute. Rien n'a été modifié et la note n'est pas verrouillée. Relancez le plan à partir de l'heure indiquée dans retryAt (UTC). Si ce refus revient trois fois, arrêtez et dites à la personne qu'Obsidian Sync n'a pas fini d'apporter cette note.";
   if (reasonCode === "date_preparation_not_started")
     return "La préparation des dates n'a pas démarré ; rien n'a été modifié par cette préparation. Relisez la note puis relancez le plan.";
   if (reasonCode === "note_write_bridge_upgrade_required")

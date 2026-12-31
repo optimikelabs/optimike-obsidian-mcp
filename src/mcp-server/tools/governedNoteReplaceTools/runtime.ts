@@ -107,6 +107,9 @@ function normalizeKey(value: string): string {
 
 type PlanningRead = Awaited<ReturnType<AtomicWriteBackend["read"]>>;
 
+const EARLIER_PREPARATION_RELEASED =
+  "Une préparation des dates précédente n'avait pas pu être vérifiée ; son verrou vient d'être levé. Elle a pu ajouter des dates ou réécrire l'en-tête : ce plan part de la note telle qu'elle est maintenant. Dites-le à la personne.";
+
 function verifyPlanningRead(path: string, source: PlanningRead): void {
   if (source.path !== path ||
       source.sha256 !== createHash("sha256").update(source.content, "utf8").digest("hex") ||
@@ -495,8 +498,9 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
   } = {}) {
     const status = await this.delegate.status();
     if (requireNativeFormat) requireNoteBomBridgeVersion(status);
-    const source = await this.delegate.read({ contractVersion: 1, path });
-    verifyPlanningRead(path, source);
+    const observed = await this.delegate.read({ contractVersion: 1, path });
+    verifyPlanningRead(path, observed);
+    let source: Omit<PlanningRead, "datePreparation"> & { datePreparation?: OperationReceipt["datePreparation"] } = observed;
     if (!allowBomSource && source.content.startsWith("\uFEFF")) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Governed Base row patches do not support BOM-bearing notes.", {
         reasonCode: "markdown_bom_base_projection_unsupported",
@@ -528,12 +532,14 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
         const { result } = await new AdministrativeClosureService(this.journal, this, [])
           .releaseDatePreparationLock(path, { dryRun: false, reasonCode: "automatic_settled" });
         if (result !== "closed") throw unverified();
+        // The person may never have seen the refusal that left this lock.
+        source = { ...source, datePreparation: { kind: "earlier-preparation-released", message: EARLIER_PREPARATION_RELEASED } };
       }
     }
     if (expectedSource && (source.sha256 !== expectedSource.sha256 || source.bindingFingerprint !== expectedSource.bindingFingerprint))
       throw new McpError(BaseErrorCode.CONFLICT, "The note changed before date preparation.");
     const originalFormat = requireNativeFormat ? await inspectNativeFrontmatter(this.delegate, source.content, source.bindingFingerprint) : undefined;
-    if (source.dateManagement?.managed === false) return { ...source, datePreparation: { kind: "outside-date-management" as const, message: "Note hors gestion des dates." } };
+    if (source.dateManagement?.managed === false) return { ...source, datePreparation: { kind: "outside-date-management" as const, message: ["Note hors gestion des dates.", source.datePreparation?.message].filter(Boolean).join(" ") } };
     const protection = effectiveAtomicWriteDateProtection(status);
     const datePlugins = status.protection?.frontmatterDateProperties;
     const datePluginsKnown = Array.isArray(datePlugins?.integrations) && Array.isArray(datePlugins.unsupportedIntegrations);
@@ -635,7 +641,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     const lineEndings = headerLines(source.content) && !headerLines(current.content) && prepared.datePreparation.lineEndingsNormalized !== true;
     const result = { ...current, ...(prepared.datePreparation?.kind === "date-manager-before-plan" ? { datePreparation: {
       kind: "date-manager-before-plan" as const, message: "Note datée par le gestionnaire de dates avant le plan." + (prepared.datePreparation.lineEndingsNormalized === true
-        ? " fins de ligne normalisées par Obsidian pendant la datation." : ""),
+        ? " fins de ligne normalisées par Obsidian pendant la datation." : "") + (source.datePreparation ? ` ${source.datePreparation.message}` : ""),
       ...(prepared.datePreparation.lineEndingsNormalized === true ? { lineEndingsNormalized: true as const } : {}),
       ...(baselineFormat?.normalized || lineEndings ? { frontmatterNormalization: { applied: true as const, reason: "date_preparation" as const, sourceSha256: source.sha256, preparedSha256: current.sha256,
         ...rewritten, ...(lineEndings ? { lineEndings: "LF" as const } : {}) } } : {})
@@ -730,7 +736,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
         { reasonCode: "date_preparation_fdm_pending" });
     }
     return new McpError(BaseErrorCode.CONFLICT,
-      "La préparation des dates n'a pas démarré (note modifiée entre-temps ou Bridge indisponible) ; rien n'a été modifié. Relisez la note puis relancez le plan.",
+      "La préparation des dates n'a pas démarré (note modifiée entre-temps, Bridge indisponible ou gestionnaire de dates en erreur) ; rien n'a été modifié. Relisez la note puis relancez le plan.",
       { reasonCode: "date_preparation_not_started" });
   }
 

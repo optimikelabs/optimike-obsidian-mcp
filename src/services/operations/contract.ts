@@ -59,7 +59,7 @@ export type OperationReceipt = {
     message: string;
     mutationMayHaveApplied: boolean;
   };
-  datePreparation?: { kind: "date-manager-before-plan" | "outside-date-management"; message: string; lineEndingsNormalized?: true;
+  datePreparation?: { kind: "date-manager-before-plan" | "outside-date-management" | "earlier-preparation-released"; message: string; lineEndingsNormalized?: true;
     frontmatterNormalization?: { applied: true; reason: "date_preparation"; sourceSha256: string; preparedSha256: string }
       & Partial<Omit<FrontmatterChange, "cause" | "plugins" | "removedComments">> };
   frontmatterFormat?: FrontmatterAssessment;

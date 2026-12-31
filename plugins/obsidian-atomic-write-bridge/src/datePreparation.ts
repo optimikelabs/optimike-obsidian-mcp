@@ -35,9 +35,12 @@ export function fdmHasPendingWork(plugin: any, path: string): boolean {
     return (queue instanceof Map || queue instanceof Set) && queue.has(path);
   });
 }
-/** Only a build that shows its running pass and its retries can prove that it is idle. */
+/** Only a build that keeps every queue in its known shape, by path, can prove that it is idle. */
 const fdmShowsItsWork = (plugin: any) =>
-  plugin?.processingFiles instanceof Set && plugin.modifyTimers instanceof Map;
+  FDM_PENDING_QUEUES.every((name) => {
+    const queue = plugin?.[name];
+    return (queue instanceof Map || queue instanceof Set) && [...queue.keys()].every((key) => typeof key === "string");
+  });
 /** FDM leaves a note alone for one minute after Obsidian Sync brought it. */
 const SYNC_SETTLE_MS = 60_000;
 const ARRIVAL_WAIT_MS = 5_000;
@@ -98,7 +101,7 @@ export function createDatePreparation(
   /** Whole second at which FDM is expected to accept the note again. */
   const arrivalRefusal = (plugin: any, file: unknown) => {
     const left = typeof plugin.settlesIn === "function" ? plugin.settlesIn(file) : 0;
-    const wait = left > 0 && left <= SYNC_SETTLE_MS ? left : SYNC_SETTLE_MS;
+    const wait = typeof left === "number" && left > 0 && left <= SYNC_SETTLE_MS ? left : SYNC_SETTLE_MS;
     return new DatePreparationArriving(Math.ceil((wallClock() + wait) / 1_000) * 1_000);
   };
   function envelope(content: string) {
@@ -240,13 +243,14 @@ export function createDatePreparation(
       // rules). Same bytes and nothing pending once the leaf is released: this
       // attempt changed nothing and never will.
       const provenUnchanged = async () => {
+        const idle = () => !disposed && fdmShowsItsWork(plugin) && !fdmHasPendingWork(plugin, file.path) &&
+          app.plugins.getPlugin("frontmatter-date-manager") === plugin;
         try {
           releaseLeaf();
-          if (disposed || !fdmShowsItsWork(plugin) || app.plugins.getPlugin("frontmatter-date-manager") !== plugin) return false;
           await sleep(STABLE_MS);
-          if (fdmHasPendingWork(plugin, file.path)) return false;
+          if (!idle()) return false;
           const content = await readNoteUtf8(app.vault, file);
-          return !fdmHasPendingWork(plugin, file.path) && sha256(content) === request.expectedSha256;
+          return idle() && sha256(content) === request.expectedSha256;
         } catch { return false; }
       };
       try {
