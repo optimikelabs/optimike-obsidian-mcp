@@ -31,6 +31,11 @@ export class ExclusiveNoteCreateFiles {
     }
     return path.join(current, parts.at(-1)!);
   }
+  hasParent(logical: string): boolean {
+    const filename = this.find(logical);
+    if (filename === undefined) return false;
+    try { return lstatSync(path.dirname(filename)).isDirectory(); } catch { return false; }
+  }
   /** For a creation: its parent folders must exist. */
   private location(logical: string): string {
     const filename = this.find(logical);

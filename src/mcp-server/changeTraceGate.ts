@@ -76,8 +76,8 @@ export function installChangeTraceGate(server: McpServer, recorder: UndoRecorder
   server.registerTool = ((name: string, configuration: unknown, callback: Callback) => {
     const role = vaultInstructionsToolRole(name);
     const family = role?.kind === "apply" ? role.family : undefined;
-    // An undo describes itself, step by step, through the writes it launches.
-    if ((role?.kind !== "direct" && !family && name !== "obsidian_undo_apply") || typeof callback !== "function")
+    // The undo tools only need the connection: an undo describes itself through the writes it launches.
+    if ((role?.kind !== "direct" && !family && !name.startsWith("obsidian_undo_")) || typeof callback !== "function")
       return register(name, configuration, callback);
     return register(name, configuration, async (...args: any[]) => {
       const reader = settings ? currentVaultInstructionsCall(settings, args[1]).reader.key : "process";
@@ -90,11 +90,11 @@ export function installChangeTraceGate(server: McpServer, recorder: UndoRecorder
         let result: any;
         try { result = await callback(...args); }
         catch (error) {
-          if (!reads && !trace.recorded && !(family && COVERED.has(family)) && outcomeOfFailure(error as never))
+          if (!reads && !trace.recorded && !name.startsWith("obsidian_undo_") && !(family && COVERED.has(family)) && outcomeOfFailure(error as never))
             recorder.other(family ?? name, pathsOf(params), "uncertain", reference);
           throw error;
         }
-        if (name === "obsidian_undo_apply" || (family && COVERED.has(family)) || trace.recorded) return result;
+        if (name.startsWith("obsidian_undo_") || (family && COVERED.has(family)) || trace.recorded) return result;
         if (reads) return result;
         const payload = payloadOf(result);
         const outcome = outcomeOf(result, payload);

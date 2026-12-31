@@ -1,0 +1,265 @@
+import { maskedLinksSha256 } from "./linkForms.js";
+import { MOVE_BATCH_PREFIX, RUN_PREFIXES, UNDO_CONTRACT_VERSION, UNDO_PREFIX, type RunView, type Step, type UndoReasonCode } from "./undoContract.js";
+import { isUnavailable, reasonOf, type UndoEngine } from "./undoEngine.js";
+import type { UndoRecorder } from "./undoRecorder.js";
+import { refuseUndo as refuse, type UndoFacts } from "./undoRefusal.js";
+import { RUN_PLAN_LIFETIME_MS, unchangedSince, UndoRunner } from "./undoRunner.js";
+import type { StoredChange, StoredRun, UndoStore } from "./undoStore.js";
+import { withoutDates } from "./undoText.js";
+
+/** An apply gives the hand back after this long; the same call resumes. */
+const APPLY_BUDGET_MS = 20_000;
+const RUN_REFERENCE = new RegExp(`^(${UNDO_PREFIX}|${MOVE_BATCH_PREFIX})([0-9a-f-]{36})$`, "u");
+
+const SETTINGS = {
+  edit: ["Allow note edits", "Autoriser les écritures atomiques"], create: ["Allow note creation", "Autoriser la création exclusive de notes"],
+  move: ["Allow note moves and renames", "Autoriser les déplacements natifs gouvernés"], delete: ["Allow note deletion", "Autoriser les suppressions gouvernées de notes"],
+} as const;
+type Grant = keyof typeof SETTINGS;
+function refusePermission(grant: Grant | "server"): never {
+  if (grant === "server") refuse("undo_permission_missing", { setting: "MCP_WRITE_MODE=full" },
+    "This server is not allowed to do this: moving, deleting or giving back a note needs MCP_WRITE_MODE=full. Ask the person.");
+  const [setting, french] = SETTINGS[grant];
+  refuse("undo_permission_missing", { setting },
+    `Undoing this needs the setting "${setting}" (in French: "${french}") of the Atomic Write Bridge plugin in Obsidian. Ask the person to turn it on.`);
+}
+
+type Capability = { bindingFingerprint?: unknown; enabled?: unknown; supported?: unknown; restore?: unknown } | undefined;
+const capability = (status: unknown, grant: Grant): Capability => {
+  const value = status as Record<string, any> | null;
+  if (grant === "edit") return value?.backend && { bindingFingerprint: value.backend.bindingFingerprint, enabled: value.backend.writeEnabled, supported: true };
+  return value?.[grant === "create" ? "noteCreate" : grant === "move" ? "nativeMove" : "noteDelete"];
+};
+
+export type UndoWarning = { code: "content_changed_since_move" | "incoming_links_will_break" | "links_repaired_not_exact" | "copy_stays_in_trash" | "file_dates_not_restored"; paths?: string[] };
+export type ChangeView = {
+  changeRef: string | null; kind: string; tool: string; paths: string[]; noteCount: number; at: string; thisConnection: boolean;
+  undo: { state: "kept" | "unavailable"; reasonCode?: string }; undoneBy: string | null; undoOf: string | null;
+};
+
+const pathsOf = (change: StoredChange) => [change.path, change.newPath, ...change.otherPaths].filter((path): path is string => path !== null);
+const unique = <T>(values: readonly T[]) => [...new Set(values)];
+
+/** Undo, redo and the list of changes. Reads the kept texts; every write goes through the runner. */
+export class UndoService {
+  readonly runner: UndoRunner;
+  constructor(private readonly recorder: UndoRecorder, private readonly engine: UndoEngine, private readonly now: () => number = Date.now) {
+    this.runner = new UndoRunner(() => recorder.store, engine, (path) => recorder.isDenied(path), now);
+  }
+  private get store(): UndoStore { return this.recorder.store; }
+
+  // --- Reading ----------------------------------------------------------------------------------------------------
+
+  /** The finished undo of a change that has not itself been undone since. */
+  private undoneBy(changeRef: string): StoredRun | undefined {
+    return this.store.runsOfChange(changeRef).find((run) => run.kind === "undo" && this.wrote(run) && !this.undoneBy(RUN_PREFIXES.undo + run.runId));
+  }
+  private wrote(run: StoredRun): boolean {
+    return run.state === "done" || this.store.changesOfRun(run.runId).some((change) => change.outcome === "committed");
+  }
+
+  list(input: { path?: string; limit?: number }, connection: string | undefined): { contractVersion: 1; changes: ChangeView[]; truncated: boolean; nextAction: string } {
+    const limit = input.limit ?? 10, views: ChangeView[] = [], seen = new Set<string>();
+    let truncated = false;
+    for (const change of this.store.changes()) {
+      if (change.outcome === "not_applied" || (change.runId !== null && seen.has(change.runId))) continue;
+      const run = change.runId === null ? undefined : this.store.getRun(change.runId);
+      if (run) seen.add(run.runId);
+      const members = run ? this.store.changesOfRun(run.runId).filter((item) => item.outcome !== "not_applied") : [change];
+      const paths = unique(members.flatMap(pathsOf));
+      if (paths.some((path) => this.recorder.isDenied(path)) || (input.path !== undefined && !paths.includes(input.path))) continue;
+      if (views.length === limit) { truncated = true; break; }
+      const changeRef = run ? RUN_PREFIXES[run.kind] + run.runId : change.changeRef;
+      const reasonCode = members.map((item) => this.unavailable(item)).find((reason) => reason !== undefined);
+      const undone = changeRef === null ? undefined : this.undoneBy(changeRef);
+      views.push({ changeRef: change.kind === "other" ? null : changeRef, kind: run ? run.kind === "undo" ? "undo" : "moves" : change.kind, tool: run ? "obsidian_undo" : change.tool,
+        paths: paths.slice(0, 20), noteCount: run ? unique(members.map((item) => item.path)).length : change.kind === "other" ? paths.length : 1,
+        at: new Date(change.at).toISOString(), thisConnection: connection !== undefined && members.some((item) => item.connection === connection),
+        undo: reasonCode ? { state: "unavailable", reasonCode } : { state: "kept" },
+        undoneBy: undone ? UNDO_PREFIX + undone.runId : null, undoOf: run?.changeRef ?? null });
+    }
+    const mine = views.filter((view) => view.thisConnection && view.undoneBy === null);
+    return { contractVersion: UNDO_CONTRACT_VERSION, changes: views, truncated, nextAction: views.length === 0 ? "none" : mine.length === 1 ? "obsidian_undo_plan" : "ask_person" };
+  }
+
+  private unavailable(change: StoredChange): string | undefined {
+    if (change.kind === "other") return "undo_not_recorded";
+    if (change.kind === "create" || change.kind === "move") return undefined;
+    return change.unavailableReason ?? (this.store.imagePaths(change.operationId).length === 0 ? "undo_text_expired" : undefined);
+  }
+
+  private runId(planRef: string): string {
+    const match = RUN_REFERENCE.exec(planRef);
+    return match?.[1] === UNDO_PREFIX ? match[2] : refuse("undo_plan_unavailable");
+  }
+  view(planRef: string): Promise<RunView> { return this.runner.view(this.runId(planRef)); }
+  apply(planRef: string, key: string): Promise<RunView> { return this.runner.run(this.runId(planRef), key, APPLY_BUDGET_MS); }
+
+  // --- Preview ----------------------------------------------------------------------------------------------------
+
+  async plan(changeRef: string, key: string) {
+    const known = this.runner.existing("undo", key, changeRef);
+    if (known) {
+      if (known.state === "planned" && this.now() - known.createdAt > RUN_PLAN_LIFETIME_MS) return refuse("undo_plan_unavailable");
+      return this.preview(this.runner.viewOf(known), [], known.createdAt);
+    }
+    const changes = this.changesOf(changeRef);
+    const undone = this.undoneBy(changeRef);
+    if (undone) refuse("undo_already_undone", { redoRef: UNDO_PREFIX + undone.runId });
+
+    let status: unknown;
+    try { status = await this.engine.status(); } catch { return refuse("undo_requires_obsidian"); }
+    const warnings: UndoWarning[] = [];
+    let steps: Step[];
+    try {
+      const applied: StoredChange[] = [];
+      for (const change of changes) if (await this.wasApplied(change)) applied.push(change);
+      if (applied.length === 0) refuse("undo_not_applied");
+      steps = await this.steps(applied, status, warnings);
+    } catch (error) {
+      if (isUnavailable(error) && !reasonOf(error)?.startsWith("undo_")) return refuse("undo_requires_obsidian");
+      throw error;
+    }
+    return this.preview(this.runner.seal("undo", key, steps, changeRef), warnings, this.now());
+  }
+
+  private preview(view: RunView, warnings: UndoWarning[], createdAt: number) {
+    return { ...view, warnings, affectedPaths: unique(view.steps.flatMap((step) => step.newPath ? [step.path, step.newPath] : [step.path])),
+      expiresAt: new Date(createdAt + RUN_PLAN_LIFETIME_MS).toISOString(), nextAction: view.nextAction === "apply" ? "obsidian_undo_apply" : view.nextAction };
+  }
+
+  private changesOf(changeRef: string): StoredChange[] {
+    const run = RUN_REFERENCE.exec(changeRef);
+    let changes: StoredChange[];
+    if (run) {
+      const stored = this.store.getRun(run[2]);
+      if (!stored || RUN_PREFIXES[stored.kind] !== run[1]) refuse("undo_not_recorded");
+      changes = this.store.changesOfRun(run[2]);
+      if (changes.length === 0) refuse("undo_not_applied");
+    } else {
+      const change = this.store.getChange(changeRef.slice(changeRef.lastIndexOf(":") + 1)) ?? this.store.getChange(changeRef);
+      if (!change || change.changeRef !== changeRef || change.kind === "other") refuse("undo_not_recorded", change ? { tool: change.tool } : {});
+      changes = [change!];
+    }
+    if (changes.flatMap(pathsOf).some((path) => this.recorder.isDenied(path))) refuse("undo_not_recorded");
+    return changes;
+  }
+
+  private async wasApplied(change: StoredChange): Promise<boolean> {
+    if (change.outcome === "committed") return true;
+    if (change.outcome === "not_applied") return false;
+    let outcome: string | null = null, phase = "";
+    try { ({ outcome, phase } = await this.engine.operationStatus(change.changeRef!)); } catch { /* The note itself may answer. */ }
+    if (outcome === "committed") return true;
+    if (["rejected", "conflict", "failed", "expired"].includes(outcome ?? "") || phase === "planned") return false;
+    if (change.kind === "edit" || change.kind === "create") {
+      const now = await this.engine.read(change.path!);
+      const kept = this.store.imageText(change.operationId, change.path!);
+      const undated = (text: string) => withoutDates(text, change.dateKeys);
+      if (now && unchangedSince(now.content, change) && now.content !== kept) return true;
+      // Written or not, someone wrote after it: the text of the note is theirs.
+      if (now && (kept === undefined || undated(now.content) !== undated(kept))) refuse("undo_note_changed", this.laterChanges([change.path!], change.seq));
+    }
+    return refuse("undo_origin_uncertain", { statusTool: `${change.tool}_status`, planRef: change.changeRef! });
+  }
+
+  /** Our changes made after `seq` on the same note, newest first: what to undo before. */
+  private laterChanges(paths: readonly string[], seq: number): UndoFacts {
+    const found: string[] = [];
+    for (const change of this.store.changes()) {
+      if (change.seq <= seq || found.length >= 10) break;
+      if (change.outcome === "not_applied" || !pathsOf(change).some((path) => paths.includes(path))) continue;
+      const run = change.runId === null ? undefined : this.store.getRun(change.runId);
+      const reference = run ? RUN_PREFIXES[run.kind] + run.runId : change.changeRef ?? change.tool;
+      if (!found.includes(reference) && !this.undoneBy(reference)) found.push(reference);
+    }
+    return found.length ? { laterChanges: found } : {};
+  }
+
+  private granted(status: unknown, grant: Grant, change: StoredChange): void {
+    // The change kept the vault it was made in, as its own operation family names it.
+    const sealed = capability(status, change.kind === "other" ? "edit" : change.kind);
+    if (sealed?.bindingFingerprint !== change.binding) refuse("undo_not_recorded", {}, "This change was made in another vault. Open that vault in Obsidian.");
+    const needed = capability(status, grant);
+    if (needed?.supported !== true) refuse("undo_bridge_update_required", {}, "This Atomic Write Bridge cannot do this. Ask the person to update it in Obsidian.");
+    if (needed.enabled !== true) refusePermission(grant);
+  }
+
+  /**
+   * Moves first, newest first; then each remaining note gets the oldest text kept in the group. A note seen by a move
+   * is judged by the rule of links, the others must be exactly as their change left them.
+   */
+  private async steps(changes: readonly StoredChange[], status: unknown, warnings: UndoWarning[]): Promise<Step[]> {
+    const steps: Step[] = [], last = Math.max(...changes.map((change) => change.seq));
+    const moves = changes.filter((change) => change.kind === "move").reverse();
+    const texts = new Map<string, Step>();
+    for (const change of changes) if (change.kind === "move")
+      for (const image of this.store.imagePaths(change.operationId)) if (!texts.has(image.path)) texts.set(image.path, { type: "restore_text", path: image.path, operationId: change.operationId });
+
+    for (const [index, change] of moves.entries()) {
+      this.granted(status, "move", change);
+      const from = change.newPath!, to = change.path!;
+      const maskedSha256 = await this.runner.sealMove(from);
+      if (maskedSha256 === undefined) refuse("undo_note_missing", this.laterChanges([from], last));
+      const taken = await this.engine.read(to);
+      if (taken && !moves.slice(0, index).some((earlier) => earlier.newPath === to)) refuse("undo_path_taken", { path: to });
+      const kept = this.store.imageText(change.operationId, to);
+      if (kept === undefined) warnings.push({ code: "links_repaired_not_exact" });
+      else if (maskedLinksSha256(withoutDates(kept, change.dateKeys)) !== await this.runner.sealMove(from)) warnings.push({ code: "content_changed_since_move", paths: [from] });
+      if (index === 0) await this.checkMove(from, to, change);
+      steps.push({ type: "move", from, to, maskedSha256: maskedSha256! });
+    }
+    if (moves.length) { this.granted(status, "edit", { ...moves[0], kind: "move" }); steps.push(...texts.values()); }
+
+    for (const change of [...changes].reverse()) {
+      const path = change.path!, missing = this.unavailable(change) as UndoReasonCode | undefined;
+      if (change.kind === "move" || (change.kind === "edit" && texts.has(path))) continue;
+      if (missing) refuse(missing);
+      const now = await this.engine.read(path);
+      if (change.kind === "delete") {
+        this.granted(status, "create", change);
+        if (capability(status, "create")?.restore !== true) refuse("undo_bridge_update_required");
+        if (now) refuse("undo_path_taken", { path });
+        await this.checkRecreate(path);
+        steps.push({ type: "recreate", path, operationId: change.operationId });
+        warnings.push({ code: "file_dates_not_restored", paths: [path] }, { code: "copy_stays_in_trash", paths: [path] });
+        continue;
+      }
+      this.granted(status, change.kind === "create" ? "delete" : "edit", change);
+      if (!now) refuse("undo_note_missing", this.laterChanges([path], last));
+      if (!unchangedSince(now!.content, change)) refuse("undo_note_changed", this.laterChanges([path], last));
+      if (change.kind === "create") {
+        const { backlinks } = await this.checkTrash(path);
+        if (backlinks.length) warnings.push({ code: "incoming_links_will_break", paths: backlinks.filter((item) => !this.recorder.isDenied(item)) });
+        warnings.push({ code: "copy_stays_in_trash", paths: [path] });
+        steps.push({ type: "trash", path, operationId: change.operationId });
+      } else steps.push({ type: "restore_text", path, operationId: change.operationId });
+    }
+    return steps;
+  }
+
+  private async checkMove(from: string, to: string, change: StoredChange): Promise<void> {
+    try { await this.engine.checkMove(from, to); }
+    catch (error) { this.bridgeRefusal(error, "move", to, change); }
+  }
+  private async checkTrash(path: string): Promise<{ backlinks: string[] }> {
+    try { return await this.engine.checkTrash(path); }
+    catch (error) { return this.bridgeRefusal(error, "delete", path); }
+  }
+  private async checkRecreate(path: string): Promise<void> {
+    try { await this.engine.checkRecreate(path); }
+    catch (error) {
+      if (reasonOf(error) === "note_create_parent_missing") refuse("undo_folder_missing", { folder: path.split("/").slice(0, -1).join("/") });
+      if (reasonOf(error) === "note_name_case_collision" || reasonOf(error) === "note_create_target_exists") refuse("undo_path_taken", { path });
+      this.bridgeRefusal(error, "create", path);
+    }
+  }
+  private bridgeRefusal(error: unknown, grant: Grant, path: string, change?: StoredChange): never {
+    const reason = reasonOf(error);
+    if (reason?.startsWith("write_")) refusePermission("server");
+    if (reason === "move_bridge_grant_disabled" || reason === "delete_bridge_grant_disabled" || reason === "note_delete_disabled") refusePermission(grant);
+    // The path itself was read free just before: what is left is its folder, or a name that differs only by case.
+    if (reason === "move_destination_not_free") refuse("undo_folder_missing", { path, ...(change ? { folder: path.split("/").slice(0, -1).join("/") } : {}) });
+    throw error;
+  }
+}

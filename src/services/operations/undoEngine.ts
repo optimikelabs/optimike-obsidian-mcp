@@ -1,0 +1,56 @@
+import type { ObsidianRestApiService } from "../obsidianRestAPI/service.js";
+import { requestContextService } from "../../utils/index.js";
+import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+
+/** What undo needs from the governed operations: each one keeps its own plan, checks, journal and proof. */
+export type UndoReceipt = {
+  planRef: string;
+  phase: string;
+  outcome: string | null;
+  refusal?: { reasonCode: string };
+  postflight?: { status?: string } | null;
+  graph_postflight?: string;
+};
+export type NoteText = { content: string; sha256: string };
+export type UndoOperation = {
+  plan(key: string): Promise<UndoReceipt>;
+  apply(planRef: string, key: string): Promise<UndoReceipt>;
+};
+export interface UndoEngine {
+  /** Bridge status; throws when Obsidian does not answer. */
+  status(): Promise<unknown>;
+  dateKeys(status: unknown): string[];
+  /** `undefined` when no note is at this path. */
+  read(path: string): Promise<NoteText | undefined>;
+  restoreText(input: { path: string; text: string; expectedSha256: string }): UndoOperation;
+  move(from: string, to: string): UndoOperation;
+  trash(path: string): UndoOperation;
+  recreate(path: string, text: string, dateKeys: readonly string[]): UndoOperation;
+  /** Status of any operation of the four families, reconciled with Obsidian. */
+  operationStatus(planRef: string): Promise<UndoReceipt>;
+  /** True once the Bridge proved that no attempt of this uncertain operation had or will have an effect. */
+  proveAbsent(planRef: string): Promise<boolean>;
+  /** Read-only checks of Obsidian itself. Throw its refusal. */
+  checkMove(from: string, to: string): Promise<{ paths: string[] }>;
+  checkRecreate(path: string): Promise<void>;
+  checkTrash(path: string): Promise<{ backlinks: string[] }>;
+  /** The note each link path leads to from `source`; `undefined` when this Bridge cannot tell. */
+  resolveLinks(source: string, links: readonly string[]): Promise<Array<string | null> | undefined>;
+}
+
+export const reasonOf = (error: unknown): string | undefined => {
+  const reason = error instanceof McpError ? error.details?.reasonCode ?? error.details?.reason : undefined;
+  return typeof reason === "string" ? reason : undefined;
+};
+export const isUnavailable = (error: unknown): boolean => error instanceof McpError &&
+  [BaseErrorCode.SERVICE_UNAVAILABLE, BaseErrorCode.TIMEOUT].includes(error.code);
+
+/** Asks the Bridge, when it offers it, how Obsidian resolves links written in a note. */
+export async function resolveLinksThroughBridge(rest: ObsidianRestApiService, status: unknown, source: string,
+  links: readonly string[]): Promise<Array<string | null> | undefined> {
+  if ((status as { noteLinks?: { resolve?: unknown } } | null)?.noteLinks?.resolve !== true || links.length > 200) return undefined;
+  const answer = await rest.resolveNoteLinks({ contractVersion: 1, path: source, links: [...links] },
+    requestContextService.createRequestContext({ operation: "ResolveNoteLinks" })) as { path?: unknown; targets?: unknown };
+  return answer?.path === source && Array.isArray(answer.targets) && answer.targets.length === links.length &&
+    answer.targets.every((target) => target === null || typeof target === "string") ? answer.targets : undefined;
+}

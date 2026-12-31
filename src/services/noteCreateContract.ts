@@ -18,6 +18,8 @@ export type NoteCreatePreflight = {
 export type NoteCreateApply = {
   contractVersion: 1; operationId: string; path: string; content: string;
   contentSha256: string; bindingFingerprint: string; policyDigest: string;
+  /** Gives back a note this server deleted: its exact text and name are accepted as they were, without a date policy. */
+  restore?: true;
   /** Effect fence token recorded by the MCP journal before dispatch. */
   fence?: { contractVersion: 1; epoch: string; attemptId: string };
 };
@@ -64,6 +66,9 @@ export function validateNoteCreate(path: string, content: string, policy: NoteCr
     throw new Error("create_dates_require_frontmatter_envelope");
   }
 }
+
+/** The policy of a restore: the exact text is written, whatever a date plugin adds afterwards. */
+export const RESTORE_POLICY: NoteCreatePolicy = { version: 1, utcOffsetMinutes: 0, fields: [] };
 
 /** Reuses the existing single-field timestamp verifier; no arbitrary YAML normalization. */
 export function observeCreateContent(expected: string, observed: string, policy: NoteCreatePolicy,

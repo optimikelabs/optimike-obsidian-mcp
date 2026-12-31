@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import type { App } from "obsidian";
 import { nativeNotePath } from "../../../src/services/nativeNoteMoveContract.js";
 import { assertNoteName, NoteNameError, noteNameFixedHint } from "../../../src/services/noteNameRules.js";
-import { createPolicyDigest, noteCreateHash, validateNoteCreate, type NoteCreateApply } from "../../../src/services/noteCreateContract.js";
+import { createPolicyDigest, noteCreateHash, RESTORE_POLICY, validateNoteCreate, type NoteCreateApply } from "../../../src/services/noteCreateContract.js";
 import { ExclusiveNoteCreateFiles, NoteCreateExists } from "./exclusiveNoteCreate.js";
 import { noteCreateDatePolicy } from "./noteCreatePolicy.js";
 import { EffectFenceRefused, parseEffectFenceToken, type EffectFenceToken } from "./effectFence.js";
@@ -24,11 +24,13 @@ export function createNoteCreateRoutes(app: App, options: {
   if (!root) return undefined;
   const files = new ExclusiveNoteCreateFiles(root);
   const bindingFingerprint = noteCreateHash(options.binding() + "\0exclusive-note-create\0" + realpathSync(root));
-  function preflight(path: string) {
+  function preflight(path: string, restore = false) {
     // A creation is a NEW name: shared cross-platform rule (status/inspect stay lenient for legacy names).
-    assertNoteName(path);
+    // A restore gives back a note under the name it had.
+    if (!restore) assertNoteName(path);
     if (!options.enabled()) throw new Error("note_creates_disabled");
-    const policy = noteCreateDatePolicy(app), policyDigest = createPolicyDigest(policy);
+    if (restore && !files.hasParent(path)) throw new Error("note_create_parent_missing");
+    const policy = restore ? RESTORE_POLICY : noteCreateDatePolicy(app), policyDigest = createPolicyDigest(policy);
     if (files.hasFoldedSibling(path)) throw new NoteNameError({ reasonCode: "note_name_case_collision", hint: noteNameFixedHint("note_name_case_collision") });
     if (app.vault.getAbstractFileByPath(path) || files.inspect(path).exists) throw new NoteCreateExists();
     return { contractVersion: 1 as const, path, bindingFingerprint, absent: true as const, enabled: true as const, policy, policyDigest };
@@ -45,8 +47,8 @@ export function createNoteCreateRoutes(app: App, options: {
     let dispatched = false;
     let settleEffect: (() => void) | undefined;
     try {
-      const current = preflight(request.path);
-      validateNoteCreate(request.path, request.content, current.policy);
+      const current = preflight(request.path, request.restore);
+      if (!request.restore) validateNoteCreate(request.path, request.content, current.policy);
       if (current.bindingFingerprint !== request.bindingFingerprint || current.policyDigest !== request.policyDigest ||
           noteCreateHash(request.content) !== request.contentSha256) throw new Error("create_precondition_changed");
       // This is the only effect point. O_EXCL, not a read-then-overwriting REST PUT, fences collisions.
@@ -71,16 +73,19 @@ export function createNoteCreateRoutes(app: App, options: {
         const reasonCode = error instanceof NoteNameError ? error.violation.reasonCode
           : error instanceof NoteCreateExists ? "note_create_target_exists"
           : known === "note_creates_disabled" ? "note_create_disabled"
+          : known === "note_create_parent_missing" ? known
           : (known === "invalid_create_request" || known === "invalid_note_path") ? "note_create_request_invalid" : "note_create_failed";
-        const status = error instanceof NoteNameError ? 400 : reasonCode === "note_create_target_exists" ? 409 : reasonCode === "note_create_disabled" ? 403 : reasonCode === "note_create_request_invalid" ? 400 : 500;
+        const status = error instanceof NoteNameError ? 400 : reasonCode === "note_create_target_exists" || reasonCode === "note_create_parent_missing" ? 409 : reasonCode === "note_create_disabled" ? 403 : reasonCode === "note_create_request_invalid" ? 400 : 500;
         res.status(status).json({ ok: false, contractVersion: 1, retryable: false,
           error: { code: "note_create_rejected", reasonCode, message: "The note creation request could not be admitted or observed." } });
       }
     });
-    install("/preflight", value => { const r = body(value, ["contractVersion", "path"]); return preflight(nativeNotePath(r.path)); });
+    /** `restore` is only ever `true`; any other value is an unknown field. */
+    const restoring = (value: unknown) => (value as Record<string, unknown> | null)?.restore === true ? ["restore"] : [];
+    install("/preflight", value => { const r = body(value, ["contractVersion", "path", ...restoring(value)]); return preflight(nativeNotePath(r.path), r.restore === true); });
     install("/inspect", value => { const r = body(value, ["contractVersion", "path"]); return inspect(nativeNotePath(r.path)); });
     install("/apply", value => {
-      const keys = ["contractVersion", "operationId", "path", "content", "contentSha256", "bindingFingerprint", "policyDigest"];
+      const keys = ["contractVersion", "operationId", "path", "content", "contentSha256", "bindingFingerprint", "policyDigest", ...restoring(value)];
       const fenced = !!value && typeof value === "object" && (value as Record<string, unknown>).fence !== undefined;
       const r = body(value, fenced ? [...keys, "fence"] : keys);
       if (fenced) {
@@ -94,6 +99,6 @@ export function createNoteCreateRoutes(app: App, options: {
       return apply(r as unknown as NoteCreateApply & { fence?: EffectFenceToken });
     });
   }
-  return { mount, capabilities: () => ({ supported: true, enabled: options.enabled(), exclusiveCreate: true, bindingFingerprint,
+  return { mount, capabilities: () => ({ supported: true, enabled: options.enabled(), exclusiveCreate: true, restore: true, bindingFingerprint,
     indexing: "eventual_vault_watcher", automaticDatePolicy: "qualified_fields_only" }) };
 }

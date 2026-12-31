@@ -9,6 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { nativeFormatFixture } from "../fixtures/native-frontmatter-format.mjs";
 import { isolatedStateDirectory, isolatedStateEnv } from "./isolated-state.mjs";
+import { EffectFence, EffectFenceRefused } from "../../plugins/obsidian-atomic-write-bridge/src/effectFence.ts";
 const { sealNativeMove, nativeGraphDigest } = await import("../../dist/services/nativeNoteMoveContract.js");
 const { sealNoteDelete } = await import("../../dist/services/noteDeleteContract.js");
 const { createPolicyDigest } = await import("../../dist/services/noteCreateContract.js");
@@ -32,7 +33,8 @@ export class UndoVault {
   dates = undefined;
   tick = 0;
   receipts = new Map();
-  /** Hooks awaited around each effect: `(route, body) => void`; `drop` in `after` loses the reply. */
+  fence = new EffectFence({ requireFence: () => false });
+  /** Hooks awaited around each effect: `(route, body) => void`; `drop` cuts the connection, before or after it. */
   before = undefined;
   after = undefined;
   effects = [];
@@ -112,9 +114,9 @@ export class UndoVault {
     return { ok: true, contractVersion: 1, plugin: { id: "obsidian-atomic-write-bridge", version: this.bridgeVersion },
       frontmatterFormat: { contractVersion: 1, supported: true },
       backend: { kind: "obsidian-vault-process", bindingFingerprint: this.binding, atomicCas: true, writeEnabled: this.allow.edit },
-      limits: { markdownOnly: true },
+      limits: { markdownOnly: true }, effectFence: this.fence.capability(), ...(this.oldBridge ? {} : { noteLinks: { resolve: true } }),
       noteCreate: { supported: true, enabled: this.allow.create, exclusiveCreate: true, bindingFingerprint: createBinding, ...(this.oldBridge ? {} : { restore: true }) },
-      nativeNoteMove: { supported: true, enabled: this.allow.move, bindingFingerprint: sha256(this.binding + "move") },
+      nativeMove: { supported: true, enabled: this.allow.move, bindingFingerprint: sha256(this.binding + "move") },
       noteDelete: { supported: true, enabled: this.allow.delete, bindingFingerprint: sha256(this.binding + "delete") },
       ...(this.dates ? {
         protection: { contractVersion: 1, frontmatterDateProperties: { integrations: [{ pluginId: "update-time-on-edit", modifiedPropertyName: this.dates.modified,
@@ -124,8 +126,12 @@ export class UndoVault {
   }
 
   async effect(route, body, work) {
-    await this.before?.(route, body);
-    const result = work();
+    if (await this.before?.(route, body) === "drop") return "drop";
+    let settle;
+    try { settle = this.fence.enter(body?.fence); }
+    catch (error) { if (error instanceof EffectFenceRefused) refuse(409, "effect_fence_refused"); throw error; }
+    let result;
+    try { result = work(); } finally { settle(); }
     this.effects.push({ route, body });
     if (await this.after?.(route, body) === "drop") return "drop";
     return result;
@@ -151,11 +157,14 @@ export class UndoVault {
       return { ok: true, contractVersion: 1, path: body.path, beforeSha256: body.expectedSha256, afterSha256: sha256(body.nextContent),
         size: Buffer.byteLength(body.nextContent), bindingFingerprint: this.binding };
     });
-    if (route === "/notes/links/resolve") return { ok: true, contractVersion: 1, path: body.path, targets: body.links.map((link) => this.resolve(link)) };
+    if (route === "/effect-fence/resolve") return { ok: true, contractVersion: 1, bindingFingerprint: this.binding, epoch: this.fence.epoch, mode: body.mode,
+      results: body.attempts.map((attempt) => ({ ...attempt, ...this.fence.resolve(attempt, body.mode) })), ...(body.includeLegacy ? { legacy: this.fence.legacy() } : {}) };
+    if (route === "/notes/links/resolve" && !this.oldBridge) return { ok: true, contractVersion: 1, path: body.path, targets: body.links.map((link) => this.resolve(link)) };
     if (route === "/note-create/preflight") {
       if (!this.allow.create) refuse(403, "note_create_disabled");
+      if (body.restore && this.oldBridge) refuse(400, "note_create_request_invalid");
       if (this.notes.has(body.path)) refuse(409, "note_create_target_exists");
-      if (!this.folders.has(body.path.split("/").slice(0, -1).join("/"))) refuse(500, "note_create_failed");
+      if (!this.folders.has(body.path.split("/").slice(0, -1).join("/"))) refuse(body.restore ? 409 : 500, body.restore ? "note_create_parent_missing" : "note_create_failed");
       const fields = this.dates && !body.restore ? [{ pluginId: "update-time-on-edit", propertyName: this.dates.modified, role: "modified", delayMs: 50 }] : [];
       const policy = { version: 1, utcOffsetMinutes: 0, fields };
       return { contractVersion: 1, path: body.path, bindingFingerprint: sha256(this.binding + "create"), absent: true, enabled: true, policy, policyDigest: createPolicyDigest(policy) };
@@ -274,7 +283,7 @@ export async function startServer(vault, { name = "undo", env = {}, entry = path
   let stderr = "";
   transport.stderr?.on("data", (chunk) => { stderr += chunk; });
   const client = new Client({ name: "undo-test", version: "1.0.0" });
-  await client.connect(transport);
+  try { await client.connect(transport); } catch (error) { throw new Error(`The server did not start: ${stderr.slice(-2000)}`, { cause: error }); }
   const call = async (tool, args) => {
     const result = await client.callTool({ name: tool, arguments: args });
     const text = result.content?.[0]?.text ?? "";
