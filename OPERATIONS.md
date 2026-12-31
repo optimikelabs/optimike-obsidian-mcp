@@ -163,7 +163,94 @@ The guard applies in `pull-only` mode too: there `ob` deletes nothing remotely, 
 
 To resume deliberately after checking the vault content (a restore or a disk migration), run the producer once by hand with `--accept-vault-root`. It accepts the current folder as the new reference and never lifts `vault_missing_synced_files`. Never put this option in a service or timer. To rebuild a vault from the remote, reset the `ob` state instead (`ob sync-unlink`, then `ob sync-setup`): the next pass is a first start that downloads instead of deleting. A local move of half the listed notes or more is refused the same way: make such moves from a client that syncs normally, not in the server copy.
 
+To be told by e-mail when a pass is refused or when the producer stops, see [Being told that Sync is blocked or stopped](#being-told-that-sync-is-blocked-or-stopped).
+
 Not covered: local deletions below the threshold (by design, an ordinary deletion is synced); a recreated volume whose sub-mounts hold half the listed notes or more, when the receipt is lost too; a vault whose `ob` state lists no note (attachments only), emptied in place; a change between the check and the start of `ob`; a file system without creation time that reuses inodes for a recreated folder; another `ob` version than 0.0.14, whose state location, `server_files` format and deletion rule must be checked first. After an upgrade, the folder identity is recorded at the first successful pass.
+
+#### Copy changed only by the server
+
+For a vault copy without Obsidian, where only this server creates and changes notes and `ob` syncs both ways, add `--server-copy` to the producer command. The ordinary guard lets a pass start while fewer than half of its sampled notes are missing. This one allows none, because the server never deletes or renames a note.
+
+```text
+ob sync-config --path <absolute-vault> --mode bidirectional --conflict-strategy conflict
+node scripts/obsidian-sync-heartbeat.mjs --vault <absolute-vault> --heartbeat <absolute-receipt-file> --ob-cli <absolute-cli-entrypoint> --server-copy
+```
+
+The receipt becomes `running` before the copy is read, so the server refuses new writes during the check and the pass. The producer then takes and releases the server's write lock, so that a write already admitted ends first. It shares that lock only when it runs with the same system account, home folder and vault path as the server. Then it compares every file on disk with `state.db`, using the same filters as `ob` (attachment types, settings, excluded folders). Refusals work as above, with these codes. Output and receipt hold counts, never a path.
+
+| `refusal` | Meaning | Way out |
+| --- | --- | --- |
+| `server_copy_missing_files` | At least one file or folder that `ob` would delete on the server is missing, or a file and a folder have the same name here and on the server, even if the server's one is only announced. No option accepts it. | Put the missing files back, or repair the copy (below). |
+| `server_copy_too_many_changes` | Too many changed files (more than `--max-changes`, 5 by default) or too many new files (more than `--max-new-files`, 50 by default). Only the content counts, not the dates. | If these files are expected, run once by hand with `--accept-changes <number>`, the exact total of both that the refusal shows. Otherwise repair the copy. |
+| `server_copy_diverged_file` | A file matches neither the version before nor the one the server announced, and `ob` would send it over that one. It was changed on both sides, or its download was cut. No option accepts it. | Repair the copy. This file may be the only version of its text: do not delete it. |
+| `server_copy_name_collision` | Two files or folders have names that `ob` reads as one: only the kind of space or the form of the accents differs. `ob` would see one of them and delete the content of the other on the server. Excluded folders are checked too. | Repair the copy. |
+| `server_copy_link` | The part of the vault that `ob` reads, excluded folders included, holds a link (symbolic link or junction), even an internal or broken one. `ob` can write through it, even out of the vault: on a disk that ignores case, a note sent as `private/a.md` goes through an excluded `Private`. | Move the link out of the vault, and leave its target alone. If a real file or folder must exist there, copy it in. |
+| `server_copy_ob_running` | The exclusive lock of `state.db` could not be taken, usually because an `ob` still runs without its launcher. | Wait for its end, or stop it. The next pass checks again. |
+| `server_copy_incomplete` | No complete pass with `--server-copy` is known for this state: the first download was cut, or the passes before did not have this guard. Nothing tells what is missing, even if the receipt says `ok`. No option accepts it. | Repair the copy, only once. |
+| `server_copy_write_in_progress` | A server write still holds the lock after 10 seconds. | Nothing to do if the next pass starts. Otherwise read the status of the last operation and finish its recovery. |
+| `server_copy_conflict_strategy` | `ob` merges conflicts instead of keeping both versions. | `ob sync-config --path <absolute-vault> --conflict-strategy conflict` |
+| `server_copy_conflict_stopped` | `ob` was about to send the version from here over another one, without a conflict copy, and was killed. Either it could not read one of the two versions (`Merge failed`). Or it set aside a change from elsewhere (`Rejected server change`): a folder and a file with the same name, a file other than a note changed on both sides, a note changed here and deleted elsewhere. Or it was sending a file that also changed elsewhere since the pass began. Every later `--server-copy` pass is refused: `ob` believes it received the other version. Only a successful `--fresh-copy` pass lifts this refusal. | Repair the copy. The text from here stays in the aside folder, and `ob` downloads the server's version. |
+| `server_copy_not_fresh` | `--fresh-copy` was asked, but the mode is not `bidirectional`, `state.db` (or `-wal`, `-shm`) is still there, or a synced file or folder is left in the vault. The refusal says which. | Set the mode back to `bidirectional`, or do step 2 of the repair again with a new aside folder. |
+| `server_copy_deletion_stopped` | `ob` started to delete a file or folder on the server during the pass, and was killed. One deletion may already have left. | Look at the deleted files in Obsidian on another device and restore what is missing. The next pass checks the copy again. |
+
+`vault_root_changed`, `vault_unreadable` and `sync_state_unknown` keep their meaning.
+
+A pass succeeds only when `ob` prints `Fully synced` and exits with code 0. An `ob` stopped by a signal exits with 0 too: the receipt then becomes `error`, without `refusal`.
+
+**Choose the two limits.** A file is new when `state.db` exists and the server never had that path, according to `server_files` and `pending_files`. It replaces nothing, so `--max-new-files` is larger. Everything else counts in `--max-changes`, which is therefore also the number of earlier versions that can leave in one pass. Without `state.db`, everything counts as a change.
+
+The server writes only while the receipt is `ok` and the last success is recent enough, so its new writes pile up only between two passes. But a successful pass does not always bring the counts back to zero: a file that `ob` does not send, for example one that is too large, counts again at every pass. For each limit, take the largest number of notes the server can change or create in one interval, plus these known differences. Shorten the interval before you raise `--max-changes`.
+
+**Space the passes.** Leave at least 60 seconds between the end of a pass and the start of the next one. The name of a conflict copy gives the time to the minute: a second conflict on the same note in the same minute would overwrite the first copy. `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` must then exceed this interval plus the duration of a pass; 60 would be too short. After a transfer of a few megabytes, `ob` can stay open for 60 more seconds: count them in the duration.
+
+**Attachments that are too large.** `ob` never sends a file above the size limit of the account, and its state does not say so. Such a file counts at every pass, as new or as a change, even after `--accept-changes`. Keep it outside the vault, or exclude its folder from Sync.
+
+**After a pass that was cut.** When `ob` has treated one version of a note, it forgets all those that wait for this note, even a newer one. If it is stopped at that point, it never asks for it again, and the next change made here is sent over it. So after each complete pass, the producer notes in `state.db` (`meta`, key `server_copy_cursor`, which `ob` ignores) how far `ob` had read the server's announcements. After any other pass, it puts `ob` back there (key `version`), and the server announces again all that followed. It changes nothing else in this state, and only with its exclusive lock. This lock does not replace the rule of one producer at a time. The mark goes with `state.db`: losing the receipt does not erase it.
+
+During this catch-up, a note can go back to an earlier version for a moment. If another program changed a note since the cut, or if a download was cut in the middle, one conflict copy too many can remain, or a `server_copy_conflict_stopped` stop.
+
+After a cut, do not run a pass without the option, and keep the server's writes suspended until a `--server-copy` pass succeeds. An ordinary pass that succeeds lets writes start again without having found the forgotten version. If a change was already sent that way, going back does not undo it: compare the note with its Sync history, for as long as the account keeps it.
+
+**Stop the producer.** If the producer is killed, `ob` can finish its pass unwatched. The service that runs it must stop its whole process group: `KillMode=control-group` for systemd (the default), no `AbandonProcessGroup` for launchd, or stopping the container. Then check, where it runs, that `pgrep -af "sync --path"` shows nothing. If the producer was killed during a pass, also look at that time in `sync.log`, next to `state.db`, for `Merge failed`, `Rejected server change`, or a `Push:` line and an `Uploading file` line for the same file. The receipt could not record it. If one of the three is there, repair the copy before you start again.
+
+**Repair the copy.** This is a first installation in the same folder: `ob` forgets its earlier state, downloads everything and has nothing to delete on the server. Its configuration stays, so it asks for no password.
+
+1. Stop the timer and the server, then check that no `ob` is running (above).
+2. Set aside the content of the vault and `state.db`, with its `-wal` and `-shm` files, in a new folder outside any sync, at every attempt. Keep the vault folder itself. The state is in `~/.config/obsidian-headless/sync/<vault-id>` on Linux (or under `$XDG_CONFIG_HOME`), and in `~/.obsidian-headless/sync/<vault-id>` elsewhere; `ob sync-status --path <absolute-vault>` shows the id. Do not move `config.json`.
+
+   ```text
+   mkdir <aside> <aside>/vault <aside>/state
+   find <absolute-vault> -mindepth 1 -maxdepth 1 ! -name '.*' -exec mv {} <aside>/vault/ \;
+   mv <state-folder>/state.db* <aside>/state/
+   ls -A <absolute-vault> <state-folder> <aside>/vault <aside>/state
+   ```
+
+   `mkdir` fails if the aside folder already exists: choose another one. Check with `ls` that everything was moved. If a move stopped halfway, keep what is already out and put the rest in another new folder, without mixing the two.
+
+   Hidden items at the root stay in place: `ob` ignores them, and the server may need them (marker of a test vault, settings that are not synced). Exception: if `ob` syncs settings, move their folder (`.obsidian`) as well.
+3. Run one pass by hand: the producer command, with `--server-copy --fresh-copy`. The option refuses the pass (`server_copy_not_fresh`) if the copy or the state was not entirely set aside. Never put it in a service or timer. Also give a `--timeout-seconds` long enough to download everything (for example 7200): a pass that is cut has to start again.
+4. Require exit code 0 and an `ok` receipt whose `lastSuccessfulPull.startedAt` is later than the launch. Otherwise do steps 2 and 3 again with a new aside folder, even if `ob` printed `Fully synced`. Keep every aside folder.
+5. Compare each aside folder: `diff -rq <aside>/vault <absolute-vault>`. Put back only what Sync ignores and the server needs: excluded folders, hidden files, settings that are not synced.
+6. Start the server and the timer again. Write the useful text that exists only in the aside folder again through the server, within both limits between two passes. Keep the aside folders until then.
+
+Never restore a backup of this copy over it: earlier versions would look like recent changes. Use a backup only to take one note back. For a first start, use an empty folder, with `--fresh-copy` for that pass only. If it is stopped, the next passes are refused (`server_copy_incomplete`) as soon as the server has announced something: repair the copy, with a longer timeout. Without `state.db`, or if nothing was announced yet, the next pass starts from zero. A copy that already synced without this option also needs this repair, only once.
+
+**When `ob` does not keep two versions.** With the `conflict` strategy, a note changed here and elsewhere gives a “Conflicted copy”. When `ob` says that it will keep only the version from here, the pass is stopped (`server_copy_conflict_stopped`). But the upload may have left just before the stop: after the repair, the vault then holds the version from here, and the other one is in the Sync history, for as long as the account keeps it. Compare both before you conclude.
+
+This refusal can also come from a case without loss, for example a note changed here and put back elsewhere to the last synced version. The repair is the same.
+
+The pass also stops when `ob` sends a file that was announced since the pass began. A version then arrived during the upload, `ob` could not write the conflict copy (full disk), or the other device emptied the note. This is a sign, not a proof, and the upload has usually left already. In `sync.log`, find the file that has a `Push:` line and an `Uploading file` line, then compare it with its Sync history.
+
+Two cases stay silent:
+
+- a synced setting changed on both sides: the server's one replaces the one from here (a JSON file is merged, and the pass stops if the result is sent);
+- the same note has two conflicts within the same minute: the second conflict copy has the same name and replaces the first.
+
+**Miss no refusal.** The [alert](#being-told-that-sync-is-blocked-or-stopped) reads only the last receipt: a refusal followed by a successful pass before its next check is never told. So also run it after each pass, successful or not, from the same service and before the next pass (`ExecStopPost=` for systemd, or a script that runs both separated by `;`, not `&&`). Keep its own timer too: only that one sees a stopped producer.
+
+Never put `--accept-changes` or `--accept-vault-root` in a service or timer. In `pull-only` mode `ob` sends nothing, and the ordinary guard applies.
+
+Not covered: up to `--max-changes` earlier versions in one pass; a file deleted elsewhere that comes back here, which counts as new once `ob` has forgotten the deletion, usually in the pass that receives it; the two silent cases above; a stopped conflict when the producer is killed before it writes the receipt, or when the receipt is lost later; a change another program makes during the pass, except for deletions; a version from elsewhere that arrives while `ob` sends the same note from here, when `ob` prints its announcement only after the end of the upload: it stays only in the Sync history, for as long as the account keeps it; in `pull-only` mode, with or without the option, a version lost by a pass that was cut: the note here stays old until it next changes elsewhere; a hard-linked copy: never back it up or link it that way, because `ob` writes into the file itself and would also change the other name; another `ob` version than 0.0.14, whose rules must be compared first.
 
 The internal admission check requires `OBSIDIAN_RUNTIME_MODE=headless-filesystem`, a write policy other than `readonly`, and an explicit whole number of seconds from 1 to 600 in `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` (for example 60). The receipt must be a regular file: a symbolic link, a junction or a hard-linked file is refused. It bounds age from the **start** of the last successful pull and requires a v3 receipt with both bindings. This prepares later governed filesystem writes. MCP and HTTP operations retain their existing permissions.
 
@@ -932,6 +1019,76 @@ last run now and then. It tells what the journal recorded: it does not check
 that Obsidian and the extension are running. It compares one run with the next: a
 note that becomes readable and then unreadable again between two runs is not
 announced again before the next reminder.
+
+### Being told that Sync is blocked or stopped
+
+The same command watches the receipt of the [External Sync heartbeat](#external-sync-heartbeat)
+with `--sync-receipt`. It only reads the receipt. Run it on the computer that runs
+the producer, as a separate scheduled task: a stopped producer cannot tell it itself.
+
+```bash
+node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
+  --sync-receipt /path/to/sync/receipt.json --state /path/to/notifier/sync-state.json \
+  --mail-to you@example.com -- /path/to/program argument
+```
+
+| What the receipt shows | Message |
+| --- | --- |
+| state `error` with a `refusal`, whatever its code | "refused for safety", at once |
+| older than `--sync-stale-minutes` (15 by default) in any state, `running` included; missing; unreadable; dated in the future by more than that delay | "no recent sign", at once |
+| no successful pass for `--sync-error-minutes` (30 by default) since the first check that saw none, without a refusal | "failing for more than 30 minutes" |
+| a pass that succeeded after one of these messages; a missing or earlier success, or dates out of order or in the future, prove nothing | "working again", once |
+
+- Each kind of message is sent once, then again every `--remind-hours` while it lasts.
+  An isolated error sends nothing.
+- `--sync-stale-minutes` must be longer than the time between two passes plus the
+  producer's `--timeout-seconds`. Otherwise a healthy Sync is reported as silent.
+- When the check itself did not run for longer than `--sync-stale-minutes` (a computer
+  asleep), both delays start again, once until Sync is healthy: the producer wakes up
+  at the same time. A refusal is still told at once. Meanwhile, a missing or unreadable
+  receipt gives exit code `0` and `"sync":"waiting"`: nobody was told yet.
+- A refusal stays the one reported while the receipt shows it, even when the receipt is old.
+- When the receipt is for another folder or another client setup (remote vault, Sync mode
+  or configuration folder), the check starts again from nothing: the end of the earlier
+  block is not announced. Only opaque digests are kept.
+- The message and the output never hold the refusal code, a path or a name. Read the
+  code in the receipt.
+- `--journal` and `--sync-receipt` can be given together, with one state file and one
+  message for each subject, or in separate tasks. `--state` is refused at the place of
+  the receipt and in a folder that holds `.obsidian`. The guarantees, `--dry-run`,
+  `--test-message` and the exit codes are those of the section above. A missing or
+  unreadable receipt gives `3` once announced; an announced refusal, error or old receipt gives `0`.
+
+**macOS**, every 5 minutes: `~/Library/LaunchAgents/local.sync-alerts.plist`, loaded with
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.sync-alerts.plist`. The
+private folder and msmtp are set up as in the section above:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.sync-alerts</string>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs</string>
+    <string>--sync-receipt</string><string>/path/to/sync/receipt.json</string>
+    <string>--state</string><string>/path/to/notifier/sync-state.json</string>
+    <string>--mail-to</string><string>you@example.com</string>
+    <string>--</string>
+    <string>/opt/homebrew/bin/msmtp</string>
+    <string>--account=save-journal</string>
+    <string>you@example.com</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>300</integer>
+  <key>StandardOutPath</key><string>/path/to/notifier/sync-run.log</string>
+  <key>StandardErrorPath</key><string>/path/to/notifier/sync-run.log</string>
+</dict></plist>
+```
+
+Limits: nobody is told while the computer is off, asleep or without a network. A
+message that could not leave is tried again at every run. A block that starts and ends
+between two runs is not told.
 
 ### Closing uncertain operations
 

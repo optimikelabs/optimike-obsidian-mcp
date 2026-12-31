@@ -163,7 +163,94 @@ La garde s’applique aussi en mode `pull-only` : `ob` n’y supprime rien à di
 
 Pour reprendre volontairement après avoir contrôlé le contenu du coffre (restauration, migration de disque), lancer une fois le producteur à la main avec `--accept-vault-root`. L’option accepte le dossier actuel comme nouvelle référence et ne lève jamais `vault_missing_synced_files`. Ne jamais la mettre dans un service ou une minuterie. Pour reconstruire un coffre depuis le distant, remettre plutôt l’état `ob` à zéro (`ob sync-unlink`, puis `ob sync-setup`) : la passe suivante est alors une première mise en route qui télécharge au lieu de supprimer. Un déplacement local de la moitié des notes répertoriées ou plus est refusé de la même façon : faire ces déplacements depuis un client qui se synchronise normalement, pas dans la copie du serveur.
 
+Pour être prévenu par e-mail quand une passe est refusée ou quand le producteur s’arrête, voir [Être prévenu que Sync est bloqué ou arrêté](#être-prévenu-que-sync-est-bloqué-ou-arrêté).
+
 Non couvert : les suppressions locales sous le seuil (voulu : une suppression ordinaire se synchronise) ; un volume recréé dont les sous-montages contiennent la moitié des notes répertoriées ou plus, quand le reçu est perdu lui aussi ; un coffre dont l’état de `ob` ne répertorie aucune note (seulement des pièces jointes), vidé sur place ; un changement entre la vérification et le démarrage de `ob` ; un système de fichiers sans date de création qui réutilise l’inode d’un dossier recréé ; une autre version de `ob` que la 0.0.14, dont il faut d’abord vérifier l’emplacement de l’état, le format de `server_files` et la règle de suppression. Après une mise à jour, l’identité du dossier est enregistrée à la première passe réussie.
+
+#### Copie modifiée seulement par le serveur
+
+Pour une copie du coffre sans Obsidian, où seul ce serveur crée et modifie des notes et où `ob` synchronise dans les deux sens, ajouter `--server-copy` à la commande du producteur. La garde ordinaire laisse partir une passe tant que moins de la moitié des notes de son échantillon manque. Celle-ci n’en tolère aucune, parce que le serveur ne supprime et ne renomme jamais une note.
+
+```text
+ob sync-config --path <coffre-absolu> --mode bidirectional --conflict-strategy conflict
+node scripts/obsidian-sync-heartbeat.mjs --vault <coffre-absolu> --heartbeat <reçu-absolu> --ob-cli <point-entrée-cli-absolu> --server-copy
+```
+
+Le reçu passe à `running` avant la lecture de la copie : le serveur refuse donc toute nouvelle écriture pendant le contrôle et la passe. Le producteur prend et relâche ensuite le verrou d’écriture du serveur, pour laisser finir une écriture déjà admise. Il partage ce verrou seulement s’il tourne avec le même compte système, le même dossier personnel et le même chemin de coffre que le serveur. Il compare enfin chaque fichier du disque à `state.db`, avec les mêmes filtres que `ob` (types de pièces jointes, réglages, dossiers exclus). Les refus fonctionnent comme ci-dessus, avec ces codes. La sortie et le reçu donnent des nombres, jamais un chemin.
+
+| `refusal` | Sens | Sortie |
+| --- | --- | --- |
+| `server_copy_missing_files` | Au moins un fichier ou dossier que `ob` supprimerait sur le serveur manque, ou un fichier et un dossier portent le même nom ici et sur le serveur, même si celui du serveur est seulement annoncé. Aucune option ne l’accepte. | Remettre les fichiers manquants, ou réparer la copie (ci-dessous). |
+| `server_copy_too_many_changes` | Trop de fichiers modifiés (plus de `--max-changes`, 5 par défaut) ou trop de fichiers nouveaux (plus de `--max-new-files`, 50 par défaut). Seul le contenu compte, pas les dates. | Si ces fichiers sont attendus, lancer une fois à la main avec `--accept-changes <nombre>`, le total exact des deux que le refus affiche. Sinon, réparer la copie. |
+| `server_copy_diverged_file` | Un fichier ne correspond ni à la version d’avant ni à celle que le serveur a annoncée, et `ob` l’enverrait par-dessus. C’est un changement fait des deux côtés, ou un téléchargement coupé. Aucune option ne l’accepte. | Réparer la copie. Ce fichier est peut-être la seule version de son texte : ne pas le supprimer. |
+| `server_copy_name_collision` | Deux fichiers ou dossiers portent un nom que `ob` lit comme un seul : seuls le type d’espace ou la forme des accents diffèrent. `ob` n’en verrait qu’un et supprimerait le contenu de l’autre sur le serveur. Les dossiers exclus sont contrôlés aussi. | Réparer la copie. |
+| `server_copy_link` | La partie du coffre que `ob` lit, dossiers exclus compris, contient un lien (lien symbolique ou jonction), même interne ou cassé. `ob` peut écrire à travers lui, jusque hors du coffre : sur un disque qui ignore la casse, une note envoyée sous `privé/a.md` passe par un dossier exclu `Privé`. | Déplacer le lien hors du coffre, sans toucher à sa cible. Si un vrai fichier ou dossier doit exister à cet endroit, l’y copier. |
+| `server_copy_ob_running` | Le verrou exclusif de `state.db` n’a pas pu être pris, d’habitude parce qu’un `ob` tourne encore sans son lanceur. | Attendre sa fin, ou l’arrêter. La passe suivante contrôle de nouveau. |
+| `server_copy_incomplete` | Aucune passe complète avec `--server-copy` n’est connue pour cet état : le premier téléchargement a été coupé, ou les passes d’avant n’avaient pas cette garde. Rien ne dit ce qui manque, même si le reçu dit `ok`. Aucune option ne l’accepte. | Réparer la copie, une seule fois. |
+| `server_copy_write_in_progress` | Une écriture du serveur tient encore le verrou après 10 secondes. | Rien à faire si la passe suivante part. Sinon, lire le statut de la dernière opération et finir sa reprise. |
+| `server_copy_conflict_strategy` | `ob` fusionne les conflits au lieu de garder les deux versions. | `ob sync-config --path <coffre-absolu> --conflict-strategy conflict` |
+| `server_copy_conflict_stopped` | `ob` allait envoyer la version d’ici par-dessus une autre, sans copie de conflit, et a été tué. Soit il n’a pas pu lire une des deux versions (`Merge failed`). Soit il a écarté un changement venu d’ailleurs (`Rejected server change`) : dossier et fichier du même nom, fichier autre qu’une note changé des deux côtés, note changée ici et supprimée ailleurs. Soit il envoyait un fichier qui a aussi changé ailleurs depuis le début de la passe. Toutes les passes `--server-copy` suivantes sont refusées : `ob` croit avoir reçu l’autre version. Seule la réussite d’une passe `--fresh-copy` lève ce refus. | Réparer la copie. Le texte d’ici reste dans le dossier à part, et `ob` télécharge la version du serveur. |
+| `server_copy_not_fresh` | `--fresh-copy` a été demandé, mais le mode n’est pas `bidirectional`, `state.db` (ou `-wal`, `-shm`) est encore là, ou il reste un fichier ou un dossier synchronisé dans le coffre. Le refus dit lequel. | Remettre le mode `bidirectional`, ou reprendre l’étape 2 de la réparation avec un nouveau dossier à part. |
+| `server_copy_deletion_stopped` | `ob` a commencé à supprimer un fichier ou un dossier sur le serveur pendant la passe, et a été tué. Une suppression a pu déjà partir. | Regarder les fichiers supprimés dans Obsidian sur un autre appareil et restaurer ce qui manque. La passe suivante contrôle de nouveau la copie. |
+
+`vault_root_changed`, `vault_unreadable` et `sync_state_unknown` gardent leur sens.
+
+Une passe ne compte comme réussie que si `ob` écrit `Fully synced` et sort avec le code 0. Un `ob` arrêté par un signal sort aussi avec 0 : le reçu devient alors `error`, sans `refusal`.
+
+**Choisir les deux plafonds.** Un fichier est nouveau si `state.db` existe et si le serveur n’a jamais eu ce chemin, d’après `server_files` et `pending_files`. Il ne remplace rien, d’où le plafond plus large de `--max-new-files`. Tout le reste compte dans `--max-changes`, qui est donc aussi le nombre d’anciennes versions qui peuvent partir en une passe. Sans `state.db`, tout compte comme un changement.
+
+Le serveur n’écrit que si le reçu est `ok` et le dernier succès assez récent. Ses nouvelles écritures ne s’accumulent donc qu’entre deux passes. Mais une passe réussie ne remet pas toujours les comptes à zéro : un fichier que `ob` n’envoie pas, par exemple trop grand, est compté de nouveau à chaque passe. Pour chaque plafond, prendre le plus grand nombre de notes que le serveur peut modifier ou créer dans un intervalle, plus ces écarts connus. Raccourcir l’intervalle avant de monter `--max-changes`.
+
+**Espacer les passes.** Laisser au moins 60 secondes entre la fin d’une passe et le début de la suivante. Le nom d’une copie de conflit donne l’heure à la minute près : un second conflit sur la même note dans la même minute écraserait la première copie. `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` doit alors dépasser cet intervalle plus la durée d’une passe ; 60 serait trop court. Après un transfert de quelques mégaoctets, `ob` peut rester ouvert 60 secondes de plus : les compter dans cette durée.
+
+**Pièces jointes trop grandes.** `ob` n’envoie jamais un fichier au-dessus de la limite de taille du compte, et l’état ne le dit pas. Ce fichier compte donc à chaque passe, comme nouveau ou comme changement, même après `--accept-changes`. Le garder hors du coffre, ou exclure son dossier de Sync.
+
+**Après une passe coupée.** Quand `ob` finit de traiter une version d’une note, il oublie toutes celles qui attendent pour cette note, même une plus récente. S’il est arrêté à ce moment, il ne la redemande jamais, et la prochaine modification faite ici part par-dessus elle. Après chaque passe complète, le producteur note donc dans `state.db` (`meta`, clé `server_copy_cursor`, que `ob` ignore) jusqu’où `ob` avait lu les annonces du serveur. Après toute autre passe, il remet `ob` à cet endroit (clé `version`), et le serveur annonce de nouveau la suite. Il ne change rien d’autre dans cet état, et seulement avec son verrou exclusif. Ce verrou ne remplace pas la règle d’un seul producteur à la fois. Le repère suit `state.db` : perdre le reçu ne l’efface pas.
+
+Pendant cette reprise, une note peut revenir un instant à une version précédente. Si un autre programme a modifié une note depuis la coupure, ou si un téléchargement a été coupé au milieu, il peut rester une copie de conflit en trop, ou un arrêt `server_copy_conflict_stopped`.
+
+Après une coupure, ne pas lancer de passe sans l’option, et garder les écritures du serveur suspendues jusqu’à la réussite d’une passe `--server-copy`. Une passe ordinaire réussie rouvre les écritures sans avoir retrouvé la version oubliée. Si une modification est déjà partie ainsi, le retour en arrière ne l’annule pas : comparer la note avec son historique Sync, tant que le compte le conserve.
+
+**Arrêter le producteur.** Si le producteur est tué, `ob` peut finir sa passe sans surveillance. Le service qui le lance doit arrêter tout son groupe de processus : `KillMode=control-group` pour systemd (le défaut), `AbandonProcessGroup` absent pour launchd, ou l’arrêt du conteneur. Vérifier ensuite, là où il tourne, que `pgrep -af "sync --path"` n’affiche rien. Si le producteur a été tué pendant une passe, chercher aussi à cette heure-là, dans `sync.log`, à côté de `state.db` : `Merge failed`, `Rejected server change`, ou une ligne `Push:` et une ligne `Uploading file` pour le même fichier. Le reçu n’a pas pu le noter. Si l’un des trois y est, réparer la copie avant de relancer.
+
+**Réparer la copie.** C’est une première installation dans le même dossier : `ob` oublie l’ancien état, télécharge tout et n’a rien à supprimer sur le serveur. Sa configuration reste, donc aucun mot de passe n’est demandé.
+
+1. Arrêter la minuterie et le serveur, puis vérifier qu’aucun `ob` ne tourne (ci-dessus).
+2. Mettre à part le contenu du coffre et `state.db`, avec ses fichiers `-wal` et `-shm`, dans un dossier neuf hors de toute synchronisation, à chaque tentative. Garder le dossier du coffre lui-même. L’état se trouve dans `~/.config/obsidian-headless/sync/<id-du-coffre>` sous Linux (ou sous `$XDG_CONFIG_HOME`), et dans `~/.obsidian-headless/sync/<id-du-coffre>` ailleurs ; `ob sync-status --path <coffre-absolu>` affiche l’identifiant. Ne pas déplacer `config.json`.
+
+   ```text
+   mkdir <à-part> <à-part>/coffre <à-part>/etat
+   find <coffre-absolu> -mindepth 1 -maxdepth 1 ! -name '.*' -exec mv {} <à-part>/coffre/ \;
+   mv <dossier-de-l-état>/state.db* <à-part>/etat/
+   ls -A <coffre-absolu> <dossier-de-l-état> <à-part>/coffre <à-part>/etat
+   ```
+
+   `mkdir` échoue si le dossier à part existe déjà : en choisir un autre. Vérifier avec `ls` que tout a été déplacé. Si un déplacement s’est arrêté en route, garder ce qui est déjà sorti et mettre le reste dans un autre dossier neuf, sans mélanger les deux.
+
+   Les éléments cachés à la racine restent en place : `ob` les ignore, et le serveur peut en avoir besoin (marqueur d’un coffre de test, réglages non synchronisés). Exception : si `ob` synchronise des réglages, déplacer aussi leur dossier (`.obsidian`).
+3. Lancer une passe à la main : la commande du producteur, avec `--server-copy --fresh-copy`. L’option refuse la passe (`server_copy_not_fresh`) si la copie ou l’état n’a pas été mis à part en entier. Ne jamais la mettre dans un service ou une minuterie. Donner aussi un `--timeout-seconds` assez grand pour tout télécharger (par exemple 7200) : une passe coupée oblige à recommencer.
+4. Exiger le code de sortie 0 et un reçu `ok` dont `lastSuccessfulPull.startedAt` est postérieur au lancement. Sinon, refaire les étapes 2 et 3 avec un nouveau dossier à part, même si `ob` a écrit `Fully synced`. Garder tous les dossiers à part.
+5. Comparer chaque dossier à part : `diff -rq <à-part>/coffre <coffre-absolu>`. Remettre en place seulement ce que Sync ignore et dont le serveur a besoin : dossiers exclus, fichiers cachés, réglages non synchronisés.
+6. Relancer le serveur et la minuterie. Réécrire par le serveur le texte utile qui n’existe que dans le dossier à part, sans dépasser les deux plafonds entre deux passes. Garder les dossiers à part jusque-là.
+
+Ne jamais restaurer une sauvegarde de cette copie par-dessus elle : d’anciennes versions passeraient pour des changements récents. Une sauvegarde sert seulement à reprendre une note. Pour une première mise en route, partir d’un dossier vide, avec `--fresh-copy` pour cette passe seulement. Si elle est interrompue, les passes suivantes sont refusées (`server_copy_incomplete`) dès que le serveur a annoncé quelque chose : réparer la copie, avec un délai plus long. Sans `state.db`, ou si rien n’était encore annoncé, la passe suivante repart de zéro. Une copie qui se synchronisait déjà sans cette option demande aussi cette réparation, une seule fois.
+
+**Quand `ob` ne garde pas deux versions.** Avec la stratégie `conflict`, une note modifiée ici et ailleurs donne une copie « Conflicted copy ». Quand `ob` annonce qu’il va garder seulement la version d’ici, la passe est arrêtée (`server_copy_conflict_stopped`). Mais l’envoi a pu partir juste avant l’arrêt : après la réparation, le coffre contient alors la version d’ici, et l’autre est dans l’historique Sync, tant que le compte le conserve. Comparer les deux avant de conclure.
+
+Ce refus peut aussi venir d’un cas sans perte, par exemple une note changée ici et remise ailleurs à la dernière version synchronisée. La réparation est la même.
+
+La passe s’arrête aussi quand `ob` envoie un fichier annoncé depuis le début de la passe. Une version est alors arrivée pendant l’envoi, `ob` n’a pas pu écrire la copie de conflit (disque plein), ou l’autre appareil a vidé la note. C’est un indice, pas une preuve, et l’envoi est d’habitude déjà parti. Dans `sync.log`, chercher le fichier qui a une ligne `Push:` et une ligne `Uploading file`, puis comparer avec son historique Sync.
+
+Deux cas restent silencieux :
+
+- un réglage synchronisé a changé des deux côtés : celui du serveur remplace celui d’ici (un fichier JSON est fusionné, et la passe s’arrête si le résultat est envoyé) ;
+- la même note a deux conflits dans la même minute : la seconde copie de conflit porte le même nom et remplace la première.
+
+**Ne manquer aucun refus.** L’[alerte](#être-prévenu-que-sync-est-bloqué-ou-arrêté) ne lit que le dernier reçu : un refus suivi d’une passe réussie avant son prochain contrôle n’est jamais annoncé. La lancer donc aussi après chaque passe, réussie ou non, par le même service et avant la passe suivante (`ExecStopPost=` pour systemd, ou un script qui lance les deux séparés par `;`, pas par `&&`). Garder aussi sa propre minuterie : elle seule voit un producteur arrêté.
+
+Ne jamais mettre `--accept-changes` ni `--accept-vault-root` dans un service ou une minuterie. En mode `pull-only`, `ob` n’envoie rien et la garde ordinaire s’applique.
+
+Non couvert : jusqu’à `--max-changes` anciennes versions par passe ; un fichier supprimé ailleurs puis revenu ici, compté comme nouveau dès que `ob` a oublié la suppression, ce qu’il fait d’habitude dans la passe qui la reçoit ; les deux cas silencieux ci-dessus ; un conflit arrêté quand le producteur est tué avant d’écrire le reçu, ou quand le reçu est ensuite perdu ; un changement fait par un autre programme pendant la passe, sauf les suppressions ; une version venue d’ailleurs pendant que `ob` envoie la même note d’ici, quand il n’écrit son annonce qu’après la fin de l’envoi : elle reste seulement dans l’historique Sync, tant que le compte le conserve ; en mode `pull-only`, avec ou sans l’option, une version perdue par une passe coupée : la note d’ici reste ancienne jusqu’à son prochain changement ailleurs ; une copie reliée par liens physiques : ne jamais la sauvegarder ni la relier ainsi, car `ob` écrit dans le fichier lui-même et changerait aussi l’autre nom ; une autre version de `ob` que la 0.0.14, dont il faut d’abord comparer les règles.
 
 Le contrôle interne d’admission exige `OBSIDIAN_RUNTIME_MODE=headless-filesystem`, une politique d’écriture différente de `readonly` et un nombre entier de secondes de 1 à 600 dans `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` (par exemple 60). Le reçu doit être un fichier ordinaire : un lien symbolique, une jonction ou un fichier à liens physiques multiples est refusé. L’âge est mesuré depuis le **début** du dernier pull réussi. Le contrôle exige un reçu v3 avec les deux liaisons et prépare les futures écritures gouvernées sur disque. Les opérations MCP et HTTP conservent leurs droits actuels.
 
@@ -991,6 +1078,81 @@ absence : regardez de temps en temps son dernier passage. Elle dit ce que le
 journal a enregistré : elle ne vérifie pas qu’Obsidian et l’extension tournent. Elle
 compare un passage au suivant : une note redevenue lisible puis de nouveau illisible
 entre deux passages n’est pas annoncée de nouveau avant le prochain rappel.
+
+### Être prévenu que Sync est bloqué ou arrêté
+
+La même commande surveille le reçu décrit dans [Reçu Sync externe](#reçu-sync-externe)
+avec `--sync-receipt`. Elle ne fait que lire le reçu. Lancez-la sur l’ordinateur qui
+fait tourner le producteur, dans une tâche planifiée séparée : un producteur arrêté ne
+peut pas le signaler lui-même.
+
+```bash
+node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
+  --sync-receipt /path/to/sync/receipt.json --state /path/to/notifier/sync-state.json \
+  --lang fr --mail-to you@example.com -- /path/to/program argument
+```
+
+| Ce que montre le reçu | Message |
+| --- | --- |
+| état `error` avec un champ `refusal`, quel que soit son code | « refusée par sécurité », tout de suite |
+| plus vieux que `--sync-stale-minutes` (15 par défaut) dans tout état, `running` compris ; absent ; illisible ; daté dans le futur au-delà de ce délai | « aucun signe récent », tout de suite |
+| aucune passe réussie depuis `--sync-error-minutes` (30 par défaut) à compter du premier contrôle qui n’en a pas vu, sans refus | « en échec depuis plus de 30 minutes » |
+| une passe réussie après un de ces messages ; un succès absent ou antérieur, ou des dates incohérentes ou futures, ne prouvent rien | « elle a repris », une fois |
+
+- Chaque sorte de message part une fois, puis de nouveau toutes les `--remind-hours`
+  tant que cela dure. Une erreur isolée n’envoie rien.
+- `--sync-stale-minutes` doit dépasser le temps entre deux passes plus le
+  `--timeout-seconds` du producteur. Sinon, une synchronisation saine est annoncée
+  comme silencieuse.
+- Si la vérification elle-même n’a pas tourné pendant plus de `--sync-stale-minutes`
+  (ordinateur en veille), les deux délais repartent, une seule fois jusqu’au retour à
+  la normale : le producteur se réveille en même temps qu’elle. Un refus reste annoncé
+  tout de suite. Pendant ce temps, un reçu absent ou illisible donne le code de sortie
+  `0` et `"sync":"waiting"` : personne n’a encore été prévenu.
+- Un refus reste ce qui est signalé tant que le reçu le montre, même si le reçu est vieux.
+- Quand le reçu concerne un autre dossier ou un autre réglage du client (coffre distant,
+  mode de synchronisation ou dossier de configuration), le suivi repart de zéro : la fin
+  du blocage précédent n’est pas annoncée. Seules des empreintes opaques sont gardées.
+- Le message et la sortie ne contiennent jamais le code du refus, un chemin ni un nom.
+  Le code se lit dans le reçu.
+- `--journal` et `--sync-receipt` peuvent être donnés ensemble, avec un seul fichier
+  d’état et un message par sujet, ou dans des tâches séparées. `--state` est refusé à
+  la place du reçu et dans un dossier qui contient `.obsidian`. Les garanties,
+  `--dry-run`, `--test-message` et les codes de sortie sont ceux de la section
+  précédente. Un reçu absent ou illisible, une fois annoncé, donne `3` ; un refus, une erreur ou un reçu
+  trop vieux annoncé donne `0`.
+
+**macOS**, toutes les 5 minutes : `~/Library/LaunchAgents/local.sync-alerts.plist`, chargé avec
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.sync-alerts.plist`. Le
+dossier privé et msmtp se préparent comme dans la section précédente :
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.sync-alerts</string>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs</string>
+    <string>--sync-receipt</string><string>/path/to/sync/receipt.json</string>
+    <string>--state</string><string>/path/to/notifier/sync-state.json</string>
+    <string>--lang</string><string>fr</string>
+    <string>--mail-to</string><string>you@example.com</string>
+    <string>--</string>
+    <string>/opt/homebrew/bin/msmtp</string>
+    <string>--account=save-journal</string>
+    <string>you@example.com</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>300</integer>
+  <key>StandardOutPath</key><string>/path/to/notifier/sync-run.log</string>
+  <key>StandardErrorPath</key><string>/path/to/notifier/sync-run.log</string>
+</dict></plist>
+```
+
+Limites : personne n’est prévenu si l’ordinateur est éteint, en veille ou sans réseau.
+Un message qui n’a pas pu partir est réessayé à chaque passage. Un blocage qui commence
+et se termine entre deux passages n’est pas annoncé.
 
 ### Journaux d’opérations orphelins
 
