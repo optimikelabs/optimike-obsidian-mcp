@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import {
-  NATIVE_MOVE_MAX_REFERENCES, nativeDigest, nativeGraphDigest, nativeNotePath, sealNativeMove,
+  NATIVE_MOVE_MAX_REFERENCES, nativeDigest, nativeGraphDigest, nativeNotePath, sealNativeMove, verifyNativeMovePreflight,
   type NativeMoveApply, type NativeSemanticNote,
 } from "../../../src/services/nativeNoteMoveContract.js";
 import {
-  NativeNoteMoveService, NativeMoveBeforeEffectConflict, linkCoverageRefusal, nativeMoveRefusal, type NativeMoveHost,
+  NativeNoteMoveService, NativeMoveBeforeEffectConflict, NativeMoveBlockedByFile, linkCoverageRefusal, nativeMoveRefusal, type NativeMoveHost,
 } from "./nativeNoteMove.js";
+import { canvasReferences } from "./canvasReferences.js";
 import { projectNoteLinks } from "./noteLinks.js";
 import { LegacyMoveObservation, LegacyMoveSnapshot } from "./legacyWireSchemas.js";
 
@@ -20,6 +21,8 @@ function fixture() {
   let generation = 0;
   let epoch = "first";
   let binding = "a".repeat(64);
+  let folders: string[] | null = [];
+  let editing = "";
   const notes = new Map<string, NativeSemanticNote>();
   notes.set("Old/Source.md", { path: "Old/Source.md", sha256: digest("source"),
     references: [], backlinks: [{ sourcePath: "Back.md", count: 1 }], unresolved: [] });
@@ -29,7 +32,9 @@ function fixture() {
   const host: NativeMoveHost = {
     binding: () => binding, enabled: () => enabled, preference: () => preference,
     clock: () => ({ epoch, resolved: generation }),
-    absent: async (path) => !notes.has(path), parentExists: () => true,
+    absent: async (path) => !notes.has(path), missingFolders: () => folders, assertSettled: (paths) => {
+      if (editing && paths.includes(editing)) throw new NativeMoveBlockedByFile("note_being_edited", editing);
+    },
     note: async (path) => {
       const note = notes.get(path);
       if (!note) throw new Error("not_found");
@@ -62,6 +67,7 @@ function fixture() {
   return { host, service, notes, plan, writes: () => writes,
     tick: (ms = 101) => { now += ms; }, resolve: () => { generation++; },
     setPreference: (value: boolean | null) => { preference = value; },
+    setFolders: (value: string[] | null) => { folders = value; }, edit: (path: string) => { editing = path; },
     disable: () => { enabled = false; }, rebind: () => { binding = "b".repeat(64); },
     restart: () => { epoch = "second"; generation = 0; } };
 }
@@ -247,4 +253,42 @@ test("M3 eviction never discards an uncertain receipt or turns it into a replay"
   assert.equal((await f.service.apply(p)).outcome, "outcome_unknown");
   assert.equal((await f.service.status(p.operationId, p.preconditionDigest)).outcome, "outcome_unknown");
   assert.equal(f.writes(), 0);
+});
+
+test("a missing destination folder is announced, sealed, and a different one at apply time refuses", async () => {
+  const f = fixture(); f.setFolders(["New"]);
+  const plan = await f.service.preflight("Old/Source.md", "New/Destination.md");
+  assert.deepEqual(plan.createsFolders, ["New"]);
+  assert.deepEqual(verifyNativeMovePreflight(plan), plan);
+  assert.throws(() => verifyNativeMovePreflight({ ...plan, createsFolders: ["Elsewhere"] }), /invalid_move_snapshot/);
+  const request = await f.plan();
+  f.setFolders([]);
+  assert.equal((await f.service.apply(request)).outcome, "conflict");
+  f.setFolders(null);
+  await assert.rejects(f.plan(), /destination_not_free/);
+  assert.equal(f.writes(), 0);
+});
+
+test("a citing file with unsaved changes stops the move before its effect and is named", async () => {
+  const f = fixture(); const planned = await f.plan();
+  f.edit("Back.md");
+  const refused = await f.plan().then(() => null, (error) => error);
+  assert.deepEqual([nativeMoveRefusal(refused).error.reasonCode, (nativeMoveRefusal(refused).error as { blockingPath?: string }).blockingPath], ["note_being_edited", "Back.md"]);
+  const observed = await f.service.apply(planned);
+  assert.deepEqual([observed.outcome, observed.reason], ["conflict", "note_being_edited"]);
+  assert.equal(LegacyMoveObservation.safeParse(observed).success, true);
+  assert.equal(f.writes(), 0);
+});
+
+test("a Canvas is sealed by its cards and by the links of its text cards", () => {
+  const content = JSON.stringify({ nodes: [{ type: "file", file: "A.md", subpath: "#Part" }, { type: "text", text: "[[A]] [[B#x]]" }, { type: "group", label: "[[A]]" }] });
+  const canvas = canvasReferences(content, { "A.md": 2, "B.md": 1 })!;
+  assert.deepEqual(canvas.cards.map((card) => [card.targetPath, card.subpath]), [["A.md", "#Part"]]);
+  assert.deepEqual(canvas.links.map((link) => link.targetPath), ["A.md", "B.md"]);
+  assert.equal(canvasReferences("{ broken", {}), undefined);
+  // A card left on the old path is a different graph: such a move is never certified.
+  const board = (file: string): NativeSemanticNote => ({ path: "Board.canvas", sha256: digest(file), backlinks: [], unresolved: [], references: canvasReferences(JSON.stringify({ nodes: [{ type: "file", file }] }), {})!.cards });
+  const expected = nativeGraphDigest([board("A.md")], "A.md", "New/A.md");
+  assert.equal(nativeGraphDigest([board("New/A.md")]), expected);
+  assert.notEqual(nativeGraphDigest([board("A.md")]), expected);
 });

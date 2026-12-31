@@ -76,7 +76,7 @@ import {
 } from "../../../services/operations/administrativeClosure.js";
 import { UnsettledOperationObserver } from "../../../services/operations/unsettledOperationObserver.js";
 import { NOTE_CREATE_PREFIX } from "../../../services/noteCreateContract.js";
-import { NATIVE_MOVE_PREFIX, verifyNativeMovePreflight } from "../../../services/nativeNoteMoveContract.js";
+import { NATIVE_MOVE_PREFIX, isCanvasPath, verifyNativeMovePreflight } from "../../../services/nativeNoteMoveContract.js";
 import type { EffectFenceResolveRequest } from "../../../services/obsidianRestAPI/types.js";
 import type { OperationReceipt } from "../../../services/operations/contract.js";
 import { UndoCapture, undoFileOf, UndoRecorder } from "../../../services/operations/undoRecorder.js";
@@ -902,7 +902,8 @@ export class GovernedNoteReplaceRuntime {
     readonly undoRecorder?: UndoRecorder,
     rest?: ObsidianRestApiService,
   ) {
-    const undo = undoRecorder && new UndoCapture(undoRecorder, (path) => backend.read({ contractVersion: 1, path }),
+    const undo = undoRecorder && new UndoCapture(undoRecorder, (path) => isCanvasPath(path) && nativeMoveBackend?.readCanvas
+      ? nativeMoveBackend.readCanvas(path) : backend.read({ contractVersion: 1, path }),
       async () => GovernedAtomicWriteBackend.dateKeys(await backend.status()));
     this.noteCreate = noteCreateBackend ? new NoteCreateOperationAdapter(noteCreateBackend, journal, undefined, undefined, backend.headlessPlanner, undefined, undo) : undefined;
     const fileCreate = (kind: "base" | "canvas") => {

@@ -12,6 +12,11 @@ import {
 
 export class NativeMoveBeforeEffectConflict extends Error {}
 
+/** A refusal caused by one precise file that cites the note. The file is named, nothing else is. */
+export class NativeMoveBlockedByFile extends Error {
+  constructor(readonly reason: "note_being_edited" | "citing_file_unsupported", readonly path: string) { super(reason); }
+}
+
 /** Closed refusal vocabulary the routes may disclose; anything else is reported as native_move_failed. */
 export const NATIVE_MOVE_SAFE_REASONS: ReadonlySet<string> = new Set([
   "invalid_native_request", "invalid_note_path", "same_or_case_only_path", "native_moves_disabled",
@@ -34,6 +39,11 @@ export function linkCoverageRefusal(coverage: LinkCoverage): string | null {
 /** Public 400 payload of a refused native-move route; never echoes paths or messages. */
 export function nativeMoveRefusal(error: unknown) {
   const message = error instanceof Error ? error.message : "";
+  if (error instanceof NativeMoveBlockedByFile) {
+    return { ok: false as const, contractVersion: 1 as const, retryable: false,
+      error: { code: "native_move_rejected", reasonCode: error.reason, blockingPath: error.path,
+        message: "The native move request could not be admitted or observed." } };
+  }
   return { ok: false as const, contractVersion: 1 as const, retryable: false,
     error: { code: "native_move_rejected", reasonCode: NATIVE_MOVE_SAFE_REASONS.has(message) ? message : "native_move_failed",
       message: "The native move request could not be admitted or observed." } };
@@ -45,10 +55,13 @@ export interface NativeMoveHost {
   preference(): boolean | null;
   clock(): NativeMoveClock;
   absent(path: string): Promise<boolean>;
-  parentExists(path: string): boolean;
+  /** Folders to create for this destination, parents first; `null` when another file or a name differing by case is in the way. */
+  missingFolders(path: string): string[] | null;
+  /** Throws `NativeMoveBlockedByFile` when one of the files has changes Obsidian has not saved yet. */
+  assertSettled(paths: readonly string[]): void;
   note(path: string): Promise<NativeSemanticNote>;
   /** Must revalidate the source/destination/preference immediately before renameFile,
-   * then admit the effect fence token in the same tick that calls renameFile. */
+   * then admit the effect fence token in the same tick that starts the first effect. */
   rename(plan: NativeMovePreflight, fence?: NativeMoveApply["fence"]): Promise<{ afterSha256: string; barrier: NativeMoveClock }>;
 }
 
@@ -96,7 +109,8 @@ export class NativeNoteMoveService {
     if (!this.host.enabled()) throw new Error("native_moves_disabled");
     const updateLinks = this.host.preference();
     if (updateLinks === null) throw new Error("native_preference_unavailable");
-    if (!this.host.parentExists(paths.destinationPath) || !(await this.host.absent(paths.destinationPath))) {
+    const createsFolders = this.host.missingFolders(paths.destinationPath);
+    if (createsFolders === null || !(await this.host.absent(paths.destinationPath))) {
       throw new Error("destination_not_free");
     }
     const first = await this.host.note(paths.sourcePath);
@@ -105,7 +119,9 @@ export class NativeNoteMoveService {
     if (incoming.length > NATIVE_MOVE_MAX_NEIGHBORS) throw new Error("move_neighborhood_limit");
     const notes = [first];
     for (const path of incoming) notes.push(await this.host.note(path));
-    return sealNativeMove({ ...paths, bindingFingerprint: this.host.binding(), updateLinks, notes });
+    this.host.assertSettled(notes.map((note) => note.path));
+    return sealNativeMove({ ...paths, bindingFingerprint: this.host.binding(), updateLinks,
+      ...(createsFolders.length ? { createsFolders } : {}), notes });
   }
 
   async apply(request: NativeMoveApply): Promise<NativeMoveObservation> {
@@ -157,11 +173,12 @@ export class NativeNoteMoveService {
         afterSha256: result.afterSha256,
       };
     } catch (error) {
-      const before = !mayHaveDispatched || error instanceof NativeMoveBeforeEffectConflict;
+      const blocked = error instanceof NativeMoveBlockedByFile;
+      const before = !mayHaveDispatched || blocked || error instanceof NativeMoveBeforeEffectConflict;
       entry.observation = {
         ...observation,
         outcome: before ? "conflict" : "outcome_unknown",
-        reason: before ? "precondition_failed_replan_required" : "native_effect_uncertain",
+        reason: blocked ? error.reason : before ? "precondition_failed_replan_required" : "native_effect_uncertain",
         graphPostflight: "indeterminate",
       };
     } finally {

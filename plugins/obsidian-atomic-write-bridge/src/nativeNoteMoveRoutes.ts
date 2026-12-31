@@ -3,17 +3,21 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { parseLinktext, resolveSubpath, TFile, TFolder, type App, type EventRef } from "obsidian";
 import { MAX_NOTE_BYTES, sha256 } from "./contract.js";
-import { hasFoldedNameCollision } from "../../../src/services/noteNameRules.js";
+import { hasFoldedNameCollision, noteNameFoldKey } from "../../../src/services/noteNameRules.js";
+import { canvasReferences } from "./canvasReferences.js";
 import { projectNoteLinks } from "./noteLinks.js";
 import {
-  NATIVE_MOVE_MAX_REFERENCES, nativeNotePath, sealNativeMove,
+  NATIVE_MOVE_MAX_REFERENCES, isCanvasPath, nativeCitingPath, nativeNotePath, sealNativeMove,
   type NativeSemanticNote, type NativeMoveApply,
 } from "../../../src/services/nativeNoteMoveContract.js";
 import {
-  NativeNoteMoveService, NativeMoveBeforeEffectConflict, linkCoverageRefusal, nativeMoveRefusal, type NativeMoveHost,
+  NativeNoteMoveService, NativeMoveBeforeEffectConflict, NativeMoveBlockedByFile, linkCoverageRefusal, nativeMoveRefusal, type NativeMoveHost,
 } from "./nativeNoteMove.js";
 import { parseEffectFenceToken, type EffectFenceToken } from "./effectFence.js";
 
+/** Obsidian rewrites the cards of a Canvas about half a second after `renameFile` returned. */
+const CANVAS_UPDATE_WAIT_MS = 5_000;
+const CANVAS_UPDATE_POLL_MS = 50;
 const PREFIX = "/extensions/obsidian-atomic-write-bridge/native-note-move";
 function body(value: unknown, keys: string[]): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid_native_request");
@@ -53,7 +57,7 @@ export function createNativeNoteMoveRoutes(
   options.registerEvent(app.metadataCache.on("resolved", () => { resolved++; }));
 
   function physical(logical: string, absentLeaf = false): void {
-    nativeNotePath(logical);
+    nativeCitingPath(logical);
     if (realpathSync(configuredRoot!) !== physicalRoot) throw new Error("physical_path_unsupported");
     let current = physicalRoot;
     const parts = logical.split("/");
@@ -62,7 +66,7 @@ export function createNativeNoteMoveRoutes(
       let stat;
       try { stat = lstatSync(current); }
       catch (error) {
-        if (absentLeaf && i === parts.length - 1 && (error as NodeJS.ErrnoException).code === "ENOENT") return;
+        if (absentLeaf && (error as NodeJS.ErrnoException).code === "ENOENT") return;
         throw new Error("physical_path_unsupported");
       }
       if (stat.isSymbolicLink() || (i < parts.length - 1 && !stat.isDirectory()) ||
@@ -77,14 +81,57 @@ export function createNativeNoteMoveRoutes(
     try { return hasFoldedNameCollision(parts.at(-1)!, readdirSync(path.join(physicalRoot, ...parts.slice(0, -1)))); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
   }
+  /** The parent is one of the folders this move creates, or it exists with this exact name. */
+  function missingFolders(logical: string): string[] | null {
+    const parts = logical.split("/").slice(0, -1);
+    for (let depth = 0; depth < parts.length; depth++) {
+      const folder = parts.slice(0, depth + 1).join("/");
+      const entry = app.vault.getAbstractFileByPath(folder);
+      if (entry instanceof TFolder) continue;
+      if (entry) return null;
+      let siblings: string[];
+      try { siblings = readdirSync(path.join(physicalRoot, ...parts.slice(0, depth))); } catch { return null; }
+      // Same folder under another spelling, or one Obsidian does not know yet: never create beside it.
+      if (siblings.some((name) => noteNameFoldKey(name) === noteNameFoldKey(parts[depth]))) return null;
+      return parts.slice(depth).map((_, index) => parts.slice(0, depth + index + 1).join("/"));
+    }
+    return [];
+  }
+  /**
+   * Obsidian loses work when it repairs the links of a file whose latest changes are still only in its editor: a Canvas
+   * is reloaded without them, a note keeps its old link. A Canvas someone is looking at may gain a change at any moment.
+   */
+  function assertSettled(paths: readonly string[]): void {
+    app.workspace.iterateAllLeaves((leaf) => {
+      const view = leaf.view as unknown as { file?: { path?: string } | null; dirty?: boolean; containerEl?: HTMLElement };
+      const open = view?.file?.path;
+      if (!open || !paths.includes(open)) return;
+      const watched = () => isCanvasPath(open) && !!view.containerEl?.isShown?.() && view.containerEl.ownerDocument.hasFocus();
+      if (view.dirty === true || watched()) throw new NativeMoveBlockedByFile("note_being_edited", open);
+    });
+  }
+  async function canvasesUpdated(plan: { sourcePath: string; notes: readonly { path: string }[] }): Promise<void> {
+    const waiting = new Set(plan.notes.map((item) => item.path).filter(isCanvasPath));
+    const until = Date.now() + CANVAS_UPDATE_WAIT_MS;
+    while (waiting.size && Date.now() < until) {
+      for (const canvas of waiting) {
+        const entry = app.vault.getAbstractFileByPath(canvas);
+        const cards = entry instanceof TFile ? canvasReferences(await app.vault.read(entry), {})?.cards : undefined;
+        if (cards && !cards.some((card) => card.targetPath === plan.sourcePath)) waiting.delete(canvas);
+      }
+      if (waiting.size) await new Promise((resolve) => setTimeout(resolve, CANVAS_UPDATE_POLL_MS));
+    }
+  }
   function file(logical: string): TFile {
-    nativeNotePath(logical);
+    nativeCitingPath(logical);
     const entry = app.vault.getAbstractFileByPath(logical);
     if (!(entry instanceof TFile) || entry.path !== logical) throw new Error("metadata_snapshot_unavailable");
     physical(logical);
     return entry;
   }
   async function note(logical: string): Promise<NativeSemanticNote> {
+    // Obsidian counts other kinds of files among those that cite a note; only these two are known to be repaired.
+    if (!/\.(?:md|canvas)$/iu.test(logical)) throw new NativeMoveBlockedByFile("citing_file_unsupported", logical);
     const entry = file(logical);
     const beforeMtime = entry.stat.mtime;
     const beforeResolved = resolved;
@@ -113,6 +160,13 @@ export function createNativeNoteMoveRoutes(
     if (resolved !== beforeResolved) throw new Error("metadata_snapshot_unavailable");
     const refusal = linkCoverageRefusal(links.coverage);
     if (refusal) throw new Error(refusal);
+    if (isCanvasPath(logical)) {
+      const canvas = canvasReferences(content, metadata.resolvedLinks[logical] ?? {});
+      if (!canvas) throw new NativeMoveBlockedByFile("citing_file_unsupported", logical);
+      const references = [...canvas.cards, ...canvas.links];
+      if (references.length > NATIVE_MOVE_MAX_REFERENCES) throw new Error("move_reference_limit");
+      return { path: logical, sha256: sha256(content), references, backlinks: links.backlinks, unresolved: links.unresolved };
+    }
     return { path: logical, sha256: sha256(content),
       references: links.outgoing.map((link) => ({ kind: link.kind,
         targetPath: link.resolution.status === "resolved" ? link.resolution.targetPath : null,
@@ -129,10 +183,7 @@ export function createNativeNoteMoveRoutes(
       physical(logical, true);
       return app.vault.getAbstractFileByPath(logical) === null && !(await adapter.exists!(logical)) && !foldedSibling(logical);
     },
-    parentExists: (logical) => {
-      const parent = logical.includes("/") ? logical.slice(0, logical.lastIndexOf("/")) : "";
-      return parent === "" || app.vault.getAbstractFileByPath(parent) instanceof TFolder;
-    },
+    missingFolders, assertSettled,
     note,
     rename: async (plan, fence) => {
       const fresh: NativeSemanticNote[] = [];
@@ -144,9 +195,12 @@ export function createNativeNoteMoveRoutes(
         }
       } catch { throw new NativeMoveBeforeEffectConflict(); }
       const source = file(plan.sourcePath);
-      if (!host.enabled() || host.preference() !== plan.updateLinks || !host.parentExists(plan.destinationPath)) {
+      const folders = host.missingFolders(plan.destinationPath);
+      if (!host.enabled() || host.preference() !== plan.updateLinks || folders?.join("\n") !== (plan.createsFolders ?? []).join("\n")) {
         throw new NativeMoveBeforeEffectConflict();
       }
+      const paths = plan.notes.map((item) => item.path);
+      host.assertSettled(paths);
       physical(plan.sourcePath); physical(plan.destinationPath, true);
       const barrier = host.clock();
       // Effect point: the fence admits the attempt in the same tick that starts renameFile.
@@ -154,7 +208,22 @@ export function createNativeNoteMoveRoutes(
       try { settleEffect = options.enterEffect?.(fence); }
       catch { throw new NativeMoveBeforeEffectConflict(); }
       // This is a native rename, not an atomic source-content CAS or an OS-wide directory lock.
-      try { await app.fileManager.renameFile(source, plan.destinationPath); }
+      try {
+        if (folders.length) {
+          try {
+            for (const folder of folders) await app.vault.createFolder(folder);
+            // Creating folders took time: the same refusals as above still precede the rename.
+            host.assertSettled(paths);
+            if (source.path !== plan.sourcePath || !(await host.absent(plan.destinationPath))) throw new NativeMoveBeforeEffectConflict();
+          } catch (error) {
+            // Only empty folders were created, and only this move announced them.
+            for (const folder of [...folders].reverse()) try { await app.vault.adapter.rmdir(folder, false); } catch { /* Used or absent. */ }
+            throw error instanceof NativeMoveBlockedByFile ? error : new NativeMoveBeforeEffectConflict();
+          }
+        }
+        await app.fileManager.renameFile(source, plan.destinationPath);
+        await canvasesUpdated(plan);
+      }
       finally { settleEffect?.(); }
       if (source.path !== plan.destinationPath || app.vault.getAbstractFileByPath(plan.sourcePath) !== null) {
         throw new Error("native_move_result_unproven");
@@ -193,5 +262,5 @@ export function createNativeNoteMoveRoutes(
   }
   return { mount, capabilities: () => ({ supported: true, enabled: host.enabled(),
     preferenceReadable: host.preference() !== null, bindingFingerprint: binding,
-    persistentBackendReceipts: false, graphScope: "sealed_neighborhood_only" }) };
+    createsFolders: true, movesCanvasCards: true, persistentBackendReceipts: false, graphScope: "sealed_neighborhood_only" }) };
 }

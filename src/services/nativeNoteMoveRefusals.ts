@@ -1,9 +1,13 @@
 import { BaseErrorCode } from "../types-global/errors.js";
 
 /** Bridge native-move refusals that mean something to the caller: [public code, reasonCode, fixed hint]. */
-const REFUSALS = {
+export const NATIVE_MOVE_REFUSALS = {
   destination_not_free: [BaseErrorCode.CONFLICT, "move_destination_not_free",
-    "The destination exists, differs from an existing file only by case or Unicode form, or its parent folder is missing. Choose another name or create the folder first."],
+    "The destination exists, or a file or folder on its path differs from an existing one only by case or Unicode form. Choose another name. Missing folders are created by the move; if the folder is missing, the Atomic Write Bridge is older than this server and must be updated."],
+  note_being_edited: [BaseErrorCode.CONFLICT, "move_note_being_edited",
+    "Obsidian has unsaved changes in blockingPath, or a person is looking at that Canvas. Repairing its links now would lose them, so nothing was moved. Wait a few seconds, or ask the person to leave that tab, then plan again with a new idempotencyKey."],
+  citing_file_unsupported: [BaseErrorCode.VALIDATION_ERROR, "move_citing_file_unsupported",
+    "A file that cites this note cannot be repaired safely: blockingPath is not a note or a readable Canvas. Without blockingPath, the Atomic Write Bridge is too old to move a note placed in a Canvas: update it. The vault owner can still move the note in Obsidian."],
   move_neighborhood_limit: [BaseErrorCode.VALIDATION_ERROR, "move_neighborhood_limit",
     "More than 16 notes link to the source; a governed move only seals small neighborhoods. Inspect them with obsidian_note_links; the vault owner can still move the note in Obsidian."],
   move_reference_limit: [BaseErrorCode.VALIDATION_ERROR, "move_reference_limit",
@@ -26,24 +30,32 @@ const REFUSALS = {
     "Source and destination are the same or differ only by case or Unicode form; that rename is not supported."],
 } as const satisfies Record<string, readonly [BaseErrorCode, string, string]>;
 
-type BridgeReason = keyof typeof REFUSALS;
+type BridgeReason = keyof typeof NATIVE_MOVE_REFUSALS;
 
 /** Bridge reason codes the REST client may keep from a native-move 400 body. */
-export const NATIVE_MOVE_BRIDGE_REASONS: readonly string[] = Object.keys(REFUSALS);
+export const NATIVE_MOVE_BRIDGE_REASONS: readonly string[] = Object.keys(NATIVE_MOVE_REFUSALS);
 /** Public reason codes of refused native moves. */
-export const NATIVE_MOVE_PUBLIC_REASON_CODES: readonly string[] = Object.values(REFUSALS).map(([, code]) => code);
-const HINTS = new Set<string>(Object.values(REFUSALS).map(([, , hint]) => hint));
+export const NATIVE_MOVE_PUBLIC_REASON_CODES: readonly string[] = Object.values(NATIVE_MOVE_REFUSALS).map(([, code]) => code);
+const HINTS = new Set<string>(Object.values(NATIVE_MOVE_REFUSALS).map(([, , hint]) => hint));
 
 /** True only for one of the fixed native-move hints; never a caller-derived string. */
 export function isNativeMoveHint(value: unknown): boolean {
   return typeof value === "string" && HINTS.has(value);
 }
 
+/** Bridge reasons that name the file in the way. */
+export const NATIVE_MOVE_BLOCKING_REASONS: ReadonlySet<string> = new Set(["note_being_edited", "citing_file_unsupported"]);
+
+/** An ordinary vault-relative path: nothing hidden, absolute or outside the vault. */
+export function isPlainVaultPath(value: string): boolean {
+  return value.length <= 1024 && !/[\\:\u0000-\u001f<>"|?*]/u.test(value) && value.split("/").every((part) => part !== "" && !part.startsWith("."));
+}
+
 /** Maps a Bridge refusal carried by an error to its public [code, reasonCode, hint], if it is one. */
 export function nativeMoveBridgeRefusal(error: unknown): readonly [BaseErrorCode, string, string] | undefined {
   const carrier = error as { details?: { reasonCode?: unknown }; reasonCode?: unknown } | undefined;
   for (const value of [carrier?.details?.reasonCode, carrier?.reasonCode]) {
-    if (typeof value === "string" && Object.hasOwn(REFUSALS, value)) return REFUSALS[value as BridgeReason];
+    if (typeof value === "string" && Object.hasOwn(NATIVE_MOVE_REFUSALS, value)) return NATIVE_MOVE_REFUSALS[value as BridgeReason];
   }
   return undefined;
 }
