@@ -82,17 +82,21 @@ const stoppingFile = (): string => path.join(installRoot(), "backend-stopping.js
 /**
  * Stops the server started from our own install directory, and returns once its process is gone.
  * A closed port proves nothing: the server closes it first, then finishes what its clients asked.
- * It is asked once and never forced, a write may be in progress. Any other process is left alone.
+ * On macOS and Linux it is asked once and never forced: a write may be in progress, and a second
+ * request would cut it. Windows has no such request: there the process ends at once, and the journal
+ * of the server is what tells, at its next start, whether a cut write was made.
+ * Any other process is left alone.
  */
 export async function stopBackend(port: number, seconds = 20): Promise<void> {
   const stopped = async (pid: number, ask: boolean): Promise<void> => {
+    // Noted before the request: a run cut in between must not lose the process.
+    writeAtomic(stoppingFile(), JSON.stringify({ pid }));
     if (ask) {
       try {
         process.kill(pid, "SIGTERM");
       } catch {
         // Already gone.
       }
-      writeAtomic(stoppingFile(), JSON.stringify({ pid }));
     }
     for (const end = Date.now() + seconds * 1000; alive(pid); ) {
       if (Date.now() > end) {
@@ -110,9 +114,15 @@ export async function stopBackend(port: number, seconds = 20): Promise<void> {
   };
 
   const leaving = recordedPid(stoppingFile());
-  if (leaving && alive(leaving) && (await isOurs(leaving))) await stopped(leaving, false);
+  // Still listening: noted, but never asked.
+  if (leaving && alive(leaving) && (await isOurs(leaving))) await stopped(leaving, (await listener(port)) === leaving);
   else fs.rmSync(stoppingFile(), { force: true });
-  if (!(await portAnswers(port))) return;
+  if (!(await portAnswers(port))) {
+    // Closing for another reason than this command: already asked, and still there.
+    const closing = recordedPid(backendPidFile());
+    if (closing && alive(closing) && (await isOurs(closing))) await stopped(closing, false);
+    return;
+  }
   for (const [index, find] of [() => recordedPid(backendPidFile()), () => listener(port)].entries()) {
     const pid = await find();
     const ours = await isOurs(pid);

@@ -199,26 +199,36 @@ test("a server that closed its port is not stopped until its process is gone: it
     fs.mkdirSync(paths.installRoot(), { recursive: true });
     const file = (name) => path.join(paths.installRoot(), name); const kill = process.kill.bind(process); let asked = 0;
     // Like a server with an open connection: the port closes at once, the process stays until "leave" exists. Windows has no such signal.
-    process.kill = (pid, signal) => signal === "SIGTERM" ? (asked += 1, fs.writeFileSync(file("asked"), ""), true) : kill(pid, signal);
+    const noted = []; let leaves = false; // some time after it was asked
+    process.kill = (pid, signal) => signal === "SIGTERM" ? (asked += 1, noted.push(JSON.parse(fs.readFileSync(file("backend-stopping.json"), "utf8")).pid === pid), fs.writeFileSync(file("asked"), ""), leaves && setTimeout(() => fs.writeFileSync(file("leave"), ""), 1500), true) : kill(pid, signal);
     const start = async () => {
       for (const name of ["asked", "leave"]) fs.rmSync(file(name), { force: true });
       const child = spawn(process.execPath, ["-e", 'const fs=require("fs"),s=require("net").createServer().listen(0,"127.0.0.1",()=>console.log(s.address().port));setInterval(()=>{if(fs.existsSync(process.argv[2]+"/asked"))s.close();if(fs.existsSync(process.argv[2]+"/leave"))process.exit()},50)', paths.serverEntryPath(), paths.installRoot()], { stdio: ["ignore", "pipe", "ignore"] });
       const port = Number(await new Promise((resolve) => child.stdout.once("data", (data) => resolve(String(data)))));
       fs.writeFileSync(file("backend.json"), JSON.stringify({ pid: child.pid }));
-      return { port, running: () => child.exitCode === null };
+      return { port, pid: child.pid, running: () => child.exitCode === null };
     };
     const held = await start(); const seen = [];
     for (let count = 0; count < 2; count += 1) seen.push(await backend.stopBackend(held.port, 1).then(() => "stopped", (error) => error.code + " " + /quit every AI application/u.test(error.next)), await portAnswers(held.port), held.running(), asked);
     fs.writeFileSync(file("leave"), "");
     seen.push(await backend.stopBackend(held.port, 5).then(() => "stopped"), held.running(), asked);
-    const slow = await start(); setTimeout(() => fs.writeFileSync(file("leave"), ""), 1500);
+    const slow = await start(); leaves = true;
     seen.push(await backend.stopBackend(slow.port, 10).then(() => "stopped"), slow.running(), asked);
-    return { seen, left: fs.readdirSync(paths.installRoot()).filter((name) => name.startsWith("backend")) };`);
-  assert.deepEqual(outcome, { left: [], seen: [
+    // Asked to stop by something else, then an installer that died before it asked.
+    const closing = await start(); fs.writeFileSync(file("asked"), "");
+    while (await portAnswers(closing.port)) await new Promise((resolve) => setTimeout(resolve, 50));
+    seen.push(await backend.stopBackend(closing.port, 1).then(() => "stopped", (error) => error.code), closing.running(), asked);
+    fs.writeFileSync(file("leave"), ""); seen.push(await backend.stopBackend(closing.port, 5).then(() => "stopped"), closing.running());
+    const cut = await start(); fs.writeFileSync(file("backend-stopping.json"), JSON.stringify({ pid: cut.pid })); fs.rmSync(file("backend.json"));
+    seen.push(await backend.stopBackend(cut.port, 15).then(() => "stopped"), cut.running(), asked);
+    return { noted, seen, left: fs.readdirSync(paths.installRoot()).filter((name) => name.startsWith("backend")) };`);
+  assert.deepEqual(outcome, { noted: [true, true, true], left: [], seen: [
     "SERVER_STILL_RUNNING true", false, true, 1,
     "SERVER_STILL_RUNNING true", false, true, 1,
     "stopped", false, 1,
     "stopped", false, 2,
+    "SERVER_STILL_RUNNING", true, 2, "stopped", false,
+    "stopped", false, 3,
   ] });
 });
 
