@@ -91,7 +91,7 @@ Ils sont compressés, **pas chiffrés** : qui peut lire ce fichier peut lire l�
 ### Quand le disque est plein ou le fichier abîmé
 
 - **Disque plein.** Toute écriture gouvernée est refusée avec `disk_full` quand le serveur ne peut plus écrire ses propres fichiers, annulation active ou non : rien n’a été écrit dans le coffre. Si le disque se remplit juste après l’écriture, la réponse est `disk_full_after_write`, ou un reçu inachevé : libérer de la place, puis lire l’état de l’opération. Un serveur ne peut pas démarrer sur un disque plein ; stderr nomme la cause.
-- **Fichier abîmé.** Le serveur le rouvre, et si le dommage est toujours là, il commence un nouveau fichier à côté (`….sqlite.r2`). Votre écriture passe. Sa réponse et la liste portent un `undoNotice` : les changements d’avant ne sont plus annulables. Le fichier abîmé est effacé quand ses textes ont dépassé la durée de garde.
+- **Fichier abîmé.** Le serveur le rouvre, et si le dommage est toujours là, il commence un nouveau fichier à côté (`….sqlite.r2`). Votre écriture passe. Sa réponse et la liste portent un `undoNotice` : les changements d’avant ne sont plus annulables. Le fichier abîmé est effacé quand ses textes ont dépassé la durée de garde. Un lot de déplacements en cours est expliqué dans [native note move](native-note-move-m3.md#several-notes-behind-one-plan).
 
 ## Où c’est disponible
 

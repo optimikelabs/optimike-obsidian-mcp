@@ -38,8 +38,8 @@ type StepRecord = {
 };
 type StepEnd = Pick<StepRecord, "state" | "reasonCode" | "blockingPath" | "exact" | "planRef">;
 class TakenOver extends Error {}
-/** One call of `run`: how it records its steps, and whether it sent anything to the vault. */
-type Execution = { save(): void; sent: boolean };
+/** One call of `run`: how it records its steps, and the last one it sent to the vault. */
+type Execution = { save(): void; sent?: number };
 
 /** Reason codes of the launched operations that have an undo wording. */
 const REASONS: Readonly<Record<string, string>> = {
@@ -114,9 +114,11 @@ export class UndoRunner implements StepRunner {
   async view(runId: string): Promise<RunView> {
     const run = this.require(runId);
     const steps = JSON.parse(run.steps) as StepRecord[];
+    // A lease this server could not give back (a full disk) does not mean that it still works.
+    const executing = run.leaseUntil > this.now() && (run.owner !== this.owner || this.active.has(runId));
     // Read-only: only says what is known now, the next apply records it.
     for (const record of steps) {
-      if (!record.planRef || !["running", "uncertain"].includes(record.state) || run.leaseUntil > this.now()) continue;
+      if (!record.planRef || !["running", "uncertain"].includes(record.state) || executing) continue;
       try {
         const receipt = await this.engine.operationStatus(record.planRef);
         if (receipt.outcome === "committed") record.state = "done";
@@ -137,7 +139,7 @@ export class UndoRunner implements StepRunner {
     const renewal = setInterval(() => { try { this.store().claimRun(runId, this.owner, LEASE_MS); } catch { /* Tried again. */ } }, LEASE_MS / 4);
     renewal.unref?.();
     let steps: StepRecord[] = [];
-    const execution: Execution = { save: () => save("in_progress"), sent: false };
+    const execution: Execution = { save: () => save("in_progress") };
     const save = (state: RunState) => {
       if (!this.store().saveRun(runId, this.owner, JSON.stringify(steps), state, LEASE_MS)) throw new TakenOver();
     };
@@ -168,10 +170,14 @@ export class UndoRunner implements StepRunner {
         const view = this.viewOf(stored);
         return view.state === "done" ? view : { ...view, state: "in_progress", nextAction: "status" };
       }
-      if (!execution.sent) return error instanceof TakenOver ? refuse("undo_plan_unavailable") : Promise.reject(error);
+      if (execution.sent === undefined) return error instanceof TakenOver ? refuse("undo_plan_unavailable") : Promise.reject(error);
       // This call wrote, and can no longer record it: only its own memory says how far it went.
-      for (const record of steps) if (record.state === "running") Object.assign(record, { state: "uncertain", reasonCode: "undo_step_uncertain" });
-      const state = steps.every((record) => record.state === "done") ? "done" : "uncertain";
+      for (const [index, record] of steps.entries()) if (record.state === "running")
+        Object.assign(record, index === execution.sent ? { state: "uncertain", reasonCode: "undo_step_uncertain" } : { state: "pending" });
+      const next = steps.find((record) => record.state === "pending"), reason = reasonOf(error);
+      if (next && reason && isPublicReasonCode(reason)) next.reasonCode = reason;
+      const state = steps.every((record) => record.state === "done") ? "done"
+        : stored && !steps.some((record) => record.state === "uncertain") ? "stopped" : "uncertain";
       const view = this.viewOf({ ...run, steps: JSON.stringify(steps), state });
       return stored || state === "done" ? view : { ...view, nextAction: "none" };
     } finally {
@@ -226,7 +232,7 @@ export class UndoRunner implements StepRunner {
     if (added !== undefined) return { state: "refused", reasonCode: "move_unannounced_file", blockingPath: added, planRef: undefined };
     record.planRef = receipt.planRef;
     execution.save();
-    execution.sent = true;
+    execution.sent = index;
     try { receipt = await operation.apply(receipt.planRef, key); }
     catch (error) {
       try { receipt = await this.engine.operationStatus(receipt.planRef); }
@@ -273,14 +279,16 @@ export class UndoRunner implements StepRunner {
     const ended = this.endOf(receipt, record);
     if (ended) return ended.state === "refused" ? "absent" : ended;
     try {
-      if (await this.reached(record.step)) return { state: "done", planRef };
+      const reached = await this.reached(record.step);
+      if (reached === "elsewhere") return { ...uncertain, reasonCode: "undo_note_missing" };
+      if (reached) return { state: "done", planRef };
       if (receipt.outcome !== null && await this.engine.proveAbsent(planRef)) return "absent";
     } catch { /* Not provable now. */ }
     return uncertain;
   }
 
-  /** The vault already shows what the step had to do. */
-  private async reached(step: Step): Promise<boolean> {
+  /** The vault already shows what the step had to do. `elsewhere`: the note of a move left its path, and is not found again as it was. */
+  private async reached(step: Step): Promise<boolean | "elsewhere"> {
     if (step.type === "ensure_folder") return false;
     // An absent note proves nothing: the person may have renamed it. Only the Bridge knows what went to the trash.
     if (step.type === "trash") {
@@ -289,7 +297,9 @@ export class UndoRunner implements StepRunner {
     }
     if (step.type === "move") {
       const [source, target] = await Promise.all([this.engine.read(step.from), this.engine.read(step.to)]);
-      return !source && !!target && this.masked(target.content, await this.keys()) === step.maskedSha256;
+      const same = async (note: { content: string } | undefined) => !!note && this.masked(note.content, await this.keys()) === step.maskedSha256;
+      if (source) return !target || await same(source) ? false : "elsewhere";
+      return await same(target) || "elsewhere";
     }
     const now = await this.engine.read(step.path), text = this.store().imageText(step.operationId, step.path);
     const keys = this.changeKeys(step.operationId);

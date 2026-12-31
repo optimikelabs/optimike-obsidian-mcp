@@ -1,10 +1,11 @@
 // Undo through the public tools, on a disposable vault: `node scripts/test-undo.mjs [section...]`.
 // Without a name, every section runs. Each one starts its own server, so they can run apart.
 import { isolatedStateDirectory } from "./test-support/isolated-state.mjs";
+import { damage } from "./test-support/damaged-database.mjs";
 import { sha256, startServer, UndoVault } from "./test-support/undo-vault.mjs";
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -818,16 +819,6 @@ sections.review = async () => {
 };
 
 // --- The file of previous texts is damaged: the writes go on, and the answers say what is lost ----------------------
-/** Real damage, seen by servers that hold the file: every page but the first becomes noise. */
-const damage = (file) => {
-  const db = new DatabaseSync(file);
-  db.exec("CREATE TABLE IF NOT EXISTS unrelated(x); DROP TABLE unrelated");
-  db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
-  db.close();
-  const bytes = randomBytes(readFileSync(file).length - 4096), handle = openSync(file, "r+");
-  writeSync(handle, bytes, 0, bytes.length, 4096);
-  closeSync(handle);
-};
 sections.damaged = async () => {
   const t = await setup("damaged"), other = await startServer(t.vault, { name: t.name });
   t.reset({ "Note.md": "un\n", "Autre.md": "a\n", "Lien.md": "voir [[Note]]\n" }, ["Dossier"]);

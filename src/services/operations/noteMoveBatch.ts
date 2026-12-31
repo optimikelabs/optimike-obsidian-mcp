@@ -64,6 +64,8 @@ export function orderMoves(moves: readonly NoteMove[]): { order: number[]; cycle
   return { order, cycle: [...cycle].sort((a, b) => a - b) };
 }
 
+const UNKNOWN = "This batch does not exist, has expired, or was in a file that was damaged and replaced: some of its notes may have moved. Plan the same moves with a new idempotencyKey: a line refused because its source is missing was probably moved already, so look at its destination and leave it out.";
+
 /** Two to twenty-five moves behind one plan. Not a transaction: note by note, stopping at the first refusal. */
 export class NoteMoveBatch {
   constructor(private readonly runner: UndoRunner, private readonly backend: Pick<NativeNoteMoveBackend, "preflight">,
@@ -147,22 +149,39 @@ export class NoteMoveBatch {
   }
 
   async apply(planRef: string, key: string) {
-    const runId = this.runId(planRef);
-    for (const step of (await this.runner.view(runId)).steps) if (step.state !== "done") this.authorize("apply", step.path);
+    const runId = this.runId(planRef), known = await this.known(this.runner.view(runId));
+    for (const step of known.steps) if (step.state !== "done") this.authorize("apply", step.path);
     // Once taken back, finishing the rest would leave the notes in two places.
     this.undo?.assertNotUndone(planRef);
-    return this.worded(await this.runner.run(runId, key, APPLY_BUDGET_MS));
+    try { return this.worded(await this.known(this.runner.run(runId, key, APPLY_BUDGET_MS))); }
+    catch (error) {
+      // This call wrote nothing, but an earlier one did: "nothing was written, plan again" would hide the notes already moved.
+      const next = known.steps.findIndex((step) => step.state !== "done");
+      if (reasonOf(error) !== "disk_full" || known.steps.every((step) => step.state === "pending")) throw error;
+      const sent = ["running", "uncertain"].includes(known.steps[next].state);
+      return this.worded({ ...known, state: sent ? "uncertain" : "stopped",
+        steps: known.steps.map((step, index) => index === next ? { ...step, ...(sent ? { state: "uncertain" as const } : {}), reasonCode: "disk_full" } : step) });
+    }
   }
 
-  async status(planRef: string) { return this.worded(await this.runner.view(this.runId(planRef))); }
+  async status(planRef: string) { return this.worded(await this.known(this.runner.view(this.runId(planRef)))); }
 
-  private runId(planRef: string): string { return REFERENCE.exec(planRef)?.[1] ?? refuseUndo("undo_plan_unavailable"); }
+  private async known(view: Promise<RunView>): Promise<RunView> {
+    try { return await view; }
+    catch (error) { return reasonOf(error) === "undo_plan_unavailable" ? refuseUndo("undo_plan_unavailable", {}, UNKNOWN) : Promise.reject(error); }
+  }
+
+  private runId(planRef: string): string { return REFERENCE.exec(planRef)?.[1] ?? refuseUndo("undo_plan_unavailable", {}, UNKNOWN); }
 
   /** Undo counts texts given back; a batch gives none back. */
   private worded(view: RunView) {
     const { exactNotes: _exact, linksRepairedOnly: _links, ...rest } = view;
     // Refused before any operation: the vault is not the one of the plan, so calling again cannot move this note.
-    const outdated = view.state === "stopped" && view.steps.some((step) => step.state === "refused" && !step.planRef && OUTDATED.has(step.reasonCode ?? ""));
+    const outdated = view.steps.some((step) => step.state === "refused" ? !step.planRef && OUTDATED.has(step.reasonCode ?? "") && view.state === "stopped"
+      // Sent without a word from Obsidian, and the note is no longer where either answer would leave it: only a new plan reads the vault again.
+      : step.state === "uncertain" && step.reasonCode === "undo_note_missing")
+      // The record of the batch was lost while it ran.
+      || (view.nextAction === "none" && view.state !== "done");
     const undone = this.undo?.isUndone(view.planRef) === true;
     return { ...rest, nextAction: undone ? "none" as const : outdated ? "plan" as const : view.nextAction, steps: view.steps.map((step) => {
       if (step.state === "done" && step.planRef && (undone || this.undo?.isUndone(step.planRef))) return { ...step, reasonCode: "undo_already_undone" };
