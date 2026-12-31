@@ -104,8 +104,8 @@ function readState(filename) {
   return { local, server, pending, known: true };
 }
 
-// Change the state while nothing else has it open. ob keeps it open as long as it runs, even without its launcher, and
-// this lock is refused until then.
+// Change the state under its exclusive lock. ob reads the state when it starts and keeps it open as long as it runs, even
+// without its launcher: the lock is refused until then.
 function changeState(state, change) {
   const filename = path.join(state, "state.db");
   if (!existsSync(filename)) return null;
@@ -134,19 +134,13 @@ export async function keepCursor(state) {
   changeState(state, (get, set) => set(COMPLETE, get("version") ?? "0"));
 }
 
-/** Go back to the cursor of the last complete pass, or tell why a pass must not start from this state, or null. */
-export async function cursorRefusal(state, lastPassComplete) {
+// Go back to the cursor of the last complete pass. False when none is known, after a first download that was cut or
+// passes without this guard: nothing tells what is missing, not even a receipt that says "ok".
+function goBack(state) {
   return changeState(state, (get, set) => {
     const [version, complete] = [Number(get("version") ?? 0), get(COMPLETE)];
-    if (complete !== undefined) {
-      if (version > Number(complete)) set("version", complete);
-    } else if (lastPassComplete && get("initial") === "false") {
-      set(COMPLETE, String(version));
-    } else if (version) {
-      // A first download that was cut, or a pass from before this key: nothing tells what is missing.
-      return "server_copy_incomplete";
-    }
-    return null;
+    if (version > Number(complete)) set("version", complete);
+    return complete !== undefined || !version;
   });
 }
 
@@ -170,6 +164,7 @@ export async function serverCopyRefusal(vault, state, client, { limit, newLimit,
   if (fresh && ["", "-wal", "-shm"].some(suffix => existsSync(path.join(state, "state.db" + suffix)))) {
     return { refusal: "server_copy_not_fresh", detail: "state.db, state.db-wal or state.db-shm is still there" };
   }
+  if (goBack(state) === false) return { refusal: "server_copy_incomplete" };
   const { local, server, pending, known: stateKnown } = readState(path.join(state, "state.db"));
   const { files, folders } = await listCopy(vault, client);
   if (fresh) {

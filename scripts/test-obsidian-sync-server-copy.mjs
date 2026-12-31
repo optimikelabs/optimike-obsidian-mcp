@@ -97,8 +97,8 @@ await writeFile(cli, [
   // A pass on a server that keeps every version (OB_SERVER), with the bookkeeping of ob: each announcement moves the
   // cursor at once, and the end of one erases all those of its path. The next one arrives while one is treated, or all
   // are there from the start ("together"). With "latest", the server skips the versions it has replaced. "cut" stops
-  // after that many steps, or just before the end, and keeps the state open, as ob does, unless it "fails".
-  'async function serve({ cut, together, latest, fails }) {',
+  // after that many steps, or just before the end, and keeps the state open, as ob does, unless it "exits".
+  'async function serve({ cut, together, latest, exits }) {',
   '  const db = await openState();',
   '  const read = key => db.prepare("SELECT value FROM meta WHERE key = ?").get(key)?.value;',
   '  const set = (key, value) => db.prepare("INSERT OR REPLACE INTO meta VALUES (?, ?)").run(key, String(value));',
@@ -115,10 +115,19 @@ await writeFile(cli, [
   '    queue.push(record);',
   '    db.prepare("INSERT OR REPLACE INTO pending_files VALUES (?, ?, ?)").run(record.uid, record.path, JSON.stringify(record));',
   '    set("version", record.uid);',
+  '    if (!initial) console.log(`Push: ${record.path} (${record.deleted ? "deleted" : "updated"})`);',
+  '    if (!coming.length) ready();',
   '  };',
+  // Once everything is announced, and before all of it is treated.
+  '  const ready = () => {',
+  '    set("initial", false);',
+  '    set("version", Math.max(from, ...log.map(({ uid }) => uid)));',
+  '  };',
+  '  if (!coming.length) ready();',
   '  let steps = 0;',
   '  const stop = async () => {',
-  '    if (fails) process.exit(1);',
+  '    if (exits === 0) console.log("\\nReceived signal to shut down...");',
+  '    if (exits !== undefined) return process.exit(exits);',
   '    writeFileSync(OB_SERVER + ".pid", String(process.pid));',
   '    renameSync(OB_SERVER + ".pid", OB_SERVER + ".cut");',
   '    setInterval(() => {}, 1000);',
@@ -139,8 +148,6 @@ await writeFile(cli, [
   '    db.prepare("DELETE FROM pending_files WHERE path = ?").run(record.path);',
   '    await step();',
   '  }',
-  '  set("initial", false);',
-  '  set("version", Math.max(from, ...log.map(({ uid }) => uid)));',
   '  const push = async record => {',
   '    log.push({ ctime: 1, folder: false, deleted: false, ...record, uid: Math.max(0, ...log.map(({ uid }) => uid)) + 1 });',
   '    writeFileSync(OB_SERVER, JSON.stringify(log));',
@@ -162,6 +169,7 @@ await writeFile(cli, [
   '    const { mtimeMs, size } = statSync(path.join(vault, file));',
   '    put(db, "local_files", { path: file, folder: false, mtime: Math.round(mtimeMs), size, hash, synchash: hash });',
   '    await push({ path: file, hash, size, mtime: Math.round(mtimeMs), content });',
+  '    console.log("Upload complete", file);',
   '  }',
   '  if (cut === "end") await stop();',
   '  db.close();',
@@ -170,9 +178,11 @@ await writeFile(cli, [
   'if (command === "sync-status") console.log(JSON.stringify({ vaultPath: vault, ...JSON.parse(OB_CONFIG) }));',
   'else {',
   '  appendFileSync(OB_CALLS, "sync\\n");',
-  // Each chunk leaves only once the previous one was handed over. "hang" then waits to be killed.
+  // Each chunk leaves only once the previous one was handed over. "hang" then waits to be killed, and "pause" makes sure
+  // that the launcher reads the two chunks around it apart.
   '  const chunks = JSON.parse(OB_OUTPUT);',
   '  for (const chunk of chunks) if (chunk === "hang") setInterval(() => {}, 1000);',
+  '    else if (chunk === "pause") await new Promise(resolve => setTimeout(resolve, 200));',
   '    else if (chunk.records) await pass(chunk);',
   '    else if (chunk.announced) await receive(chunk.announced);',
   '    else if (chunk.serve) await serve(chunk.serve);',
@@ -646,15 +656,15 @@ const cases = {
   // ob erases every announcement of a path once it has treated one of them, and its cursor is already past them all.
   async "an announcement that a cut pass lost comes back"() {
     for (const [index, [label, cut]] of [["it arrives while the one before is treated", {}], ["both wait from the start", { together: true }],
-      ["the server only sends the last version", { latest: true }], ["ob fails, and its launcher goes on", { fails: true }]].entries()) {
+      ["the server only sends the last version", { latest: true }], ["ob fails, and its launcher goes on", { exits: 1 }]].entries()) {
       const f = await fixture("lost-" + index);
       const note = title("note");
       const start = await f.publish([note, "départ"], [title("autre"), "autre"]);
       f.say([{ serve: {} }]);
       await f.allowed("fresh copy", ["--server-copy", "--fresh-copy"]);
       const last = await f.publish([note, "A"], [note, "B"]);
-      if (cut.fails) {
-        f.say([{ serve: { cut: 1, fails: true } }]);
+      if (cut.exits) {
+        f.say([{ serve: { cut: 1, exits: 1 } }]);
         await f.refused(undefined, label, [], {}, 1);
       } else {
         const end = await f.killed(label, { cut: 1, together: cut.together });
@@ -722,6 +732,16 @@ const cases = {
     }
   },
 
+  async "a fresh copy that never connected"() {
+    const f = await fixture("offline");
+    await f.publish([title("a"), "a"]);
+    f.meta("schema_version", 1);
+    for (const key of ["version", "initial", "server_copy_cursor"]) f.meta(key, null);
+    f.say([{ serve: {} }]);
+    await f.allowed("nothing was announced: the first download starts");
+    assert.deepEqual(await f.asked(), ["initial 0"]);
+  },
+
   async "the cursor belongs to its state"() {
     const f = await fixture("cursor");
     const note = title("note");
@@ -737,7 +757,7 @@ const cases = {
     await cp(f.state, backup, { recursive: true });
 
     // Only a complete pass with the option moves it, and nothing else reads it.
-    let last = await f.publish([note, "A"], [note, "B"]);
+    const last = await f.publish([note, "A"], [note, "B"]);
     (await f.killed("cut", { cut: 1 }))();
     await asks(last, "without the option, the state is left alone", []);
     f.config.syncMode = "pull-only";
@@ -765,27 +785,55 @@ const cases = {
     f.config.vaultId = vaultId;
     await asks(last, "the first state did not move");
 
-    // A state from before this cursor: only a receipt that says "ok" for this client vouches for it.
-    const receipt = await f.receipt();
-    for (const [label, before] of Object.entries({ "last pass cut": { ...receipt, state: "running" }, "last pass failed": { ...receipt, state: "error" },
-      "another client": { ...receipt, clientBinding: "0".repeat(64) }, "no receipt": undefined, "unreadable receipt": "{" })) {
-      f.meta("server_copy_cursor", null);
-      if (before) await writeFile(f.receiptPath, typeof before === "string" ? before : JSON.stringify(before)); else await rm(f.receiptPath);
-      for (const time of ["", ", again"]) await f.refused("server_copy_incomplete", label + time);
+  },
+
+  // The ordinary passes before the option was added may have lost an announcement under a receipt that says "ok".
+  async "a state from passes without the option starts again"() {
+    for (const [index, [label, cut]] of [["never cut", undefined], ["cut, then a complete pass", 1], ["stopped by a signal, with exit code 0", 0]].entries()) {
+      const f = await fixture("plain-" + index);
+      const note = title("note");
+      await f.publish([note, "départ"]);
+      f.say([{ serve: {} }]);
+      await f.allowed("first pass", []);
+      if (cut !== undefined) {
+        await f.publish([note, "A"], [note, "B"]);
+        f.say([{ serve: { cut: 1, exits: cut } }]);
+        if (cut) assert.equal((await f.run([])).code, 1); else await f.allowed(label, []);
+        f.say([{ serve: {} }]);
+        if (cut) await f.allowed("the next ordinary pass", []);
+        assert.equal(await readFile(f.at(note), "utf8"), "A", "B is lost, and the receipt says ok");
+      }
+      for (const extra of [[], ["--accept-changes", "1"]]) await f.refused("server_copy_incomplete", label, extra);
+      await move(f.vault, path.join(f.base, "copy"), content);
+      await move(f.state, path.join(f.base, "state"), database);
+      await f.allowed("way out: the repair", ["--server-copy", "--fresh-copy"]);
+      await f.allowed("the next pass is an ordinary one");
+      assert.equal(await readFile(f.at(note), "utf8"), cut === undefined ? "départ" : "B");
     }
-    f.meta("initial", "true");
-    await writeFile(f.receiptPath, JSON.stringify(receipt));
-    await f.refused("server_copy_incomplete", "the server had not finished its first list");
-    f.meta("initial", "false");
-    await writeFile(f.receiptPath, JSON.stringify(receipt));
-    f.config.conflictStrategy = "merge";
-    await f.refused("server_copy_conflict_strategy", "last pass complete, then a refusal");
-    f.config.conflictStrategy = "conflict";
-    last = await f.publish([note, "C"], [note, "D"]);
-    const kept = Number(f.meta("server_copy_cursor"));
-    (await f.killed("cut", { cut: 1 }))();
-    await asks(kept, "the cursor was kept in time");
-    assert.equal(await readFile(f.at(note), "utf8"), "D");
+  },
+
+  // The echo of an upload drops the version from elsewhere that arrived meanwhile. ob only names both.
+  async "a change from elsewhere that an upload drops stops the pass"() {
+    const [note, other] = [title("note"), title("note") + ".md"];
+    const upload = ["Uploading file " + note + "\n", "Upload complete " + note + "\n"];
+    const push = (file, kind = "updated") => "Push: " + file + " (" + kind + ")\n";
+    const f = await fixture("upload-usual");
+    await f.synced([title("présente")]);
+    f.say([push(other), "Uploading file " + push(note), "Upload complete " + push(note), "Uploading", " file " + note + "\n", push(other),
+      "Push: " + note + "\n", "Upload complete " + note + "\n", push(note), "Accepted Uploading file " + note + "\n", "Uploading file " + note, "pause", " suite.md\n", "Fully synced\n"]);
+    await f.allowed("no line for the echo, another file meanwhile, the same file once sent, then a name that starts with its own");
+    for (const [index, [label, lines]] of [["during the upload", [upload[0], push(note)]], ["deleted elsewhere", [upload[0] + push(note, "deleted")]],
+      ["cut across two reads", [upload[0], push(note).slice(0, 12), "pause", push(note).slice(12)]],
+      ["while ob reads the file, or without a conflict copy", [push(note), upload[0]]]].entries()) {
+      const g = await fixture("upload-" + index);
+      await g.synced([title("présente")]);
+      await g.publish([note, "départ"]);
+      g.say([...lines, ...Array(15).fill("pause"), { serve: {} }, "hang"]);
+      await g.refused("server_copy_conflict_stopped", label, [], {}, 1);
+      assert.ok(!existsSync(path.join(g.base, "server.json.asked")), "ob is killed at once");
+      g.say(["Fully synced\n"]);
+      await g.refused("server_copy_conflict_stopped", label + ", next pass");
+    }
   },
 
   // The documented repair: content and state.db aside, then one pass that downloads everything.

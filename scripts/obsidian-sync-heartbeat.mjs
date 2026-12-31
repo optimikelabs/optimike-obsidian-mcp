@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { jsonLine, writeSynced } from "./semantic-index/generation.mjs";
 import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
-import { cursorRefusal, keepCursor, serverCopyRefusal } from "./obsidian-sync-server-copy.mjs";
+import { keepCursor, serverCopyRefusal } from "./obsidian-sync-server-copy.mjs";
 
 async function main() {
   const { values } = parseArgs({ options: {
@@ -74,16 +74,12 @@ async function main() {
   // ob met a conflict it settles by sending this copy's version over the other one, which it now holds as received.
   // Every later receipt says so, until a pass from a fresh copy succeeds.
   let conflictStopped = false;
-  let lastPassComplete = false;
   try {
     const previous = JSON.parse(await readFile(filename, "utf8"));
     if (previous.version === 3 && previous.vaultBinding === vaultBinding) {
       if (typeof previous.vaultRoot === "string") lastRoot = previous.vaultRoot;
       conflictStopped = previous.conflictStopped === true;
-      if (previous.clientBinding === clientBinding) {
-        lastSuccessfulPull = previous.lastSuccessfulPull ?? null;
-        lastPassComplete = previous.state === "ok";
-      }
+      if (previous.clientBinding === clientBinding) lastSuccessfulPull = previous.lastSuccessfulPull ?? null;
     }
   } catch {
     // A missing or invalid prior receipt leaves freshness unknown.
@@ -112,15 +108,11 @@ async function main() {
   } else if (fresh && !serverCopy) {
     [refusal, detail] = ["server_copy_not_fresh", "the sync mode is not bidirectional"];
   } else if (serverCopy) {
-    const state = stateDirectory(client.vaultId);
-    const refused = error => error.refusal ?? (UNREADABLE.includes(error.code) ? "vault_unreadable" : "sync_state_unknown");
-    // Before any other refusal replaces the receipt, which may be all that tells that the last pass was complete.
-    const cursor = fresh ? null : await cursorRefusal(state, lastPassComplete).catch(refused);
     // The server writes only while the receipt is "ok": stop it before the copy is read.
     await publish("running", startedAt);
-    ({ refusal, detail } = rootChanged ? { refusal: "vault_root_changed" } : cursor ? { refusal: cursor }
-      : await serverCopyRefusal(vault, state, client, { limit, newLimit, accepted, fresh })
-        .catch(error => ({ refusal: refused(error) })) ?? {});
+    ({ refusal, detail } = rootChanged ? { refusal: "vault_root_changed" }
+      : await serverCopyRefusal(vault, stateDirectory(client.vaultId), client, { limit, newLimit, accepted, fresh })
+        .catch(error => ({ refusal: error.refusal ?? (UNREADABLE.includes(error.code) ? "vault_unreadable" : "sync_state_unknown") })) ?? {});
   } else {
     refusal = await guardRefusal(vault, client, rootChanged)
       .catch(error => error.vaultUnreadable ? "vault_unreadable" : "sync_state_unknown");
@@ -144,6 +136,13 @@ async function main() {
         stdio: ["ignore", ...Array(2).fill(values["server-copy"] ? "pipe" : "ignore")], windowsHide: true, signal, killSignal: "SIGKILL",
       });
       let failed = false;
+      const stopConflict = () => {
+        conflictStopped = true;
+        stopped = "server_copy_conflict_stopped";
+        child.kill("SIGKILL");
+      };
+      const announced = new Set();
+      let sending;
       for (const output of [child.stdout, child.stderr]) {
         let line = "";
         output?.setEncoding("latin1").on("data", chunk => {
@@ -154,10 +153,14 @@ async function main() {
             child.kill("SIGKILL");
           }
           // It could not read one of two versions, or keeps this one without a conflict copy: it sends it next.
-          if (/^(?:Merge failed|Rejected server change)/mu.test(line)) {
-            conflictStopped = true;
-            stopped = "server_copy_conflict_stopped";
-            child.kill("SIGKILL");
+          if (/^(?:Merge failed|Rejected server change)/mu.test(line)) stopConflict();
+          // It sends a file that also changed elsewhere since the pass began: it drops that version, or could not keep
+          // both. A change it has applied, or kept as a conflict copy, is never followed by an upload of the same file.
+          for (const whole of line.split("\n").slice(0, -1)) {
+            const [, push, sent, done] = /^(?:Push: (.+) \((?:updated|deleted)\)|Uploading file (.+)|Upload complete (.+))$/u.exec(whole) ?? [];
+            if (push) announced.add(push);
+            if (sent || done) sending = sent;
+            if (announced.has(sending)) stopConflict();
           }
           if (/^Fully synced\n/mu.test(line)) complete ??= true;
           if (/^Received signal to shut down/mu.test(line)) complete = false;
