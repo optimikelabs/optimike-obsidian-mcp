@@ -244,7 +244,7 @@ export class UndoVault {
         if (!this.notes.has(name)) refuse(404, "not_found");
         return { raw: this.notes.get(name), note: name };
       }
-      if (method === "PUT") { this.set(name, body); this.effects.push({ route: "PUT", body: name }); return null; }
+      if (method === "PUT") { this.set(name, body); this.effects.push({ route: "PUT", body: name }); return this.losePut ? "drop" : null; }
       if (method === "POST") { this.set(name, (this.notes.get(name) ?? "") + body); this.effects.push({ route: "POST", body: name }); return null; }
     }
     refuse(404, "fixture_not_found");

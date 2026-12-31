@@ -146,6 +146,40 @@ sections.dates = async () => {
   t.vault.notes.set("Note.md", t.vault.notes.get("Note.md").replace("statut: actif", "statut: clos"));
   await t.refused(again.planRef, "undo_note_changed");
   await t.end();
+
+  // What is written back carries the dates of now: a plugin that does not write again must not find an old one.
+  const { withCurrentDates } = await import("../dist/services/operations/undoText.js");
+  const now = dated.replace("2026-01-02", "2026-12-31").replace("ancien", "nouveau").replace("actif", "clos");
+  assert.equal(withCurrentDates(dated, now, ["créé", "modifié"]), dated.replace("2026-01-02", "2026-12-31"));
+  assert.equal(withCurrentDates(dated, now, []), dated);
+};
+
+// --- A change nobody can vouch for: no undo until its own family has settled it ------------------------------------------
+sections.origin = async () => {
+  const t = await setup("origin");
+  for (const [kind, when, family, args] of [
+    ["edit", "before", "obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") }],
+    ["delete", "before", "obsidian_note_delete", { path: "Note.md" }],
+    ["delete", "after", "obsidian_note_delete", { path: "Note.md" }],
+    ["edit", "after", "obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") }],
+  ]) {
+    const label = `${kind} cut ${when}`, key = randomUUID();
+    t.reset({ "Note.md": "ancien\n" });
+    const before = t.vault.bytes(), planned = await t.server.call(`${family}_plan`, { ...args, idempotencyKey: key });
+    const reached = new Promise((resolve) => { t.vault[when] = async () => { t.vault[when] = undefined; await t.server.kill(); resolve(); return "drop"; }; });
+    t.server.call(`${family}_apply`, { planRef: planned.planRef, idempotencyKey: key }).catch(() => {});
+    await reached;
+    if (kind === "delete") t.vault.restart(); // Obsidian too: nobody holds the receipt any more.
+    await t.start();
+    if (kind === "edit" && when === "after") { // The note itself says that it was written.
+      await t.undo(planned.planRef);
+      assert.deepEqual(t.vault.bytes(), before, label);
+      continue;
+    }
+    const refusal = await t.refused(planned.planRef, "undo_origin_uncertain");
+    assert.deepEqual([refusal.details.statusTool, refusal.details.planRef], [`${family}_status`, planned.planRef], label);
+  }
+  await t.end();
 };
 
 // --- 3. A creation goes to the trash, unless someone wrote in it ---------------------------------------------------------
@@ -171,8 +205,14 @@ sections.create = async () => {
   assert.equal(permission.details.setting, "Allow note deletion");
   assert.equal(permission.details.nextAction, "ask_person");
   t.vault.allow.delete = true;
-  // The right is taken back between the preview and the execution: same refusal, and the same plan finishes later.
+  // Someone writes in it between the preview and the execution.
   const plan = await t.plan(kept.planRef);
+  t.vault.notes.set("Dossier/Gardée.md", "a\nune phrase de la personne\n");
+  const written = await t.apply(plan);
+  assert.deepEqual([written.state, written.steps[0].reasonCode], ["stopped", "undo_note_changed"]);
+  assert.equal(t.vault.notes.get("Dossier/Gardée.md"), "a\nune phrase de la personne\n");
+  t.vault.notes.set("Dossier/Gardée.md", "a\n");
+  // The right is taken back between the preview and the execution: same refusal, and the same plan finishes later.
   t.vault.allow.delete = false;
   const stopped = await t.apply(plan);
   assert.deepEqual([stopped.state, stopped.steps[0].reasonCode], ["stopped", "undo_permission_missing"]);
@@ -537,6 +577,11 @@ sections.list = async () => {
   assert.equal((await list({ planRef: "obsidian-undo:v1:" + randomUUID() })).error.details.reasonCode, "undo_plan_unavailable");
   await other.close();
   await t.end();
+  // A caller that cannot be told apart from another one never gets a change marked as its own.
+  Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: "http://127.0.0.1:1" });
+  const { connectionOf } = await import("../dist/mcp-server/changeTraceGate.js");
+  assert.equal(connectionOf("identity:unverified"), undefined);
+  assert.notEqual(connectionOf("identity:a"), connectionOf("identity:b"));
 };
 
 // --- 10. A folder denied to agents: no text and no path of it, in any answer or on disk ------------------------------------
@@ -562,7 +607,15 @@ sections.denied = async () => {
   const service = new UndoService(recorder, { status: async () => { throw new Error("never asked"); } });
   assert.doesNotMatch(JSON.stringify(service.list({ limit: 50 }, undefined)), /Privé|intime/u);
   await assert.rejects(service.plan(change(refs[0], "").changeRef, "k"), (error) => error.reasonCode === "undo_not_recorded" && !/Privé/u.test(JSON.stringify(error) + error.message));
+  // Another server, started without that setting, keeps writing in the shared file: this one stays silent about it.
+  const elsewhere = new UndoRecorder(file, options), late = randomUUID();
+  elsewhere.prepare(change(late, "Privé/Tardive.md"), []);
+  elsewhere.settled(late, "committed");
+  elsewhere.close();
+  assert.doesNotMatch(JSON.stringify(service.list({ limit: 50 }, undefined)), /Privé/u);
+  await assert.rejects(service.plan(change(late, "").changeRef, "k2"), (error) => error.reasonCode === "undo_not_recorded" && !/Privé/u.test(JSON.stringify(error) + error.message));
   recorder.close();
+  new UndoRecorder(file, options, (path) => path.startsWith("Privé/")).close(); // Erased at its next start, as above.
   const { inflateRawSync, brotliDecompressSync, inflateSync, gunzipSync, zstdDecompressSync } = await import("node:zlib");
   const database = new DatabaseSync(file, { readOnly: true });
   for (const { name } of database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) for (const row of database.prepare(`SELECT * FROM "${name}"`).all()) for (const value of Object.values(row)) {

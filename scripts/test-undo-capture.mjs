@@ -122,6 +122,15 @@ try {
   await server.call("obsidian_manage_tags", { filePath: "Edit.md", operation: "list", tags: [] });
   await server.call("obsidian_text_patch_plan", { ...writes.text[1], idempotencyKey: randomUUID() });
   assert.equal(read(server.undoFile, "SELECT count(*) AS n FROM changes")[0].n, listed, "reads and plans are not changes");
+  // Written, answer lost: it may have been written. Refused before any effect: nothing to list.
+  const overwrite = { targetType: "filePath", targetIdentifier: "Directe.md", content: "y", modificationType: "wholeFile", wholeFileMode: "overwrite", overwriteIfExists: true };
+  vault.losePut = true;
+  const lost = await server.call("obsidian_update_note", overwrite);
+  vault.losePut = false;
+  assert.equal(lost.isError, true, JSON.stringify(lost));
+  assert.deepEqual(read(server.undoFile, "SELECT tool, outcome FROM changes ORDER BY seq DESC LIMIT 1"), [{ tool: "obsidian_update_note", outcome: "uncertain" }]);
+  assert.equal((await server.call("obsidian_update_note", { ...overwrite, targetIdentifier: "Absente.md", createIfNeeded: false })).isError, true);
+  assert.equal(read(server.undoFile, "SELECT count(*) AS n FROM changes")[0].n, listed + 1, "a refusal is not a change");
 
   // --- Retention 0: 4.1.0 behaviour, and what was kept is erased -----------------------------------------------------
   const secret = randomBytes(24).toString("hex");
@@ -140,6 +149,25 @@ try {
 
   }
   if (runs("store")) {
+  // --- What is kept is what the sealed operation is about to replace ---------------------------------------------------
+  {
+    Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: "http://127.0.0.1:1" });
+    const { UndoCapture } = await import("../dist/services/operations/undoRecorder.js");
+    const prepared = [], notes = { "N.md": "scellé", "V.md": "[[N]]" };
+    const capture = new UndoCapture({ enabled: true, prepare: (change, images) => prepared.push(images.map((image) => image.text)) },
+      async (note) => ({ path: note, content: notes[note], sha256: sha256(notes[note]) }), async () => []);
+    const row = { operationId: "a", path: "N.md", bindingFingerprint: "b" }, sealed = Object.entries(notes).map(([note, text]) => ({ path: note, sha256: sha256(text) }));
+    const before = () => capture.before(row, { kind: "move", changeRef: "r", tool: "t", newPath: "M.md" }, sealed);
+    assert.equal(await before(), undefined);
+    for (const changed of ["N.md", "V.md"]) {
+      const text = notes[changed];
+      notes[changed] = "écrit entre-temps";
+      assert.deepEqual(await before(), { outcome: "conflict", reason: "note_changed_before_effect" }, changed);
+      notes[changed] = text;
+    }
+    assert.deepEqual(prepared, [["scellé", "[[N]]"]], "a text that is not the sealed one is never kept");
+  }
+
   // --- Store: size limit, retention, damaged file --------------------------------------------------------------------
   const folder = mkdtempSync(path.join(os.tmpdir(), "undo-store-"));
   try {
