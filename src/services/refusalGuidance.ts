@@ -117,6 +117,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
   ],
   ask_person: [
     // Obsidian Desktop, or a setting of this server.
+    "disk_full",
     "tool_requires_obsidian", "listing_requires_obsidian", "frontmatter_requires_obsidian",
     "base_query_requires_obsidian", "base_schema_requires_obsidian", "base_row_selection_requires_desktop",
     "operon_filesystem_desktop_required", "operon_filesystem_filter_unsupported",
@@ -218,6 +219,7 @@ const WRITE_NOT_EXCLUDED: ReasonCodesByAction = {
     "undo_plan_unavailable", "undo_key_mismatch", "undo_step_refused", "undo_step_uncertain",
   ],
   ask_person: [
+    "disk_full_after_write",
     "local_rest_unauthorized", "bridge_unavailable",
     "date_preparation_unverified", "date_preparation_unqualified", "date_preparation_failed",
     "atomic_bridge_version_unsupported", "frontmatter_format_capability_missing", "closure_fence_capability_missing",

@@ -4,6 +4,7 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { logger } from "../../utils/internal/logger.js";
 import { requestContextService } from "../../utils/internal/requestContext.js";
 import { NOTE_CREATE_MAX_BYTES } from "../noteCreateContract.js";
+import { DISK_FULL_MESSAGES } from "../../utils/internal/diskFullMessages.js";
 import { changeTrace, runTrace } from "./changeTrace.js";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 import type { ChangeImage, ChangeOutcome, ChangeRecorder, PreparedChange, UndoReasonCode } from "./undoContract.js";
@@ -17,13 +18,22 @@ export function undoFileOf(journalPath: string): string {
 }
 
 export const UNDO_CAPTURE_FAILED = "undo_capture_failed" as const;
-const CAPTURE_MESSAGE = "The previous text could not be kept for undo, so nothing was written. Check the free disk space and whether another program holds the undo file, then plan again with a new idempotencyKey. Setting MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0 switches undo off.";
+const CAPTURE_MESSAGE = "The previous text could not be kept for undo, so nothing was written. Check whether another program holds the undo file, then plan again with a new idempotencyKey. Setting MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0 switches undo off.";
 
 /** The refusal shown in the receipt of a write stopped because its previous text could not be kept. */
 export function undoCaptureRefusal(plan: Pick<ObsidianNoteReplacePlan, "status" | "failure">) {
-  return plan.status === "rejected" && plan.failure === UNDO_CAPTURE_FAILED
-    ? { refusal: { reasonCode: UNDO_CAPTURE_FAILED, message: CAPTURE_MESSAGE, mutationMayHaveApplied: false as const } } : {};
+  if (plan.status !== "rejected") return {};
+  if (plan.failure === UNDO_CAPTURE_FAILED) return { refusal: { reasonCode: UNDO_CAPTURE_FAILED, message: CAPTURE_MESSAGE, mutationMayHaveApplied: false as const } };
+  if (plan.failure === "disk_full") return { refusal: { reasonCode: "disk_full" as const, message: DISK_FULL_MESSAGES.disk_full, mutationMayHaveApplied: false as const } };
+  return {};
 }
+/** Why a previous text could not be kept, as `prepare` threw it; undefined for any other error. */
+export function undoCaptureFailure(error: unknown): string | undefined {
+  const reason = error instanceof McpError ? error.details?.reasonCode : undefined;
+  return reason === UNDO_CAPTURE_FAILED || reason === "disk_full" ? reason : undefined;
+}
+
+export const EARLIER_CHANGES_LOST = "The file of previous texts was damaged and a new one was started. Changes made before that can no longer be undone here; the notes themselves are not affected. Tell the person.";
 
 /** Keeps the replaced texts. The store is opened again after a failure, so a passing problem heals by itself. */
 export class UndoRecorder implements ChangeRecorder {
@@ -79,6 +89,7 @@ export class UndoRecorder implements ChangeRecorder {
       this.store.putOther({
         operationId: reference ?? randomUUID(), changeRef: reference ?? null, kind: "other", tool, path: null, newPath: null,
         otherPaths: paths.filter((path) => !this.denied(path)).slice(0, 50), connection: changeTrace.getStore()?.connection ?? null,
+      if (undoCaptureFailure(error)) throw error;
         client: null, runId: null, runIndex: null, outcome, binding: null, dateKeys: [], afterUndatedSha256: null,
         unavailableReason: "undo_not_recorded",
       });
@@ -133,8 +144,8 @@ export class UndoCapture {
       this.recorder.prepare({ operationId: row.operationId, path: row.path, bindingFingerprint: row.bindingFingerprint,
         dateKeys: await this.dateKeys(), ...change, ...(unavailableReason ? { unavailableReason } : {}) }, images);
       return undefined;
-    } catch {
-      return { outcome: "rejected", reason: UNDO_CAPTURE_FAILED };
+    } catch (error) {
+      return { outcome: "rejected", reason: undoCaptureFailure(error) ?? UNDO_CAPTURE_FAILED };
     }
   }
 }
