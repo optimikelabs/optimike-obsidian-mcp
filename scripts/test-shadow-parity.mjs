@@ -365,6 +365,20 @@ test("public parity covers properties, refreshes the link inventory and runs sea
   assert.ok(records.at(-1).categories.includes("value"), JSON.stringify(records.at(-1)));
 });
 
+test("the replay leaves the closed folders closed", { skip: !native }, async t => {
+  const rest = await bench(t);
+  rest.setContent(markdown);
+  await mkdir(path.join(rest.vault, "Closed"));
+  await writeFile(path.join(rest.vault, "Closed", "Hidden.md"), `[[${note.slice(0, -3)}]]\n`);
+  const on = await stdio(t, rest, { MCP_SHADOW_PARITY: "true", OBSIDIAN_ENABLE_CACHE: "true",
+    OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_DENIED_FOLDERS: "Closed" });
+  const { message } = await on.call(links);
+  assert.equal(message.result?.isError, false, JSON.stringify(message));
+  const { records } = await journal(on.state);
+  // The live answer cannot show Closed/Hidden.md. A replay that opened it would report a difference.
+  assert.deepEqual(records[0].categories, ["agreement"], JSON.stringify(records[0]));
+});
+
 for (const [fault, reason] of [["block", "budget"], ["crash", "worker"]]) {
   test(`${fault} cannot change a response or report agreement`, { skip: !native }, async t => {
     const rest = await bench(t);

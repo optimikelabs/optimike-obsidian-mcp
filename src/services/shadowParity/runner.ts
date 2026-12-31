@@ -154,6 +154,7 @@ export class ShadowRunner {
         OBSIDIAN_RUNTIME_MODE: "headless-readonly",
         OBSIDIAN_VAULT: replica,
         OBSIDIAN_VAULT_EXCLUDE_PATTERNS: process.env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS,
+        OBSIDIAN_DENIED_FOLDERS: process.env.OBSIDIAN_DENIED_FOLDERS,
         OBSIDIAN_CACHE_SOURCE: "filesystem",
         OBSIDIAN_CACHE_CONCURRENCY: "1",
         OBSIDIAN_SHARED_CACHE_DB_PATH: ":memory:",
