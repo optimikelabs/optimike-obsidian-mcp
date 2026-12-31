@@ -3,6 +3,7 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { nativeMovePaths, verifyNativeMovePreflight } from "../nativeNoteMoveContract.js";
 import { NATIVE_MOVE_REFUSALS, nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
 import { asNoteNameMcpError } from "../noteNameMcp.js";
+import { isPublicReasonCode } from "../../utils/internal/errorHandler.js";
 import { noteNameFoldKey } from "../noteNameRules.js";
 import { assertWriteAllowed } from "../writePolicy.js";
 import type { NativeNoteMoveBackend } from "./nativeNoteMoveOperationAdapter.js";
@@ -123,7 +124,7 @@ export class NoteMoveBatch {
         const refusal = bridge === NATIVE_MOVE_REFUSALS.invalid_note_path ? NATIVE_MOVE_REFUSALS.citing_file_unsupported : bridge;
         const reason = refusal?.[1] ?? reasonOf(error);
         // Obsidian closed, writes off, an unknown failure: nothing that one line could correct.
-        if (!reason || isUnavailable(error) || refusal === NATIVE_MOVE_REFUSALS.native_moves_disabled) throw error;
+        if (!reason || !isPublicReasonCode(reason) || isUnavailable(error) || refusal === NATIVE_MOVE_REFUSALS.native_moves_disabled) throw error;
         const details = (error as { details?: { blockingPath?: unknown; hint?: unknown } }).details;
         const hint = refusal?.[2] ?? details?.hint;
         refuse(index, reason, { ...(typeof hint === "string" ? { hint } : {}), ...(typeof details?.blockingPath === "string" ? { blockingPath: details.blockingPath } : {}) });

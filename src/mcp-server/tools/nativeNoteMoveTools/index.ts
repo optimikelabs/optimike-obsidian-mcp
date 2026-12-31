@@ -106,7 +106,7 @@ export function registerNativeNoteMoveTools(
     "obsidian_note_move_apply",
     {
       description:
-        "Dispatch only the exact sealed native rename once. A batch goes note by note and stops at the first refusal: fix its cause and call again with the same arguments to finish, or take back what was done with obsidian_undo_plan. Native completion does not mean graph verification. Inspect graph_postflight with status after a lost reply; never manufacture a new move request to retry an uncertain effect.",
+        "Dispatch only the exact sealed native rename once. A batch goes note by note and stops at the first refusal: fix its cause and call again with the same arguments to finish (also when state is in_progress), or take back what was done with obsidian_undo_plan. Native completion does not mean graph verification. Inspect graph_postflight with status after a lost reply; never manufacture a new move request to retry an uncertain effect.",
       inputSchema: mcpSchema(Apply.shape),
       annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
     },
