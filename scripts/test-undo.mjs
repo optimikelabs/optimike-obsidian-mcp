@@ -533,7 +533,7 @@ sections.faults = async () => {
     assert.equal(stopped.nextAction, "apply", JSON.stringify(stopped));
     assert.equal((await t.plan(other.planRef)).error.details.reasonCode, "undo_requires_obsidian");
     assert.equal((await t.server.call("obsidian_undo_status", {})).isError, false, "the list answers without Obsidian");
-    t.vault.restart();
+    t.vault.closed = false; t.vault.restart();
     await finish(plan);
     assert.deepEqual(t.vault.bytes(), before, `closed ${when} write ${index}`);
     assert.deepEqual(t.vault.effects.map((effect) => effect.route), effects, `closed ${when} write ${index}: once`);
