@@ -257,6 +257,28 @@ La projection durable conserve hashes et plages, jamais les valeurs patchées ni
 le Markdown compilé. Les clés protégées et le write mode courant sont contrôlés
 au planning puis avant chaque effet P0 possible.
 
+## Installateur et autorisation d’écrire
+
+`setup --writes on` n’active pas l’écriture dans un vrai coffre. La commande dépose une
+demande dans le dossier de l’Atomic Write Bridge, et le plugin pose la question à la
+personne dans une fenêtre d’Obsidian : **Autoriser** ou **Garder la lecture seule**. Seul
+ce clic active les deux réglages `allowWrites` et `allowNoteCreates`. D’ici là, le serveur
+reste en `readonly`. Fermer la fenêtre vaut refus. La demande ne porte aucun accord :
+abîmée, vieille de plus de 30 minutes, ou copiée d’un autre coffre ou d’un autre
+ordinateur, elle est effacée et le coffre reste en lecture seule.
+
+- **Ce que cela protège.** Une IA qu’une page, une note ou un fichier piégé pousse à
+  lancer `--writes on` ne peut plus activer l’écriture par cette commande : il faut encore
+  qu’une personne accepte dans Obsidian.
+- **Ce que cela ne protège pas.** Une IA qui a un terminal, ou la main sur l’écran, peut
+  modifier des fichiers du coffre, réglages des plugins compris, ou cliquer, sans passer
+  par ce serveur. Aucun serveur MCP ne peut l’empêcher. Limitez ce que l’application d’IA
+  elle-même peut lancer sans vous demander.
+- Le coffre d’essai créé par `setup --practice` est ouvert à l’écriture dès le départ.
+- « Faire confiance à l’auteur et activer les modules » est un choix d’Obsidian pour tout
+  le coffre : il démarre tous les modules communautaires qui y sont listés, pas seulement
+  ceux que setup ajoute.
+
 ## Frontière de la confirmation d’apply
 
 La confirmation facultative de l’apply (`MCP_APPLY_CONFIRMATION=elicit`, voir

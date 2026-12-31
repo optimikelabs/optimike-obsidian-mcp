@@ -2,13 +2,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { chooseBackendPort, stopBackend } from "./backend.js";
+import { chooseBackendPort, portTakenByAnother, stopBackend } from "./backend.js";
 import { CLIENT_NAMES, connectClient, detectClients, disconnectClient, planClient, type ClientTarget } from "./clients.js";
+import { askInObsidian, vaultAllowsWrites, withdrawWriteRequest, WRITE_BRIDGE, writeBridgeSettings } from "./consent.js";
 import { editFile, readIfPresent, setJson, writeAtomic } from "./files.js";
 import { LOCAL_REST_ID, localRestSettingsFile, pluginDirectory } from "./localRest.js";
 import * as obsidian from "./obsidian.js";
 import { backupsDirectory, installRoot, launcherPath, PACKAGE_NAME, packageRoot, packageVersion, SERVER_NAME, serverEntryPath, stableNodePath, stateBase } from "./paths.js";
-import { BRIDGES, bridgesMatch, editEnabledPlugins, installBridges, planVault, WRITE_BRIDGE } from "./plugins.js";
+import { BRIDGES, bridgesMatch, editEnabledPlugins, OUR_PLUGINS, enabledPlugins, installBridges, planVault } from "./plugins.js";
 import { prove } from "./proof.js";
 import { EXIT, Reporter, SetupStop } from "./report.js";
 import { readState, statePath, writeState, type InstalledVersion, type InstallState, type VaultRecord } from "./state.js";
@@ -67,7 +68,7 @@ async function chooseVault(options: SetupOptions, state: InstallState | undefine
     throw new SetupStop(
       "CHOOSE_VAULT",
       `Vaults on this computer:\n${listed || "  (none)"}`,
-      'Ask the user which vault to connect, or whether they prefer a new practice vault. Then run the same command with --vault "<number or path>" or with --practice.',
+      'Ask the user which vault to connect, or whether they prefer a new practice vault. Then run the same command with --vault "<path>" as shown above, or with --practice.',
       EXIT.needsAnswer,
     );
   }
@@ -97,12 +98,19 @@ function chooseClients(options: SetupOptions): ClientTarget[] {
 
 /** Changes files of a vault while Obsidian is closed, or while its own command can reload it. */
 async function withQuietObsidian(vault: string, what: string, report: Reporter, change: () => Promise<void>): Promise<void> {
-  const running = obsidian.obsidianIsRunning();
-  const canReload = running && (await obsidian.restState(vault)) === "ready";
+  // An answer with this vault's own key is a better sign than the lock of the profile.
+  const canReload = (await obsidian.restState(vault)) === "ready";
+  const running = canReload || obsidian.obsidianIsRunning();
   if (running && !canReload && !report.dryRun) throw obsidian.quitRequired(what);
   if (running && !canReload) report.note("Obsidian is open: the user will have to quit it once before the real run.");
   await change();
   if (canReload) await report.change("Reload Obsidian once so that it sees these changes", () => obsidian.reloadObsidian(vault));
+}
+
+/** "Trust author" and turning community plugins on start every plugin of the list, not only ours. */
+function otherPlugins(vault: string): string {
+  const others = enabledPlugins(vault).filter((id) => !OUR_PLUGINS.includes(id));
+  return others.length === 0 ? "" : ` Tell them first that this also starts the other plugins already listed in this vault: ${others.join(", ")}.`;
 }
 
 async function waitForVault(vault: string, seconds: number, report: Reporter): Promise<void> {
@@ -124,7 +132,7 @@ async function waitForVault(vault: string, seconds: number, report: Reporter): P
   throw new SetupStop(
     "WAITING_FOR_OBSIDIAN",
     `Obsidian has not started its plugins for ${vault} yet.`,
-    'Ask the user to look at Obsidian with this vault open. If it asks "Do you trust the author of this vault?", they choose "Trust author and enable plugins" (the window is in the language of Obsidian). If there is no question, they open Settings, Community plugins, and turn them on. Then run the same command again.',
+    'Ask the user to look at Obsidian with this vault open. If it asks "Do you trust the author of this vault?", they choose "Trust author and enable plugins" (the window is in the language of Obsidian). If there is no question, they open Settings, Community plugins, and turn them on.' + otherPlugins(vault) + " Then run the same command again.",
     EXIT.needsAction,
   );
 }
@@ -158,7 +166,9 @@ export async function setup(options: SetupOptions): Promise<number> {
 
   const sameVault = state !== undefined && obsidian.samePath(state.vault, chosen.path);
   const writes = options.writes ?? (sameVault ? undefined : chosen.practice ? "on" : "off");
-  const writeMode = writes === undefined ? state!.writeMode : writes === "on" ? "guarded" : "readonly";
+  // In a real vault this option only asks: the person allows it in Obsidian, once.
+  const mustAsk = options.writes === "on" && !chosen.practice && !vaultAllowsWrites(chosen.path);
+  const writeMode = writes === undefined ? state!.writeMode : writes === "on" && !mustAsk ? "guarded" : "readonly";
 
   report.title("2. Server");
   let current = state?.current;
@@ -178,7 +188,7 @@ export async function setup(options: SetupOptions): Promise<number> {
       fs.mkdirSync(path.join(chosen.path, ".obsidian", "plugins"), { recursive: true });
     });
   }
-  const changes = await planVault(packageRoot, record, writes === undefined ? undefined : writes === "on" ? true : bridgeSwitchedOnByUs(state, record) ? false : undefined);
+  const changes = await planVault(packageRoot, record, writes === undefined || options.writes === "on" && !chosen.practice ? undefined : writes === "on" ? true : bridgeSwitchedOnByUs(state, record) ? false : undefined);
   const registered = obsidian.knownVaults().some((vault) => obsidian.samePath(vault.path, chosen.path));
   if (!registered) changes.push({ text: `Add this vault to Obsidian's own list`, run: () => obsidian.registerVault(chosen.path) });
 
@@ -190,13 +200,16 @@ export async function setup(options: SetupOptions): Promise<number> {
     current,
     vault: chosen.path,
     writeMode,
-    backendPort: state?.backendPort ?? (await chooseBackendPort()),
+    backendPort: state && !(await portTakenByAnother(state.backendPort)) ? state.backendPort : await chooseBackendPort(),
     vaults,
     clients: state?.clients ?? [],
   };
   const save = (): void => {
     if (next && !report.dryRun) writeState(next);
   };
+  if (state && next && next.backendPort !== state.backendPort) report.note(`Another program uses port ${state.backendPort}: the server moves to ${next.backendPort}.`);
+  if (options.writes === "off" && !report.dryRun) withdrawWriteRequest(record);
+  if (mustAsk && report.dryRun) await report.change("Ask in a window of Obsidian whether the AI may edit and create notes in this vault; only the user can answer", () => undefined);
   if (changes.length === 0) report.ok("Plugins and settings are already in place");
   else {
     await withQuietObsidian(chosen.path, "Changing the plugins of this vault", report, async () => {
@@ -218,8 +231,8 @@ export async function setup(options: SetupOptions): Promise<number> {
     if (changed) await stopBackend(next.backendPort);
   }
   for (const target of clients) {
-    await connectClient(target, server, records, options.replace === true, report);
-    if (next && !report.dryRun) writeState(next);
+    await connectClient(target, server, records, options.replace === true, report, save);
+    save();
   }
   if (clients.length === 0) report.note(`No known AI application. Any MCP application can start: ${JSON.stringify(server)}`);
 
@@ -230,15 +243,31 @@ export async function setup(options: SetupOptions): Promise<number> {
 
   report.title("5. Proof");
   await waitForVault(chosen.path, options.waitSeconds, report);
-  for (const proof of await prove(next, true)) report.ok(proof);
+  let refused = false;
+  if (mustAsk) {
+    refused = (await askInObsidian(record, options.waitSeconds, save)) === "refused";
+    if (refused) report.note("The user kept this vault read-only");
+    else {
+      report.ok("The user allowed writing in Obsidian");
+      next.writeMode = "guarded";
+      writeState(next);
+      await stopBackend(next.backendPort);
+    }
+  } else if (options.writes === "on" && record.writeRequest) {
+    withdrawWriteRequest(record);
+    save();
+  }
+  for (const proof of await prove(next, true, options.waitSeconds)) report.ok(proof);
   // An open application may have saved its settings over ours meanwhile: check, and write again if needed.
   for (const target of clients) await connectClient(target, server, records, false, report);
   pruneVersions([next.current, ...(next.previous ? [next.previous] : [])]);
   report.result(
-    "INSTALLED",
+    refused ? "INSTALLED_READ_ONLY" : "INSTALLED",
     `Tell the user: ${clients.map((target) => CLIENT_NAMES[target.id]).join(" and ") || "the AI application"} must be restarted once to see the server "${SERVER_NAME}". ` +
-      (writeMode === "readonly"
-        ? "The AI can read this vault and cannot change it. To allow note edits and creation, the user must agree, then: npx -y optimike-obsidian-mcp@latest setup --writes on"
+      (refused
+        ? "Writing was not allowed in Obsidian: the AI can read this vault and cannot change it. Respect this answer: do not ask again, and do not turn writing on another way."
+        : next.writeMode === "readonly"
+        ? "The AI can read this vault and cannot change it. If the user wants note edits and creation later: npx -y optimike-obsidian-mcp@latest setup --writes on. Obsidian then asks them."
         : "The AI can create and edit notes in this vault. Moving and deleting notes stay forbidden."),
   );
   return EXIT.done;
@@ -246,7 +275,7 @@ export async function setup(options: SetupOptions): Promise<number> {
 
 /** Only switches this installer turned on are turned off again. */
 function bridgeSwitchedOnByUs(state: InstallState | undefined, record: VaultRecord): boolean {
-  return state?.writeMode === "guarded" && obsidian.samePath(state.vault, record.path);
+  return record.writesBefore !== undefined || (state?.writeMode === "guarded" && obsidian.samePath(state.vault, record.path));
 }
 
 /** Runs `target`, server and plugins together, and checks it. Nothing is final before the check. */
@@ -265,7 +294,7 @@ async function switchTo(state: InstallState, target: InstalledVersion, seconds: 
   if (replaced && (await obsidian.restState(state.vault)) === "ready") await obsidian.reloadObsidian(state.vault);
   if (!check) return [];
   await waitForVault(state.vault, seconds, new Reporter(false));
-  return prove(next, false);
+  return prove(next, false, seconds);
 }
 
 /** The pending mark is removed last: a run stopped anywhere before is recovered by the next one. */
@@ -288,6 +317,15 @@ async function recoverInterruptedUpdate(state: InstallState, report: Reporter, s
   return finish(state, from, state.previous?.directory === from.directory ? undefined : state.previous);
 }
 
+/** An update or a rollback must be able to start its server. */
+async function onFreePort(state: InstallState, report: Reporter): Promise<InstallState> {
+  if (report.dryRun || !(await portTakenByAnother(state.backendPort))) return state;
+  const moved = { ...state, backendPort: await chooseBackendPort() };
+  writeState(moved);
+  report.note(`Another program uses port ${state.backendPort}: the server moves to ${moved.backendPort}.`);
+  return moved;
+}
+
 function requireState(): InstallState {
   const state = readState();
   if (state) return state;
@@ -296,7 +334,7 @@ function requireState(): InstallState {
 
 export async function update(options: SetupOptions): Promise<number> {
   const report = new Reporter(options.dryRun === true);
-  let state = requireState();
+  let state = await onFreePort(requireState(), report);
   if (state.pendingUpdate) state = await recoverInterruptedUpdate(state, report, options.waitSeconds);
   const wanted = packageVersion();
   const vaults = state.vaults.filter((vault) => fs.existsSync(vault.path));
@@ -304,7 +342,7 @@ export async function update(options: SetupOptions): Promise<number> {
   if (state.current.version === wanted && versionIsUsable(state.current) && vaults.every((vault) => bridgesMatch(packageRoot, vault.path))) {
     if (!report.dryRun) {
       await waitForVault(state.vault, options.waitSeconds, report);
-      for (const proof of await prove(state, false)) report.ok(proof);
+      for (const proof of await prove(state, false, options.waitSeconds)) report.ok(proof);
     }
     report.result("UP_TO_DATE", `Version ${wanted} is already installed, server and plugins.`);
     return EXIT.done;
@@ -322,7 +360,7 @@ export async function update(options: SetupOptions): Promise<number> {
 
   await waitForVault(state.vault, options.waitSeconds, report);
   // A version that already fails must not block the update that repairs it.
-  const worked = await prove(state, false).then(() => true, () => false);
+  const worked = await prove(state, false, options.waitSeconds).then(() => true, () => false);
   if (worked) report.ok(`Version ${state.current.version} works`);
   else report.note(`Version ${state.current.version} does not pass its own check; the update may repair it.`);
   const next = (await report.change(`Download version ${wanted} and check its fingerprint`, installVersion))!;
@@ -366,7 +404,7 @@ async function change(state: InstallState, next: InstalledVersion, worked: boole
 
 export async function rollback(options: SetupOptions): Promise<number> {
   const report = new Reporter(options.dryRun === true);
-  const state = requireState();
+  const state = await onFreePort(requireState(), report);
   const target = state.pendingUpdate?.from ?? state.previous;
   if (!target || !versionIsUsable(target)) {
     throw new SetupStop("NO_PREVIOUS_VERSION", "No previous version is kept on this computer.", "Tell the user. Nothing was changed.");
@@ -402,12 +440,12 @@ export async function uninstall(options: SetupOptions): Promise<number> {
     await report.change(`In ${record.path}: disable what setup enabled (${names}), delete the plugin folders it created, put Local REST API settings back`, async () => {
       const settings = isOpen ? readRest(record.path) : undefined;
       editEnabledPlugins(record.path, (current) => current.filter((id) => !record.enabled.includes(id)));
-      const writeBridge = path.join(pluginDirectory(record.path, WRITE_BRIDGE), "data.json");
+      withdrawWriteRequest(record);
       const restore = (file: string, before: Record<string, unknown> | undefined): void => {
         if (!before || !fs.existsSync(file)) return;
         editFile(file, undefined, (text) => Object.entries(before).reduce((next, [key, value]) => setJson(next, file, [key], value ?? undefined), text));
       };
-      if (!record.created.includes(WRITE_BRIDGE)) restore(writeBridge, record.writesBefore);
+      if (!record.created.includes(WRITE_BRIDGE)) restore(writeBridgeSettings(record.path), record.writesBefore);
       if (!record.created.includes(LOCAL_REST_ID)) restore(localRestSettingsFile(record.path), record.localRestBefore);
       if (settings) await reloadWith(settings);
       replacedPlugins ||= BRIDGES.some((id) => !record.created.includes(id) && fs.existsSync(pluginDirectory(record.path, id)));

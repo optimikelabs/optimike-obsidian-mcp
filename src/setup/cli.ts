@@ -7,9 +7,27 @@ import { readFileSync } from "node:fs";
 import type { SetupOptions } from "./setup.js";
 
 const COMMANDS = ["guide", "setup", "update", "rollback", "uninstall"];
+const HELP = `Usage: npx -y optimike-obsidian-mcp@latest <command>
+
+  guide       Print the installation guide, written for an AI agent
+  setup       Install, or change a setting. Options:
+                --vault "<path or number>"   the vault to connect
+                --practice                   a new practice vault instead
+                --writes on|off              on: Obsidian asks the user
+                --clients claude-code,codex,claude-desktop
+                --replace                    replace a server set by hand
+                --wait <seconds>             wait for Obsidian (45)
+  update      Update the server and the plugins together
+  rollback    Go back to the previous version
+  uninstall   Remove what setup added
+
+--dry-run shows every change without making it.
+Without a command, the MCP server starts.`;
 const [command = "", ...rest] = process.argv.slice(2);
 
-if (!COMMANDS.includes(command)) {
+if (["help", "--help", "-h"].includes(command) || (COMMANDS.includes(command) && rest.some((option) => ["--help", "-h"].includes(option)))) {
+  console.log(HELP);
+} else if (!COMMANDS.includes(command)) {
   await import("../index.js");
 } else {
   process.exitCode = await main();

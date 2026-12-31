@@ -147,6 +147,31 @@ test("the key of Local REST API stays in its own file, and its settings come bac
   assert.deepEqual(holders, [file]);
 });
 
+test("the way back from --replace is saved before the entry changes", (t) => {
+  const { env, claude } = profile(t);
+  const original = JSON.stringify({ mcpServers: { "optimike-obsidian": { command: "mine" } } });
+  fs.writeFileSync(claude, original);
+  const cut = inProfile(env, `
+    const records = []; const file = ${JSON.stringify(claude)}; let saved; let untouched;
+    const save = () => { saved ??= JSON.stringify(records); untouched ??= fs.readFileSync(file, "utf8"); };
+    await clients.connectClient({ id: "claude-code", file }, server, records, true, report, save);
+    // The run stops here: only what was saved before the change is left.
+    clients.disconnectClient(JSON.parse(saved)[0]);
+    return { untouched };`);
+  assert.equal(cut.untouched, original);
+  assert.deepEqual(JSON.parse(fs.readFileSync(claude, "utf8")), JSON.parse(original));
+});
+
+test("help is printed, with or without a command, and starts nothing", (t) => {
+  const { home, env } = profile(t);
+  const before = snapshot(home);
+  for (const args of [["--help"], ["-h"], ["help"], ["setup", "--help"]]) {
+    const shown = run(env, ...args);
+    assert.deepEqual([shown.status, shown.stdout.startsWith("Usage: ")], [0, true], args.join(" "));
+  }
+  assert.deepEqual(snapshot(home), before);
+});
+
 test("text added after the Codex block survives its removal on its own line", (t) => {
   const { env, codex } = profile(t);
   inProfile(env, `const records = []; await clients.connectClient({ id: "codex", file: ${JSON.stringify(codex)} }, server, records, false, report);
@@ -163,7 +188,7 @@ test("a process that is not ours is never stopped, even when it holds the port a
     fs.mkdirSync(paths.installRoot(), { recursive: true });
     fs.writeFileSync(path.join(paths.installRoot(), "backend.json"), JSON.stringify({ pid: ${other.pid} }));
     await backend.stopBackend(${port});`);
-  assert.equal(outcome.stop, "SERVER_STILL_RUNNING");
+  assert.equal(outcome?.stop, undefined, "nothing of ours is left on this port");
   assert.equal(other.exitCode, null);
 });
 

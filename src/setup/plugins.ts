@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { WRITE_BRIDGE, WRITE_SWITCHES, writeBridgeSettings } from "./consent.js";
 import { editFile, parseJsonObject, readIfPresent, setJson, sha256, writeAtomic } from "./files.js";
 import { processIsAlive } from "./lock.js";
 import { LOCAL_REST_ID, LOCAL_REST_RELEASE, localRestSettingsFile, pluginDirectory, readLocalRest } from "./localRest.js";
@@ -13,10 +14,10 @@ import { SetupStop } from "./report.js";
 import type { VaultRecord } from "./state.js";
 
 const run = promisify(execFile);
-export const WRITE_BRIDGE = "obsidian-atomic-write-bridge";
 const BASES_BRIDGE = "obsidian-bases-bridge";
 const OPERON_BRIDGE = "optimike-operon-bridge";
 export const BRIDGES = [WRITE_BRIDGE, BASES_BRIDGE, OPERON_BRIDGE];
+export const OUR_PLUGINS = [LOCAL_REST_ID, ...BRIDGES];
 
 /** `save` keeps the record on disk before the change it describes: a run cut in between can still be undone. */
 export type Change = { text: string; run: (save?: () => void) => Promise<void> | void };
@@ -263,9 +264,9 @@ export async function planVault(packageDirectory: string, record: VaultRecord, w
   }
 
   if (writes !== undefined) {
-    const file = path.join(pluginDirectory(vault, WRITE_BRIDGE), "data.json");
+    const file = writeBridgeSettings(vault);
     const settings = parseJsonObject(readIfPresent(file)?.toString("utf8") ?? "", file);
-    const switches = ["allowWrites", "allowNoteCreates"];
+    const switches = WRITE_SWITCHES;
     if (switches.some((key) => (settings[key] === true) !== writes)) {
       changes.push({
         text: `${writes ? "Allow" : "Forbid"} note edits and note creation in ${file}`,

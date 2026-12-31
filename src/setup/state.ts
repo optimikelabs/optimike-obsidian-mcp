@@ -16,6 +16,8 @@ export type VaultRecord = {
   localRestBefore?: Record<string, unknown>;
   /** Write switches of the plugin before the first change; null means absent. */
   writesBefore?: Record<string, unknown>;
+  /** The question Obsidian is showing, or has just had answered. */
+  writeRequest?: { id: string; askedAt: number };
 };
 
 export type ClientRecord = { id: string; file: string; replacedFrom?: string; addedFile?: boolean; addedSection?: boolean };

@@ -42,6 +42,22 @@ async function listener(port: number): Promise<number> {
   return Number(text.split(/\s/u)[0]);
 }
 
+const isOurs = async (pid: number): Promise<boolean | undefined> => {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return undefined;
+  const line = await commandLine(pid);
+  return line ? line.toLowerCase().includes(serverEntryPath().toLowerCase()) : undefined;
+};
+
+/** Another program took the port while our server was stopped: a new port is the only repair. */
+export async function portTakenByAnother(port: number): Promise<boolean> {
+  if (!(await portAnswers(port))) return false;
+  // Asking the system which program listens takes seconds on Windows; our server says it at once.
+  const alive = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(2000) })
+    .then((response) => response.json() as Promise<{ endpoint?: string; transport?: string }>)
+    .catch(() => undefined);
+  return !(alive?.endpoint === "/mcp" && alive.transport === "streamable-http") && (await isOurs(await listener(port))) === false;
+}
+
 /** Stops the server started from our own install directory. Any other process is left alone. */
 export async function stopBackend(port: number): Promise<void> {
   if (!(await portAnswers(port))) return;
@@ -51,10 +67,11 @@ export async function stopBackend(port: number): Promise<void> {
   } catch {
     // Ask the port instead.
   }
-  for (const pid of [recorded, await listener(port)]) {
-    if (!Number.isSafeInteger(pid) || pid <= 1) continue;
-    const line = (await commandLine(pid)).toLowerCase();
-    if (!line.includes(serverEntryPath().toLowerCase())) continue;
+  for (const [index, pid] of [recorded, await listener(port)].entries()) {
+    const ours = await isOurs(pid);
+    // The port belongs to another program: nothing of ours is left to stop there.
+    if (index === 1 && ours === false) return;
+    if (!ours) continue;
     try {
       process.kill(pid, "SIGTERM");
     } catch {

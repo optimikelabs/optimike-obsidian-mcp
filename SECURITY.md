@@ -248,6 +248,26 @@ The durable projection stores hashes and ranges, not patched values or compiled
 Markdown. Protected keys and the current write mode are checked at planning and
 before every possible P0 effect.
 
+## Installer and permission to write
+
+`setup --writes on` does not turn writing on in a real vault. It leaves a request in the
+folder of the Atomic Write Bridge, and the plugin asks the person in an Obsidian window:
+**Allow** or **Keep read-only**. Only that click turns on the two switches `allowWrites`
+and `allowNoteCreates`. The server stays in `readonly` until then. Closing the window is
+a refusal. The request carries no permission: damaged, older than 30 minutes, or copied
+from another vault or computer, it is dropped and the vault stays read-only.
+
+- **What this protects.** An AI that a trapped page, note or file convinces to run
+  `--writes on` cannot turn writing on through this command: a person still has to accept
+  in Obsidian.
+- **What it does not protect.** An AI that has a terminal, or control of the screen, can
+  change files of the vault, plugin settings included, or click, without going through
+  this server. No MCP server can prevent that. Limit what the AI application itself may
+  run without asking you.
+- The practice vault created by `setup --practice` is writable from the start.
+- "Trust author and enable plugins" is a choice of Obsidian for the whole vault: it starts
+  every community plugin listed there, not only the ones setup adds.
+
 ## Apply confirmation boundary
 
 The opt-in apply confirmation (`MCP_APPLY_CONFIRMATION=elicit`, see

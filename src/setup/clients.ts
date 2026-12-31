@@ -114,6 +114,7 @@ export async function connectClient(
   records: ClientRecord[],
   replace: boolean,
   report: Reporter,
+  save: () => void = () => undefined,
 ): Promise<void> {
   const { text, edit, foreign } = planClient(target, server, replace);
   let record = records.find((candidate) => candidate.file === target.file);
@@ -124,12 +125,14 @@ export async function connectClient(
     report.ok(`${name} already starts this server (${target.file})`);
   } else {
     await report.change(`Add the server "${SERVER_NAME}" to ${name}: ${target.file} (a backup is kept, nothing else changes)`, () => {
-      const { backup } = editFile(target.file, backupsDirectory(), edit);
-      if (!record) {
-        record = { ...target, addedFile: text === "", addedSection: target.id !== "codex" && !("mcpServers" in parseJsonObject(text, target.file)) };
-        records.push(record);
-      }
-      if (foreign && backup) record.replacedFrom = backup;
+      editFile(target.file, backupsDirectory(), edit, (backup) => {
+        if (!record) {
+          record = { ...target, addedFile: text === "", addedSection: target.id !== "codex" && !("mcpServers" in parseJsonObject(text, target.file)) };
+          records.push(record);
+        }
+        if (foreign && backup) record.replacedFrom = backup;
+        save();
+      });
     });
   }
 }

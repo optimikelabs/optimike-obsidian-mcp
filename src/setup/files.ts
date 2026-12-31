@@ -79,6 +79,8 @@ export function editFile(
   file: string,
   backupDirectory: string | undefined,
   edit: (current: string) => string,
+  /** Runs when the backup is safe and before the file changes: what undoes the change is saved first. */
+  beforeWrite?: (backup: string | undefined) => void,
 ): { changed: boolean; backup?: string } {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const before = readIfPresent(file);
@@ -99,6 +101,7 @@ export function editFile(
       backup = path.join(backupDirectory, `${stamp}-${sha256(file).slice(0, 8)}-${path.basename(file)}`);
       fs.writeFileSync(backup, before, { mode: 0o600 });
     }
+    beforeWrite?.(backup);
     const unchanged = (): boolean => {
       const now = readIfPresent(file);
       return before ? now?.equals(before) === true : now === undefined;

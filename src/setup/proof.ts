@@ -4,7 +4,10 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { stopBackend } from "./backend.js";
+import { vaultAllowsWrites, WRITE_BRIDGE } from "./consent.js";
+import { pluginStatus } from "./obsidian.js";
 import { launcherPath } from "./paths.js";
+import { enabledPlugins, readBundle } from "./plugins.js";
 import { SetupStop } from "./report.js";
 import type { InstallState } from "./state.js";
 
@@ -14,18 +17,40 @@ const FIRST_NOTE_TEXT = "This note was created and verified by Optimike Obsidian
 /** The first start of a fresh copy can be slow on a busy computer, while an antivirus reads it. */
 const PATIENT = { timeout: 150_000 };
 
+const CHECKED = [WRITE_BRIDGE, "obsidian-bases-bridge"];
+
 type Result = Record<string, unknown> & { error?: { code?: string; message?: string } };
 
 function failed(what: string, detail: string): SetupStop {
   return new SetupStop("PROOF_FAILED", `${what} ${detail}`, "Read the message to the user. Run the same command once more; if it fails again, stop and show them this output.");
 }
 
+/** The server alone would not notice a plugin that stops while it loads, above all in read-only mode. */
+async function pluginsRun(state: InstallState, seconds: number): Promise<string | undefined> {
+  const enabled = enabledPlugins(state.vault);
+  const expected = readBundle(state.current.directory).bridges.filter((bridge) => CHECKED.includes(bridge.id) && enabled.includes(bridge.id));
+  for (const { id, version } of expected) {
+    // Obsidian loads its plugins one after the other, after Local REST API answers.
+    const deadline = Date.now() + seconds * 1000;
+    let running = (await pluginStatus(state.vault, id))?.version;
+    while (running !== version && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      running = (await pluginStatus(state.vault, id))?.version;
+    }
+    if (running !== version) {
+      throw failed(`The Obsidian plugin ${id} ${version}, delivered with version ${state.current.version},`, running ? `is not the one running: ${running} answers.` : "does not start in this vault.");
+    }
+  }
+  return expected.length > 0 ? `Obsidian runs the plugins: ${expected.map(({ id, version }) => `${id} ${version}`).join(", ")}` : undefined;
+}
+
 /**
  * Starts the server through the same launcher as the AI applications and
  * checks what the user will rely on. Without `writeNote`, nothing is written.
  */
-export async function prove(state: InstallState, writeNote: boolean): Promise<string[]> {
-  const proofs: string[] = [];
+export async function prove(state: InstallState, writeNote: boolean, seconds = 45): Promise<string[]> {
+  const plugins = await pluginsRun(state, seconds);
+  const proofs: string[] = plugins ? [plugins] : [];
   const client = new Client({ name: "optimike-setup", version: state.current.version });
   let log = "";
   const transport = new StdioClientTransport({ command: process.execPath, args: [launcherPath()], stderr: "pipe" });
@@ -73,7 +98,10 @@ export async function prove(state: InstallState, writeNote: boolean): Promise<st
     if (missing.length > 0) throw failed("The server reads another vault:", `it does not list ${missing.length} note(s) present in ${state.vault}.`);
     proofs.push(`it reads the vault ${path.basename(state.vault)}`);
 
-    if (state.writeMode === "guarded") {
+    if (state.writeMode === "guarded" && !vaultAllowsWrites(state.vault)) {
+      // Their choice, made in the settings of the plugin: neither a failure nor ours to change.
+      proofs.push("writing is turned off in Obsidian, and stays off");
+    } else if (state.writeMode === "guarded") {
       const exists = fs.existsSync(path.join(state.vault, FIRST_NOTE));
       const idempotencyKey = `setup-${randomUUID()}`;
       // A plan goes through the Obsidian plugin and changes nothing.

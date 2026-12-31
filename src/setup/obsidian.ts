@@ -164,11 +164,23 @@ export async function waitForRest(vault: string, seconds: number): Promise<RestS
   }
 }
 
+export async function runCommand(vault: string, command: string): Promise<void> {
+  await rest(vault, `/commands/${command}/`, { method: "POST" });
+}
+
+/** The answer of one of our plugins, or undefined when it is not running. */
+export async function pluginStatus(vault: string, id: string): Promise<{ version?: string } | undefined> {
+  const route = id === "obsidian-bases-bridge" ? "atomic/status" : "status";
+  const response = await rest(vault, `/extensions/${id}/${route}`);
+  if (!response?.ok) return undefined;
+  return ((await response.json().catch(() => ({}))) as { plugin?: { version?: string } }).plugin;
+}
+
 /** Saves the open note, then reloads the window, as its own command palette would. */
 export async function reloadObsidian(vault: string): Promise<void> {
-  await rest(vault, "/commands/editor:save-file/", { method: "POST" });
+  await runCommand(vault, "editor:save-file");
   await new Promise((resolve) => setTimeout(resolve, 1000));
-  await rest(vault, "/commands/app:reload/", { method: "POST" });
+  await runCommand(vault, "app:reload");
   // Old routes answer until the window goes away: wait for the gap first.
   for (let attempt = 0; attempt < 40 && (await restState(vault)) === "ready"; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 100));

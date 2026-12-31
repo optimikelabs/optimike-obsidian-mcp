@@ -261,7 +261,7 @@
     "build:bridge-bundle": "npm run build:bridges && node scripts/build-bridge-bundle.mjs",
     "archive:bridge-bundle": "pwsh -NoProfile -File scripts/archive-bridge-bundle.ps1",
     "package:npm": "node scripts/package-npm.mjs",
-    "test:setup": "npm run build && node --test scripts/test-setup.mjs",
+    "test:setup": "npm run build && node --test scripts/test-setup.mjs scripts/test-setup-update.mjs",
     "package:bridge-bundle": "npm run build:bridge-bundle && npm run archive:bridge-bundle && node scripts/verify-bridge-release-assets.mjs",
     "test:bridge-package": "node scripts/test-bridge-packaging-p3.mjs",
     "test:bridge-lifecycle": "npm --prefix plugins/obsidian-operon-bridge run check && npm --prefix plugins/obsidian-atomic-write-bridge run check && npm --prefix plugins/obsidian-bases-bridge run check && node scripts/test-bridge-lifecycle-canary-helpers.mjs && node scripts/test-bridge-lifecycle-doc-contract.mjs",
