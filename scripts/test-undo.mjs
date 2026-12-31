@@ -612,6 +612,57 @@ sections.list = async () => {
   recorder.close();
 };
 
+// --- 9 again. One HTTP server with two clients, and a stdio server, on the same files ---------------------------------------
+sections.http = async () => {
+  const { spawn } = await import("node:child_process"), { createServer } = await import("node:net");
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js"), { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+  const { isolatedStateEnv } = await import("./test-support/isolated-state.mjs");
+  const t = await setup("http");
+  t.reset({ "Note.md": "ancien\n", "Autre.md": "ancien\n" });
+  const before = t.vault.bytes();
+  const port = await new Promise((resolve) => { const probe = createServer().listen(0, "127.0.0.1", () => { const { port: free } = probe.address(); probe.close(() => resolve(free)); }); });
+  const backend = spawn(process.execPath, ["dist/index.js"], { stdio: "ignore", env: { ...isolatedStateEnv(), PATH: process.env.PATH, SystemRoot: process.env.SystemRoot ?? "",
+    OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: t.vault.url, OBSIDIAN_VERIFY_SSL: "false", OBSIDIAN_ENABLE_CACHE: "false", OBSIDIAN_RUNTIME_MODE: "live",
+    MCP_TRANSPORT_TYPE: "http", MCP_HTTP_HOST: "127.0.0.1", MCP_HTTP_PORT: String(port), MCP_HTTP_PORT_RETRIES: "0", MCP_WRITE_MODE: "full", MCP_LOG_LEVEL: "error",
+    MCP_TOOL_PROFILE: "full", SEMANTIC_SEARCH_PREWARM: "false", MCP_OBSIDIAN_NOTE_REPLACE_JOURNAL_PATH: t.server.journal } });
+  const clients = [];
+  try {
+    for (let turn = 0; ; turn++) {
+      if (await fetch(`http://127.0.0.1:${port}/healthz`).then((answer) => answer.ok, () => false)) break;
+      assert.ok(turn < 300 && backend.exitCode === null, "the HTTP server starts");
+      await wait(100);
+    }
+    const connect = async (name) => {
+      const client = new Client({ name, version: "1" });
+      await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
+      clients.push(client);
+      return async (tool, args) => { const result = await client.callTool({ name: tool, arguments: args }); return Object.assign(JSON.parse(result.content[0].text), { isError: result.isError === true }); };
+    };
+    const one = await connect("un"), two = await connect("deux"), write = async (call, path) => {
+      const key = randomUUID(), planned = await call("obsidian_text_patch_plan", { path, ...patch("ancien", "nouveau"), idempotencyKey: key });
+      assert.equal((await call("obsidian_text_patch_apply", { planRef: planned.planRef, idempotencyKey: key })).outcome, "committed", JSON.stringify(planned));
+      return planned.planRef;
+    };
+    const mine = await write(one, "Note.md"), theirs = await write(two, "Autre.md");
+    const marks = async (call) => Object.fromEntries((await call("obsidian_undo_status", {})).changes.map((change) => [change.changeRef, change.thisConnection]));
+    assert.deepEqual(await marks(one), { [mine]: true, [theirs]: false });
+    assert.deepEqual(await marks(two), { [mine]: false, [theirs]: true });
+    assert.deepEqual(await marks(t.server.call), { [mine]: false, [theirs]: false });
+    // Made through HTTP, undone through stdio, seen as undone by HTTP; and the other way round.
+    const view = await t.undo(mine);
+    assert.equal((await one("obsidian_undo_plan", { changeRef: mine, idempotencyKey: "k" })).error.details.redoRef, view.planRef);
+    const plan = await one("obsidian_undo_plan", { changeRef: theirs, idempotencyKey: "autre" });
+    assert.equal((await one("obsidian_undo_apply", { planRef: plan.planRef, idempotencyKey: "autre" })).state, "done");
+    assert.deepEqual(t.vault.bytes(), before);
+  } finally {
+    for (const client of clients) await client.close().catch(() => {});
+    const gone = new Promise((resolve) => backend.once("exit", resolve));
+    backend.kill();
+    await gone;
+  }
+  await t.end();
+};
+
 // --- 1 again. A property changed through a Base row is an edit of its note ---------------------------------------------------
 sections.rows = async () => {
   const vault = await new UndoVault().listen();
