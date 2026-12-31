@@ -20,6 +20,8 @@ await mkdir(other);
 let mounted = vault; // The folder of the vault open in Obsidian.
 let bridge = true;
 let simpleSearches = 0;
+let proofs = 0; // Folder searches in progress, and the most there were at once.
+let mostProofs = 0;
 let files = []; // As listed by the last search or directory request.
 
 async function markdownFiles(folder) {
@@ -39,6 +41,8 @@ const rest = createServer(async (req, res) => {
   const json = (body) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
   if (url.pathname.endsWith("/obsidian-atomic-write-bridge/status")) {
     if (!bridge) return res.writeHead(404).end();
+    mostProofs = Math.max(mostProofs, ++proofs);
+    res.once("close", () => proofs--);
     const { path: canonical, stat: directory } = await inspectInstructionsRoot(mounted);
     res.setHeader("X-Optimike-Instructions-Proof", instructionsRootProof(
       req.headers["x-optimike-instructions-challenge"], canonical, directory, req.socket.remotePort, req.socket.localPort));
@@ -274,21 +278,23 @@ test("endless regexes, from the folder or through Obsidian, leave the server res
   const endless = { query: "^(a+)+$", useRegex: true };
   for (const fromFolder of [true, false]) {
     bridge = fromFolder;
+    mostProofs = proofs;
     let beats = 0;
     const heart = setInterval(() => beats++, 50);
     const cancel = new AbortController();
-    const running = Array.from({ length: 4 }, () => search(endless, { budgetMs: 5_000 }));
+    const running = Array.from({ length: 2 }, () => search(endless, { budgetMs: 5_000 }));
     const cancelled = assert.rejects(search(endless, { budgetMs: 60_000, signal: cancel.signal }), { code: "SERVICE_UNAVAILABLE" });
     await new Promise((resolve) => setTimeout(resolve, 200));
     cancel.abort();
     await cancelled;
-    // The last one waits for its turn, and leaves with its own answer.
-    const patient = search({ query: "aaa" }, { budgetMs: 60_000 });
+    // The last one waits longer than it may read, and its time to read only starts then.
+    const patient = search({ query: "aaa" }, { budgetMs: 4_500 });
     await Promise.all(running.map((one) => assert.rejects(one, { code: "TIMEOUT" })));
     const { result, usedObsidian } = await patient;
     clearInterval(heart);
     assert.equal(result.totalFilesFound, 1);
     if (fromFolder) assert.equal(usedObsidian, false);
+    if (fromFolder) assert.equal(mostProofs, 2);
     assert.ok(beats > 20, `${beats} beats`);
   }
 });
@@ -315,6 +321,10 @@ test("snippets that the page does not show are not kept, and a page too large fo
   const many = await search({ ...alone, maxMatchesPerFile: 100_000 });
   assert.equal(many.usedObsidian, false);
   assert.equal(many.result.coverage.reason, "memory_limit");
+  // Contexts that would not even fit in a message between threads.
+  const long = await search({ ...alone, contextLength: 1_000_000, maxMatchesPerFile: 100_000 });
+  assert.equal(long.usedObsidian, false);
+  assert.equal(long.result.coverage.reason, "memory_limit");
   const fewer = await search({ ...alone, maxMatchesPerFile: 20_000 });
   assert.equal(fewer.result.coverage, undefined);
   assert.equal(fewer.result.results[0].matches.length, 20_000);
