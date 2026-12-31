@@ -94,6 +94,7 @@ export class UndoStore {
   private generation: number;
   private readonly firstGeneration: number;
   private healing = false;
+  private waits = true;
   private readonly now: () => number;
   private readonly busyTimeoutMs: number;
   private nextPurgeAt = 0;
@@ -123,6 +124,25 @@ export class UndoStore {
   /** A damaged file is still there: changes of its time cannot be undone any more. */
   get earlierLost(): boolean { return this.healed(() => this.generations().some((generation) => generation < this.generation)); }
 
+  /**
+   * For work nobody asked for (timers, outcomes learned later). SQLite waits synchronously, so a file held by another
+   * server would stop every request of this one: here a busy file answers false at once, and the caller tries again.
+   */
+  withoutWaiting(work: () => void): boolean {
+    this.waits = false;
+    try {
+      this.connection?.exec("PRAGMA busy_timeout=0");
+      work();
+      return true;
+    } catch (error) {
+      if (isBusy(error)) return false;
+      throw error;
+    } finally {
+      this.waits = true;
+      try { this.connection?.exec(`PRAGMA busy_timeout=${this.busyTimeoutMs}`); } catch { /* The next operation opens it again. */ }
+    }
+  }
+
   /** Runs one operation on a file that answers. The operations are transactions: one that failed left nothing behind. */
   private healed<T>(work: () => T): T {
     if (this.healing) return work();
@@ -131,7 +151,7 @@ export class UndoStore {
     try {
       // Another server left the file this one still uses.
       while (existsSync(this.fileOf(this.generation + 1))) { this.disconnect(); this.generation += 1; }
-      const until = Date.now() + this.busyTimeoutMs;
+      const until = this.waits ? Date.now() + this.busyTimeoutMs : 0;
       for (let failures = 0; ; failures++) {
         try {
           this.connection ??= this.open();
@@ -160,7 +180,7 @@ export class UndoStore {
   private open(): DatabaseSync {
     const file = this.fileOf(this.generation), db = new DatabaseSync(file);
     try {
-      db.exec(`PRAGMA busy_timeout=${this.busyTimeoutMs}`);
+      db.exec(`PRAGMA busy_timeout=${this.waits ? this.busyTimeoutMs : 0}`);
       db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON");
       db.exec(`
         CREATE TABLE IF NOT EXISTS changes(
@@ -252,8 +272,8 @@ export class UndoStore {
 
   private bookkeeping(work: () => void): void {
     this.healed(() => {
-      this.db.exec(`PRAGMA busy_timeout=${BOOKKEEPING_TIMEOUT_MS}; PRAGMA synchronous=NORMAL`);
-      try { work(); } finally { this.db.exec(`PRAGMA synchronous=FULL; PRAGMA busy_timeout=${this.busyTimeoutMs}`); }
+      this.db.exec(`PRAGMA busy_timeout=${this.waits ? BOOKKEEPING_TIMEOUT_MS : 0}; PRAGMA synchronous=NORMAL`);
+      try { work(); } finally { this.db.exec(`PRAGMA synchronous=FULL; PRAGMA busy_timeout=${this.waits ? this.busyTimeoutMs : 0}`); }
     });
   }
 
@@ -344,11 +364,11 @@ export class UndoStore {
 
   // --- Erasing ----------------------------------------------------------------------------------------------------
 
-  /** Also called by a timer: a server that writes nothing must erase on time too. */
   maybePurge(): void {
-    if (this.now() < this.nextPurgeAt) return;
-    try { this.purge(); } catch { /* Busy: the next change tries again. */ }
+    try { this.purgeIfDue(); } catch { /* Busy: the next change tries again. */ }
   }
+  /** For a timer: a server that writes nothing must erase on time too. */
+  purgeIfDue(): void { if (this.now() >= this.nextPurgeAt) this.purge(); }
 
   private purge(): void {
     const now = this.now();

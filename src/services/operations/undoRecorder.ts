@@ -17,6 +17,8 @@ export function undoFileOf(journalPath: string): string {
   return path.join(dir, name.startsWith("obsidian-note-replace-") ? `${name.replace("note-replace", "undo")}.sqlite` : `${name}-undo.sqlite`);
 }
 
+const PURGE_CHECK_MS = 60 * 60 * 1000;
+const RETRY_DELAY_MS = 100;
 export const UNDO_CAPTURE_FAILED = "undo_capture_failed" as const;
 const CAPTURE_MESSAGE = "The previous text could not be kept for undo, so nothing was written. Check whether another program holds the undo file, then plan again with a new idempotencyKey. Setting MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0 switches undo off.";
 
@@ -40,7 +42,10 @@ export class UndoRecorder implements ChangeRecorder {
   private opened: UndoStore | undefined;
   private lossesTold = 0;
   private closed = false;
-  private readonly purge: NodeJS.Timeout | undefined;
+  private purge: NodeJS.Timeout | undefined;
+  /** Outcomes not recorded yet, because another server held the file. */
+  private readonly unsaved = new Map<string, Exclude<ChangeOutcome, "prepared">>();
+  private saving: NodeJS.Timeout | undefined;
   readonly enabled: boolean;
 
   constructor(private readonly file: string, private readonly options: UndoStoreOptions,
@@ -48,8 +53,16 @@ export class UndoRecorder implements ChangeRecorder {
     this.enabled = options.retentionDays > 0;
     // Erase what the settings no longer allow to keep, even if nothing is written today.
     try { this.store.forget(this.denied); } catch (error) { this.warn("undoStoreOpen", error); }
-    if (this.enabled) this.purge = setInterval(() => { try { this.store.maybePurge(); } catch (error) { this.warn("undoPurge", error); } }, 60 * 60 * 1000);
-    this.purge?.unref();
+    if (this.enabled) this.purgeLater(PURGE_CHECK_MS);
+  }
+
+  private purgeLater(delay: number): void {
+    this.purge = setTimeout(() => {
+      let done = true;
+      try { done = this.store.withoutWaiting(() => this.store.purgeIfDue()); } catch (error) { this.warn("undoPurge", error); }
+      this.purgeLater(done ? PURGE_CHECK_MS : 1_000);
+    }, delay);
+    this.purge.unref();
   }
 
   get store(): UndoStore {
@@ -77,6 +90,7 @@ export class UndoRecorder implements ChangeRecorder {
 
   prepare(change: PreparedChange, images: readonly ChangeImage[]): void {
     if (!this.enabled) return;
+    this.unsaved.delete(change.operationId); // An earlier attempt of the same operation: this one starts again.
     const trace = changeTrace.getStore(), run = runTrace.getStore();
     try {
       this.store.putChange({
@@ -98,7 +112,21 @@ export class UndoRecorder implements ChangeRecorder {
 
   settled(operationId: string, outcome: Exclude<ChangeOutcome, "prepared">): void {
     if (!this.enabled || this.closed) return;
-    try { this.store.setOutcome(operationId, outcome); } catch (error) { this.warn("undoSettled", error); }
+    this.unsaved.set(operationId, outcome);
+    this.saveOutcomes();
+  }
+  /** Often learned by a check in the background. Until it is recorded, an undo asks the operation itself. */
+  private saveOutcomes(): void {
+    clearTimeout(this.saving);
+    for (const [operationId, outcome] of this.unsaved) {
+      try {
+        if (!this.store.withoutWaiting(() => this.store.setOutcome(operationId, outcome))) {
+          this.saving = setTimeout(() => this.saveOutcomes(), RETRY_DELAY_MS).unref();
+          return;
+        }
+      } catch (error) { this.warn("undoSettled", error); }
+      this.unsaved.delete(operationId);
+    }
   }
 
   /** `reference`: the `planRef` of a governed write; the same operation is listed once. */
@@ -115,8 +143,10 @@ export class UndoRecorder implements ChangeRecorder {
   }
 
   close(): void {
+    clearTimeout(this.purge);
+    clearTimeout(this.saving);
+    for (const [operationId, outcome] of this.unsaved) try { this.store.setOutcome(operationId, outcome); } catch (error) { this.warn("undoSettled", error); }
     this.closed = true;
-    clearInterval(this.purge);
     this.opened?.close();
   }
 

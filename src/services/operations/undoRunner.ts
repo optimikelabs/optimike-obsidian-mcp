@@ -139,8 +139,15 @@ export class UndoRunner implements StepRunner {
     if (!claimed) return { ...this.viewOf(run), state: "in_progress", nextAction: "status" };
     this.active.add(runId);
     const started = this.now();
-    const renewal = setInterval(() => { try { this.store().claimRun(runId, this.owner, LEASE_MS); } catch { /* Tried again. */ } }, LEASE_MS / 4);
-    renewal.unref?.();
+    let renewal: NodeJS.Timeout;
+    const renewLater = (delay: number) => {
+      renewal = setTimeout(() => {
+        let done = false;
+        try { done = this.store().withoutWaiting(() => { this.store().claimRun(runId, this.owner, LEASE_MS); }); } catch { /* Tried again. */ }
+        renewLater(done ? LEASE_MS / 4 : 100);
+      }, delay).unref();
+    };
+    renewLater(LEASE_MS / 4);
     let steps: StepRecord[] = [];
     const execution: Execution = { save: () => save("in_progress"), sent: false };
     const save = (state: RunState) => {
@@ -178,7 +185,7 @@ export class UndoRunner implements StepRunner {
       const view = this.viewOf({ ...run, steps: JSON.stringify(steps), state });
       return stored || state === "done" ? view : { ...view, nextAction: "none" };
     } finally {
-      clearInterval(renewal);
+      clearTimeout(renewal!);
       this.active.delete(runId);
       this.store().releaseRun(runId, this.owner);
     }

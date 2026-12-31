@@ -273,6 +273,29 @@ try {
     };
     try { assert.throws(() => new ObsidianNoteReplaceJournal(path.join(folder, "start.sqlite")), (error) => error.details?.reasonCode === "disk_full"); } finally { DatabaseSync.prototype.exec = exec; }
 
+    // Another server holds the file: work nobody asked for never waits for it, and ends as soon as it is free.
+    const { UndoRecorder } = await import("../dist/services/operations/undoRecorder.js"), held = path.join(folder, "held.sqlite");
+    const recorder = new UndoRecorder(held, { retentionDays: 30, maxBytes: 1e6 });
+    recorder.store.putChange({ ...change("held"), outcome: "prepared" }, []);
+    const holder = new DatabaseSync(held);
+    holder.exec("BEGIN IMMEDIATE");
+    const started = performance.now();
+    recorder.settled("held", "committed");
+    recorder.store.nextPurgeAt = 0;
+    assert.equal(recorder.store.withoutWaiting(() => recorder.store.purgeIfDue()), false, "busy is told, not waited for");
+    assert.ok(performance.now() - started < 400, `${performance.now() - started} ms`);
+    assert.equal(recorder.store.getChange("held").outcome, "prepared");
+    holder.exec("ROLLBACK");
+    for (let i = 0; i < 40 && recorder.store.getChange("held").outcome === "prepared"; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(recorder.store.getChange("held").outcome, "committed");
+    // Closed while the file is held: what was learned is still recorded.
+    holder.exec("BEGIN IMMEDIATE");
+    recorder.settled("held", "not_applied");
+    holder.exec("ROLLBACK");
+    recorder.close();
+    assert.deepEqual(holder.prepare("SELECT outcome FROM changes").all().map((row) => row.outcome), ["not_applied"]);
+    holder.close();
+
     // Another server left this file: go on in the same new one.
     const shared = path.join(folder, "shared.sqlite"), late = new UndoStore(shared, { retentionDays: 30, maxBytes: 1e6 });
     late.putChange(change("k"), []);
