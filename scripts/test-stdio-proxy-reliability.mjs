@@ -15,6 +15,12 @@ import { McpError } from "@modelcontextprotocol/sdk/types.js";
 
 const { safelyReadUntrustedErrorField, safelySnapshotUntrustedErrorArray } =
   await import("../dist/utils/security/safeErrorField.js");
+// The server's own encoder reads the configuration at import.
+process.env.OBSIDIAN_API_KEY ??= "fixture-only";
+const { earlyJsonRpcErrorResponse } = await import(
+  "../dist/mcp-server/transports/httpJsonRpcError.js"
+);
+const { McpError: ServerError } = await import("../dist/types-global/errors.js");
 
 // The stdio proxy's backend failure redaction uses this boundary for code,
 // causes and aggregate errors. A hostile thrown value must be classified as
@@ -151,7 +157,15 @@ function assertProjectedAdmission(error, admission) {
     retryable: admission.retryable,
   });
 }
+const GOVERNED_ADMISSION_SCENARIOS = {
+  "queue-full": ["queue-full"],
+  stopping: ["stopping"],
+  "session-invalid": ["session-invalid", "queue-full"],
+  "lost-then-refused": ["lost", "queue-full"],
+  malformed: ["malformed"],
+};
 const state = {
+  governedAdmission: {},
   initializeAttempts: 0,
   initializeCount: 0,
   failedReplacementInitializations: 0,
@@ -407,6 +421,42 @@ const backend = createServer(async (request, response) => {
         code: "ECONNRESET",
       }),
     );
+    return;
+  }
+  if (args.governedAdmission) {
+    // What this server saw of each governed write: only an admitted one runs.
+    const calls = (state.governedAdmission[args.governedAdmission] ??= []);
+    const step = GOVERNED_ADMISSION_SCENARIOS[args.governedAdmission][calls.length] ?? "run";
+    calls.push(step);
+    if (step === "lost") {
+      response.destroy(Object.assign(new Error("PRIVATE_BACKEND_MESSAGE"), { code: "ECONNRESET" }));
+    } else if (step === "session-invalid") {
+      json(response, 404, {
+        jsonrpc: "2.0",
+        error: { code: -32012, message: "The requested resource was not found.", data: { applicationCode: "NOT_FOUND", transportReason: "mcp_session_invalid", requestId: "12345678-1234-4123-8123-123456789abc" } },
+        id: message.id,
+      });
+    } else if (step === "stopping") {
+      // The exact call of the HTTP server while it stops, encoded by the server itself.
+      const refusal = earlyJsonRpcErrorResponse(
+        new Request("http://127.0.0.1/mcp/full", { method: "POST" }),
+        new ServerError("SERVICE_UNAVAILABLE", "The server is stopping."),
+        { operation: "httpServerStopping", status: 503, details: { retryable: true, admission: "timeout" } },
+      );
+      response.writeHead(refusal.status, { "content-type": "application/json" });
+      response.end(await refusal.text());
+    } else if (step === "run") {
+      json(response, 200, rpcResult(message.id, { content: [{ type: "text", text: "applied" }] }));
+    } else {
+      json(response, 503, {
+        jsonrpc: "2.0",
+        error: { code: -32015, message: ADMISSION_MESSAGE, data: {
+          applicationCode: "SERVICE_UNAVAILABLE", admission: "queue-full", retryable: true, requestId: ADMISSION_REQUEST_ID,
+          ...(step === "malformed" ? { privateMarker: ADMISSION_REQUEST_ID_SECRET } : {}),
+        } },
+        id: message.id,
+      });
+    }
     return;
   }
   if (args.governedLoss) {
@@ -953,6 +1003,38 @@ try {
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE_NOTE|PRIVATE_BACKEND_MESSAGE/);
   }
   assert.equal(state.governedLossRequests, 2);
+
+  // A write the server never admitted has not run: the client gets that
+  // refusal as it is, and the same call can be sent again.
+  fixtureStage = "governed write refused before admission";
+  const governedWrite = (scenario) => client.callTool({
+    name: "obsidian_text_patch_apply",
+    arguments: { planRef: "obsidian-text-patch:v1:30414766-9f49-4a61-9842-ddf6fc7574e8", governedAdmission: scenario },
+  });
+  for (const [scenario, reason, requests] of [
+    ["queue-full", "queue-full", ["queue-full"]],
+    ["stopping", "timeout", ["stopping"]],
+    ["session-invalid", "queue-full", ["session-invalid", "queue-full"]],
+  ]) {
+    const refusal = await governedWrite(scenario).then(
+      (result) => assert.fail(`${scenario}: ${JSON.stringify(result)}`),
+      (error) => error,
+    );
+    assertProjectedAdmission(refusal, ADMISSION_CASES.find((admission) => admission.reason === reason));
+    assert.deepEqual(state.governedAdmission[scenario], requests, `${scenario}: nothing ran`);
+    assert.equal((await governedWrite(scenario)).content[0].text, "applied");
+  }
+  // Without that proof the outcome stays unknown. After a lost reply the write
+  // may have run: it is never sent again, so no later refusal can hide it.
+  for (const scenario of ["lost-then-refused", "malformed"]) {
+    const result = await governedWrite(scenario);
+    const { error } = JSON.parse(result.content[0].text);
+    assert.equal(result.isError, true, scenario);
+    assert.equal(error.code, "OUTCOME_UNKNOWN", scenario);
+    assert.equal(error.details.mutationMayHaveApplied, true, scenario);
+    assert.equal(error.details.nextAction, "obsidian_text_patch_status", scenario);
+    assert.equal(state.governedAdmission[scenario].length, 1, `${scenario}: never sent again`);
+  }
 
   // Bootstrap failures must not dump the caught error, which can contain a
   // private configured path. The deliberately missing config path is the
