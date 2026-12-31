@@ -5,6 +5,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { BaseQueryFilterError, compileBaseQueryFilter } from "./baseQueryFilter.js";
 import { compileBaseExclusions, readBaseExclusionSettings } from "./headlessBaseExclusions.js";
 import {
+  comparesNameWithExtension,
   compileDeclaredBase,
   DECLARED_FILE_FIELDS,
   DeclaredBaseRefusal,
@@ -192,6 +193,9 @@ function warningsFor(plan: DeclaredBasePlan, counts: { atypical: number; malform
       ? "Order: the request sort, then the vault path. The saved view sort is not applied."
       : "Order: deterministic by vault path. The saved view sort is not applied.",
   ];
+  if (plan.filters.some(comparesNameWithExtension)) {
+    warnings.push("A saved filter compares file.name with a text ending in .md. As in Obsidian, file.name has no extension: compare it without .md, or use file.path.");
+  }
   if (plan.omittedFormulas.length) warnings.push(`Formulas are not evaluated: ${plan.omittedFormulas.length} formula columns are omitted.`);
   if (plan.omittedColumns.length) warnings.push(`${plan.omittedColumns.length} file columns are not read and are omitted.`);
   if (plan.ignored.viewLimit !== undefined) warnings.push("The saved view limit is ignored; the request's limit and page apply.");
