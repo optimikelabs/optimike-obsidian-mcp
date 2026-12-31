@@ -674,6 +674,30 @@ const cases = {
     await f.allowed("way out: only a link under a hidden name is left, which ob never syncs", ["--server-copy", "--max-changes", "0"]);
   },
 
+  async "links and names below an excluded folder"() {
+    const f = await fixture("excluded", { excludedFolders: ["Exclu", "Dossier/Exclu"] });
+    await f.synced([title("note"), "Dossier/" + title("note")]);
+    const outside = path.join(f.base, "outside");
+    await mkdir(outside);
+    const type = process.platform === "win32" ? "junction" : "dir";
+    for (const root of ["Exclu/", "Dossier/Exclu/"]) {
+      await f.write(root + "A " + MARK + "/a.md", "a");
+      await f.write(root + "A\u00A0" + MARK + "/b.md", "b");
+      await symlink(outside, f.at(root + "Lien"), type);
+    }
+    await f.allowed("ob leaves all of it alone", ["--server-copy", "--max-changes", "0", "--max-new-files", "0"]);
+    // Only the exact folder is excluded, and a link in its place is still one that ob can write through.
+    for (const link of ["Exclu bis/Lien", "Dossier/Lien"]) {
+      await mkdir(path.dirname(f.at(link)), { recursive: true });
+      await symlink(outside, f.at(link), type);
+      await f.refused("server_copy_link", link, ["--max-changes", "1000"]);
+      await rm(f.at(link));
+    }
+    await rename(f.at("Exclu"), path.join(f.base, "aside"));
+    await symlink(outside, f.at("Exclu"), type);
+    await f.refused("server_copy_link", "the excluded folder itself", ["--max-changes", "1000"]);
+  },
+
   async "links in the settings"() {
     const type = process.platform === "win32" ? "junction" : "dir";
     const settings = [".obsidian/app.json", ".obsidian/plugins/un/data.json"];

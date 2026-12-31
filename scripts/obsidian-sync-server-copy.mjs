@@ -51,7 +51,7 @@ function syncs(file, folder, { excluded, fileTypes, configs, configDir }) {
 
 // Its listing of the vault: names composed (NFC) with ordinary spaces, nothing under a dot name except the
 // settings it can sync, which stop three levels down. "folders" tells, for each name, whether it is a folder.
-async function listCopy(vault, { configs, configDir }) {
+async function listCopy(vault, { excluded, configs, configDir }) {
   const files = [];
   const folders = new Map();
   const gone = error => { if (error.code !== "ENOENT") throw error; };
@@ -71,7 +71,8 @@ async function listCopy(vault, { configs, configDir }) {
       if (folders.has(file)) refuse("server_copy_name_collision");
       folders.set(file, entry.isDirectory());
       if (entry.isFile()) files.push({ file, target, mtime: Math.round(entry.mtimeMs), size: entry.size });
-      if (entry.isDirectory() && levels !== 1) await visit(target, parent + name + "/", levels && levels - 1);
+      // ob writes nothing below an excluded folder, and deletes nothing there: its links and names do not matter.
+      if (entry.isDirectory() && levels !== 1 && !excluded.includes(file)) await visit(target, parent + name + "/", levels && levels - 1);
     }));
   };
   await visit(vault, "", 0);
