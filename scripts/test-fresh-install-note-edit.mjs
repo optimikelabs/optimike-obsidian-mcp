@@ -156,6 +156,19 @@ try {
     const blocked = await noteWrite();
     assert.deepEqual([blocked.state, blocked.reasonCode, blocked.nextAction], ["blocked", "unsupported_date_property_configuration", "review_date_plugin_settings"]);
   }
+  // A date plugin turned on between plan and apply: nothing is sent, and the answer says so instead of "outcome unknown".
+  for (const late of [{ timezone: "Europe/Paris" }, { enableModifiedTime: false }]) {
+    plugins = {};
+    write("late.md", notes["properties without a date"]);
+    const idempotencyKey = `fresh-${++sequence}`;
+    const { planRef } = await call("obsidian_text_patch_plan", { path: "late.md", idempotencyKey, operations: [{ op: "append_body", text: "late" }] });
+    const before = writes;
+    plugins = { "frontmatter-date-manager": { settings: { ...settings, ...late } } };
+    const result = await call("obsidian_text_patch_apply", { planRef, idempotencyKey });
+    assert.equal(writes, before);
+    assert.equal(read("late.md"), notes["properties without a date"]);
+    assert.equal(result.outcome, "rejected", JSON.stringify(result));
+  }
   console.log("PASS: a fresh install edits ordinary notes with the settings of the public guide; protected dates and unverifiable date plugins stay refused.");
 } finally {
   await client.close();
