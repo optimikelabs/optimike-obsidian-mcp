@@ -19,6 +19,7 @@ Update the MCP server. The Bridges are unchanged: Atomic Write Bridge 0.11.2, Ba
 
 ### Known limits
 
+- Editing the text or a property of a note still rewrites its whole frontmatter in Obsidian's format: comments are removed, and the quotes and lists of other properties can change. 4.1.0 refused this edit on a note without a creation date; 4.1.1 makes it. The plan reports it as `frontmatterFormat.normalization.applied: true`. A fix is planned for the next version.
 - With Update Time or Update time on edit active, a note without the creation date of that plugin is still refused, and so is a note without `création` when Frontmatter Date Manager is active with its creation date turned off. The status says `ready` in both cases.
 - `obsidian_frontmatter_patch_plan` and Base-row edits cannot add the first property to a note that has none (`frontmatter_missing`).
 
