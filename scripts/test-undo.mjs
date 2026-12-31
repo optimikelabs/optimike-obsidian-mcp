@@ -780,6 +780,23 @@ sections.review = async () => {
   await fresh.close();
   // (fin de relecture)
   await t.end();
+
+  // 31 days without a write, and a damaged copy set aside: nothing stays.
+  Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: "http://127.0.0.1:1" });
+  const { mock } = await import("node:test"), { existsSync, writeFileSync } = await import("node:fs"), { isolatedStateDirectory } = await import("./test-support/isolated-state.mjs");
+  const { UndoRecorder } = await import("../dist/services/operations/undoRecorder.js"), file = `${isolatedStateDirectory}/idle-${process.pid}.sqlite`;
+  let now = Date.now();
+  const aside = `${file}.damaged-${now}`;
+  writeFileSync(aside, "x");
+  mock.timers.enable({ apis: ["setInterval"] });
+  const recorder = new UndoRecorder(file, { retentionDays: 30, maxBytes: 1e9, now: () => now });
+  recorder.prepare({ operationId: "a", changeRef: "a", kind: "edit", tool: "t", path: "N.md", bindingFingerprint: "b", dateKeys: [] }, [{ path: "N.md", text: "ancien", role: "self" }]);
+  assert.deepEqual([recorder.store.imageText("a", "N.md"), existsSync(aside)], ["ancien", true]);
+  now += 31 * 86_400_000;
+  mock.timers.tick(60 * 60 * 1000);
+  assert.deepEqual([recorder.store.imageText("a", "N.md"), existsSync(aside)], [undefined, false]);
+  recorder.close();
+  mock.timers.reset();
 };
 
 for (const name of wanted.length ? wanted : Object.keys(sections)) {

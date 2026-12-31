@@ -29,6 +29,7 @@ export function undoCaptureRefusal(plan: Pick<ObsidianNoteReplacePlan, "status" 
 export class UndoRecorder implements ChangeRecorder {
   private opened: UndoStore | undefined;
   private closed = false;
+  private readonly purge: NodeJS.Timeout | undefined;
   readonly enabled: boolean;
 
   constructor(private readonly file: string, private readonly options: UndoStoreOptions,
@@ -36,6 +37,8 @@ export class UndoRecorder implements ChangeRecorder {
     this.enabled = options.retentionDays > 0;
     // Erase what the settings no longer allow to keep, even if nothing is written today.
     try { this.store.forget(this.denied); } catch (error) { this.warn("undoStoreOpen", error); }
+    if (this.enabled) this.purge = setInterval(() => { try { this.store.maybePurge(); } catch (error) { this.warn("undoPurge", error); } }, 60 * 60 * 1000);
+    this.purge?.unref();
   }
 
   get store(): UndoStore {
@@ -84,6 +87,7 @@ export class UndoRecorder implements ChangeRecorder {
 
   close(): void {
     this.closed = true;
+    clearInterval(this.purge);
     this.opened?.close();
   }
 

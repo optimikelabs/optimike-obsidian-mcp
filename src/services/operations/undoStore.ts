@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, renameSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { deflateSync, inflateSync } from "node:zlib";
@@ -280,7 +280,8 @@ export class UndoStore {
 
   // --- Erasing ----------------------------------------------------------------------------------------------------
 
-  private maybePurge(): void {
+  /** Also called by a timer: a server that writes nothing must erase on time too. */
+  maybePurge(): void {
     if (this.now() < this.nextPurgeAt) return;
     try { this.purge(); } catch { /* Busy: the next change tries again. */ }
   }
@@ -296,6 +297,10 @@ export class UndoStore {
       return Number(changes) + Number(runs);
     });
     if (removed > 0) this.eraseLog();
+    // A damaged file set aside still holds readable texts: same lifetime, counted from the day it was set aside.
+    const prefix = `${path.basename(this.file)}.damaged-`, folder = path.dirname(this.file);
+    for (const name of readdirSync(folder))
+      if (name.startsWith(prefix) && Number.parseInt(name.slice(prefix.length), 10) < cutoff) rmSync(path.join(folder, name), { force: true });
     this.nextPurgeAt = now + PURGE_INTERVAL_MS;
   }
 
