@@ -15,6 +15,10 @@ export function installFdmSettlementSignal(plugin) {
     for (const [key, row] of entries) if (Date.now() - row.started > ttl) entries.delete(key);
     while (entries.size > 512) entries.delete(entries.keys().next().value);
   }
+  // "unchanged": FDM compared the note with its record and has nothing to date. With its default setting, which follows
+  // the body only, every property edit ends this way. No retry follows, so waiting for another pass would never end.
+  const settled = result => result?.status === 'ok' ? result.deferred !== true && !result.blocked
+    : result?.status === 'ignored' && result.reason === 'unchanged';
   const rows = path => [...entries.values()].filter(row => row.path === path);
   function changed(file) {
     for (const row of rows(file.path)) { row.generation++; row.completed = -1; }
@@ -39,7 +43,7 @@ export function installFdmSettlementSignal(plugin) {
         let observedHash;
         if (name === 'processFileWithLock' && selected.some((row, index) => row.active
           && row.barrier === barriers[index] && row.generation === generations[index])
-          && result?.status === 'ok' && result.deferred !== true && !result.blocked) {
+          && settled(result)) {
           try { observedHash = await digest(await plugin.app.vault.read(file)); } catch { /* no acknowledgement */ }
         }
         selected.forEach((row, index) => {

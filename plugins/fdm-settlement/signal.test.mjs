@@ -47,6 +47,13 @@ test('deferred, failed and dirty work never acknowledges; unload/rename invalida
   f.plugin.getWriteBlock=async()=> {f.emit('modify');return null;};assert.equal((await f.api.observe(key)).state,'pending');
   f.emit('rename');assert.equal((await f.api.observe(key)).state,'pending');f.cleanup.forEach(fn=>fn());assert.equal(f.api.begin(f.file.path),null);
 });
+test('a pass that finds nothing to date acknowledges; any other ignored pass does not',async()=>{
+  for(const [reason,state] of [['unchanged','complete'],['automatic-dates-off','pending'],['invalid-file-times','pending'],['not-a-file','pending']]) {
+    const f=fixture();f.cleanup.forEach(fn=>fn());f.plugin.processFileWithLock=async()=>({status:'ignored',reason});
+    const api=installFdmSettlementSignal(f.plugin),key=api.begin(f.file.path);api.activate(key);f.emit('modify');await f.plugin.processFileWithLock(f.file);
+    assert.equal((await api.observe(key)).state,state,reason);
+  }
+});
 test('settings, pause, bulk, rename and pre-lock file-open work block completion',async()=>{
   const f=fixture(),key=f.api.begin(f.file.path);f.emit('modify');await f.plugin.processFileWithLock(f.file);
   f.plugin.settings.changed=true;assert.equal((await f.api.observe(key)).state,'pending');delete f.plugin.settings.changed;

@@ -13,7 +13,10 @@ unload and checkpoint expiry also end it. It never changes a timestamp.
 Native metadata, dirty-buffer, rate-limit, lock and new-file retry delays remain
 unchanged. A successful pass without an active checkpoint adds no vault read/hash. A checkpoint is opened before CAS, activated
 only after successful CAS, and acknowledged only by a successful locked modify
-pass started after activation. A later modification invalidates its generation.
+pass started after activation. A pass that FDM ignores as `unchanged` is acknowledged
+too: with its default `hashTrackingMode: body`, FDM ends every property-only edit this
+way and writes no date. An add-on installed from 4.1.0 or earlier leaves such an edit
+pending until its five-minute checkpoint expires; roll it back and install it again. A later modification invalidates its generation.
 The acknowledgement includes the SHA-256 of the bytes observed after that pass.
 
 Readiness refuses outstanding modify/new-file timers, remembered/manual work,
