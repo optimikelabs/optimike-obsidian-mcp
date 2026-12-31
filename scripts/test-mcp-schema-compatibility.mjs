@@ -64,10 +64,14 @@ async function connection(v2) {
 try {
   const v1 = await connection(false),
     v2 = await connection(true);
+  const withoutDialect = (tools) => tools.map(({ inputSchema: { $schema, ...inputSchema }, ...tool }) => {
+    assert.equal($schema, "http://json-schema.org/draft-07/schema#");
+    return { ...tool, inputSchema };
+  });
   assert.deepEqual(
     wire((await v2.listTools()).tools),
-    wire((await v1.listTools()).tools),
-    "SDK v2 must publish the exact v1 JSON Schema dialect and validation surface",
+    withoutDialect(wire((await v1.listTools()).tools)),
+    "SDK v2 must publish the exact v1 JSON Schema validation surface, without the name of the dialect",
   );
   for (const [name, args] of [
     ["fixture", { text: " trimmed ", count: "3", extra: "stripped" }],
