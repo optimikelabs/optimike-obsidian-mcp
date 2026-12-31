@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -81,5 +81,40 @@ test("M4 routes reject stale bindings with request identity and never create or 
     assert.equal(invalid.result.error.reasonCode, "note_create_request_invalid");
     assert.equal(JSON.stringify(invalid.result).includes(root), false);
     assert.equal(JSON.stringify(invalid.result).includes("private.md"), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("restore gives a note back under its old name, never over another note or into a missing folder", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "create-restore-"));
+  const handlers = new Map<string, (req: any, res: any) => void>();
+  const app = { vault: { adapter: { getBasePath: () => root }, getAbstractFileByPath: () => null } } as unknown as App;
+  const routes = createNoteCreateRoutes(app, { binding: () => "a".repeat(64), enabled: () => true })!;
+  routes.mount({ addRoute: url => ({ post: fn => { handlers.set(url, fn); } }) });
+  function call(suffix: string, body: unknown) {
+    let code = 0; let result: any;
+    const res = { status: (n: number) => { code = n; return res; }, json: (v: unknown) => { result = v; } };
+    handlers.get("/extensions/obsidian-atomic-write-bridge/note-create/" + suffix)!({ body }, res);
+    return { code, result };
+  }
+  // A decomposed accent, which a new name may not have, and a text that a creation refuses: BOM, mixed line endings, unclosed properties.
+  const name = "Cafe\u0301.md", content = "\uFEFF---\ntitle: a\r\nbroken";
+  try {
+    assert.notEqual(call("preflight", { contractVersion: 1, path: name }).code, 200, "a creation still refuses this name");
+    assert.equal(call("preflight", { contractVersion: 1, path: name, restore: true }).code, 200);
+    const p = call("preflight", { contractVersion: 1, path: "Old.md", restore: true });
+    assert.equal(p.code, 200);
+    const request = { contractVersion: 1, operationId: randomUUID(), path: "Old.md", content, contentSha256: noteCreateHash(content),
+      bindingFingerprint: p.result.bindingFingerprint, policyDigest: p.result.policyDigest, restore: true };
+    const { restore: _restore, ...creation } = request;
+    assert.notEqual(call("apply", { ...creation, operationId: randomUUID() }).result.outcome, "created", "a creation still refuses this text");
+    assert.deepEqual(readdirSync(root), []);
+    assert.equal(call("apply", request).result.outcome, "created");
+    assert.equal(readFileSync(path.join(root, "Old.md"), "utf8"), content, "the text comes back byte for byte");
+    assert.equal(call("apply", { ...request, operationId: randomUUID() }).result.outcome, "conflict", "a note is never overwritten");
+    assert.equal(call("preflight", { contractVersion: 1, path: "Old.md", restore: true }).result.error.reasonCode, "note_create_target_exists");
+    assert.equal(call("preflight", { contractVersion: 1, path: "old.md", restore: true }).code === 200, false, "a name that differs by case only is taken");
+    assert.equal(call("preflight", { contractVersion: 1, path: "Gone/Old.md", restore: true }).result.error.reasonCode, "note_create_parent_missing");
+    assert.equal(call("preflight", { contractVersion: 1, path: "New.md", restore: false }).code, 400, "restore is true or absent");
+    assert.deepEqual(readdirSync(root), ["Old.md"]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

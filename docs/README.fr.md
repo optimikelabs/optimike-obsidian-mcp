@@ -52,6 +52,7 @@ chaque push tant que la PR reste prête, selon les filtres existants.
 | Comment retrouver une opération gouvernée en attente dont la référence est perdue ? | [Cockpit des opérations P5](operation-cockpit-p5.fr.md)                                 |
 | Comment clore une opération incertaine que rien ne peut régler ?                    | [Clôture administrative](administrative-closure.fr.md)                                  |
 | Comment supprimer une note sans risque, et comment l’activer ?                      | [Suppression gouvernée de note](governed-note-delete.md) (en anglais)                   |
+| Comment annuler un changement fait par un agent ?                                   | [Annuler](undo.fr.md)                                                                   |
 | Quels noms de notes le MCP accepte-t-il ?                                           | [Règles de noms de notes](note-name-rules.fr.md)                                        |
 | Comment garder le backend HTTP partagé en marche ?                                  | [Supervision du backend](backend-supervision.fr.md)                                     |
 | Comment ajouter, préfixer ou remplacer du texte sans écraser une concurrence ?      | [Patch texte gouverné P4](governed-text-patch-p4.fr.md)                                 |

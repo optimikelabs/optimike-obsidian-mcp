@@ -33,6 +33,7 @@ import {
   type ObsidianNoteReplacePlan,
   type ObsidianNoteReplaceProjection,
 } from "./obsidianNoteReplaceJournal.js";
+import { undoCaptureFailure, undoCaptureRefusal } from "./undoRecorder.js";
 import {
   resolveModifiedTimeSettlement,
   type ModifiedTimeSettlementEvidence,
@@ -601,6 +602,7 @@ function receipt(
           },
         }
       : {}),
+    ...undoCaptureRefusal(plan),
     backend: {
       kind: plan.headlessMarkdown ? "headless-filesystem" : profile.backendKind,
       bindingFingerprint: plan.bindingFingerprint,
@@ -1328,6 +1330,13 @@ export class ObsidianNoteReplaceOperationAdapter
           NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED,
           executionAttemptId,
         );
+      }
+      const unkept = casDispatched ? undefined : undoCaptureFailure(error);
+      if (unkept) {
+        // An earlier uncertain attempt may have written: this refusal then settles nothing.
+        return recoveredFromUnknown
+          ? this.uncertain(plan, unkept, executionAttemptId)
+          : this.transitionOrReload(plan, ["applying"], "rejected", unkept, executionAttemptId);
       }
       // Likewise for a date plugin turned on after the plan: refused before the first CAS, nothing was sent.
       const datePluginTurnedOn =

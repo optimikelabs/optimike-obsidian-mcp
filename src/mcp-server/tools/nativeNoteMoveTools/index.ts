@@ -94,7 +94,7 @@ export function registerNativeNoteMoveTools(
     "obsidian_note_move_status",
     {
       description:
-        "Read/reconcile the durable move outcome and separately observe graph_postflight without executing a rename. Backend restart can leave an unacknowledged move indeterminate; no recover/undo tool exists for this V1.",
+        "Read/reconcile the durable move outcome and separately observe graph_postflight without executing a rename. Backend restart can leave an unacknowledged move indeterminate; no recover tool exists for this V1.",
       inputSchema: mcpSchema(Status.shape),
       annotations: READ_ONLY_TOOL_ANNOTATIONS,
     },

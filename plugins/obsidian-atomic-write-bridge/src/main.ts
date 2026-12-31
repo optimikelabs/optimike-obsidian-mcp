@@ -27,6 +27,7 @@ import {
   parseCanvasReadRequest,
   parseNoteInspectRequest,
   parseNoteLinksRequest,
+  parseResolveLinksRequest,
   parseReadRequest,
   parseDatePreparationRequest,
   sha256,
@@ -555,6 +556,7 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
             datePreparation: { contractVersion: 1, supported: true, fileStatProvenance: { contractVersion: FILE_STAT_PROVENANCE_CONTRACT_VERSION } },
             effectFence: this.effectFence.capability(),
             frontmatterFormat: { contractVersion: 1, supported: typeof (this.app as any).metadataTypeManager?.getAssignedWidget === "function" },
+            noteLinks: { resolve: true },
             noteInspect: { contractVersion: NOTE_INSPECT_CONTRACT_VERSION, supported: true },
             nativeMove: this.nativeMove?.capabilities() ?? { supported: false, enabled: false },
             noteCreate: this.noteCreate?.capabilities() ?? { supported: false, enabled: false },
@@ -767,6 +769,26 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
               errorPayload(notFound ? "canvas_not_found" : "write_error"),
             );
           }
+        });
+
+      api
+        .addRoute(ATOMIC_WRITE_REST_PREFIX + "/notes/links/resolve")
+        .post(async (req: any, res: any) => {
+          let request: ReturnType<typeof parseResolveLinksRequest>;
+          try {
+            request = parseResolveLinksRequest(req?.body);
+          } catch {
+            sendJson(res, 400, errorPayload("invalid_request"));
+            return;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            contractVersion: ATOMIC_WRITE_CONTRACT_VERSION,
+            path: request.path,
+            targets: request.links.map(
+              (link) => this.app.metadataCache.getFirstLinkpathDest(link, request.path)?.path ?? null,
+            ),
+          });
         });
 
       api

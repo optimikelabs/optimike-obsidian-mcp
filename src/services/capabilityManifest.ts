@@ -46,6 +46,7 @@ export type CapabilityId =
   | "governed-note-write"
   | "governed-native-move"
   | "governed-note-delete"
+  | "governed-undo"
   | "governed-note-create"
   | "governed-base-create"
   | "governed-canvas-create"
@@ -280,6 +281,8 @@ export interface GovernedRuntimeAvailability {
   canvas: boolean;
   base: boolean;
   asset: boolean;
+  /** The kept texts are switched on. */
+  undo?: boolean;
 }
 
 const TOOL_FAMILIES: Readonly<Record<CapabilityId, readonly string[]>> = {
@@ -319,6 +322,11 @@ const TOOL_FAMILIES: Readonly<Record<CapabilityId, readonly string[]>> = {
     "obsidian_note_delete_plan",
     "obsidian_note_delete_apply",
     "obsidian_note_delete_status",
+  ],
+  "governed-undo": [
+    "obsidian_undo_plan",
+    "obsidian_undo_apply",
+    "obsidian_undo_status",
   ],
   "governed-note-write": [
     "obsidian_note_replace_plan",
@@ -696,6 +704,7 @@ function atomicCapability(
     | "governed-note-write"
     | "governed-native-move"
     | "governed-note-delete"
+    | "governed-undo"
     | "governed-note-create"
     | "governed-base-create"
     | "governed-canvas-create"
@@ -1381,6 +1390,8 @@ export function projectCapabilityManifest(
     atomicCapability(input, "governed-note-write"),
     atomicCapability(input, "governed-native-move"),
     atomicCapability(input, "governed-note-delete"),
+    // Ready to undo an edit; undoing another change needs the grant of its inverse, and its preview says so.
+    atomicCapability(input, "governed-undo"),
     atomicCapability(input, "governed-note-create"),
     atomicCapability(input, "governed-base-create"),
     atomicCapability(input, "governed-canvas-create"),
@@ -1743,6 +1754,7 @@ export async function collectCapabilityManifest(options: {
           ...TOOL_FAMILIES["governed-frontmatter-write"],
         ]
       : []),
+    ...(!options.governedRuntimes.undo ? TOOL_FAMILIES["governed-undo"] : []),
     ...(!options.governedRuntimes.canvas
       ? TOOL_FAMILIES["governed-canvas-write"]
       : []),

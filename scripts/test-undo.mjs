@@ -1,0 +1,1029 @@
+// Undo through the public tools, on a disposable vault: `node scripts/test-undo.mjs [section...]`.
+// Without a name, every section runs. Each one starts its own server, so they can run apart.
+import { isolatedStateDirectory } from "./test-support/isolated-state.mjs";
+import { sha256, startServer, UndoVault } from "./test-support/undo-vault.mjs";
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { closeSync, existsSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
+
+const wanted = process.argv.slice(2);
+const sections = {};
+const patch = (search, replacement) => ({ operations: [{ op: "replace_literal", search, replacement }] });
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A vault, its server, and the calls every section needs. */
+async function setup(name, env) {
+  const vault = await new UndoVault().listen();
+  const context = { vault, name: `undo-${name}-${process.pid}`, server: undefined };
+  context.start = async () => (context.server = await startServer(vault, { name: context.name, env }));
+  await context.start();
+  context.reset = (notes, folders = []) => {
+    vault.notes.clear(); vault.trash = []; vault.effects = []; vault.before = vault.after = undefined; vault.dates = undefined;
+    vault.allow = { edit: true, create: true, move: true, delete: true }; vault.trashOption = "local"; vault.linkFormat = "shortest"; vault.oldBridge = false;
+    vault.folders = new Set(["", ...folders]);
+    for (const [note, text] of Object.entries(notes)) vault.set(note, text);
+  };
+  context.plan = (changeRef, key = randomUUID()) => context.server.call("obsidian_undo_plan", { changeRef, idempotencyKey: key }).then((plan) => Object.assign(plan, { key }));
+  context.apply = (plan) => context.server.call("obsidian_undo_apply", { planRef: plan.planRef, idempotencyKey: plan.key });
+  context.undo = async (changeRef) => {
+    const before = vault.effects.length, plan = await context.plan(changeRef);
+    assert.equal(plan.isError, false, JSON.stringify(plan));
+    assert.equal(plan.state, "planned");
+    assert.equal(vault.effects.length, before, "a preview writes nothing");
+    const view = await context.apply(plan);
+    assert.equal(view.state, "done", JSON.stringify(view));
+    return Object.assign(view, { warnings: plan.warnings, key: plan.key });
+  };
+  /** The preview refuses with this reason, and nothing is written. */
+  context.refused = async (changeRef, reasonCode, message) => {
+    const bytes = vault.bytes(), effects = vault.effects.length, plan = await context.plan(changeRef);
+    assert.equal(plan.isError, true, JSON.stringify(plan));
+    assert.equal(plan.error.details.reasonCode, reasonCode, JSON.stringify(plan));
+    assert.equal(plan.error.details.mutationMayHaveApplied, false);
+    if (message) assert.match(plan.error.message, message);
+    assert.equal(vault.effects.length, effects);
+    assert.deepEqual(vault.bytes(), bytes, "not one byte written");
+    return plan.error;
+  };
+  context.end = async () => { await context.server.close(); await vault.close(); };
+  return context;
+}
+
+// --- 1 and 2. An edit goes back to the byte; a note changed since is left alone ---------------------------------------
+sections.edit = async () => {
+  const t = await setup("edit");
+  const texts = {
+    crlf: "\uFEFF---\r\nstatut: actif\r\n---\r\nancien 🌿\r\nfin sans saut",
+    bare: "ancien", odd: "---\nstatut: actif\n---\n\n\nancien  \n\n",
+  };
+  for (const [kind, text] of Object.entries(texts)) {
+    t.reset({ "Dossier/Note.md": text });
+    const before = t.vault.bytes();
+    const writes = [["obsidian_note_replace", { nextContent: "tout neuf\n" }]];
+    if (kind === "crlf" || kind === "bare" || kind === "odd") writes.push(["obsidian_text_patch", patch("ancien", "nouveau")]);
+    if (kind === "crlf" || kind === "odd") writes.push(["obsidian_frontmatter_patch", { operations: [{ op: "set", key: "statut", value: "clos" }] }]);
+    for (const [family, args] of writes) {
+      const receipt = await t.server.write(family, { path: "Dossier/Note.md", ...args });
+      assert.notDeepEqual(t.vault.bytes(), before, `${kind} ${family}: ${JSON.stringify(receipt)}`);
+      const view = await t.undo(receipt.planRef);
+      assert.deepEqual(t.vault.bytes(), before, `${kind} ${family}: exact bytes`);
+      assert.equal(view.exactNotes, 1);
+      assert.deepEqual(view.steps.map((step) => [step.action, step.path, step.state]), [["restore_text", "Dossier/Note.md", "done"]]);
+    }
+  }
+
+  // Someone wrote after us: nothing is written, and our own later change is named.
+  t.reset({ "Note.md": "un\nancien\n" });
+  const first = await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") });
+  const second = await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("un", "deux") });
+  const refusal = await t.refused(first.planRef, "undo_note_changed", /would lose text/u);
+  assert.deepEqual(refusal.details.laterChanges, [second.planRef]);
+  await t.undo(second.planRef);
+  await t.undo(first.planRef);
+  assert.equal(t.vault.notes.get("Note.md"), "un\nancien\n");
+  const third = await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") });
+  t.vault.notes.set("Note.md", t.vault.notes.get("Note.md") + "ajout de la personne\n");
+  assert.equal((await t.refused(third.planRef, "undo_note_changed")).details.laterChanges, undefined);
+
+  // Changed between the preview and the execution.
+  t.reset({ "Note.md": "ancien\n" });
+  const late = await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") });
+  const plan = await t.plan(late.planRef);
+  t.vault.notes.set("Note.md", "nouveau\nretouche\n");
+  const stopped = await t.apply(plan);
+  assert.equal(stopped.state, "stopped");
+  assert.equal(stopped.steps[0].reasonCode, "undo_note_changed");
+  assert.equal(t.vault.notes.get("Note.md"), "nouveau\nretouche\n");
+  // Put back as it was, the same call finishes.
+  t.vault.notes.set("Note.md", "nouveau\n");
+  assert.equal((await t.apply(plan)).state, "done");
+  assert.equal(t.vault.notes.get("Note.md"), "ancien\n");
+
+  // Gone, or the person took the right to edit back.
+  const gone = await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") });
+  t.vault.allow.edit = false;
+  assert.equal((await t.refused(gone.planRef, "undo_permission_missing", /Allow note edits.*Autoriser/u)).details.setting, "Allow note edits");
+  t.vault.allow.edit = true;
+  t.vault.notes.delete("Note.md");
+  await t.refused(gone.planRef, "undo_note_missing");
+
+  // Another vault answers at the same address.
+  t.vault.set("Note.md", "nouveau\n");
+  const binding = t.vault.binding;
+  t.vault.binding = "ab".repeat(32);
+  await t.refused(gone.planRef, "undo_not_recorded", /another vault/u);
+  t.vault.binding = binding;
+  await t.refused("obsidian-note-replace:v1:" + randomUUID(), "undo_not_recorded");
+
+  // Same key: same plan. Same key for another change: refused.
+  const again = await t.plan(gone.planRef), same = await t.plan(gone.planRef, again.key);
+  assert.equal(same.planRef, again.planRef);
+  const other = await t.server.write("obsidian_note_create", { path: "Autre.md", content: "x\n" });
+  assert.equal((await t.plan(other.planRef, again.key)).error.details.reasonCode, "undo_key_mismatch");
+  assert.equal((await t.server.call("obsidian_undo_apply", { planRef: again.planRef, idempotencyKey: "autre" })).error.details.reasonCode, "undo_key_mismatch");
+  await t.end();
+};
+
+// --- The default profile offers no write that undo does not cover: "undo that" never meets a dead end there -------------
+sections.standard = async () => {
+  const t = await setup("standard", { MCP_TOOL_PROFILE: "standard" });
+  const { tools } = await t.server.client.listTools();
+  Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: t.vault.url });
+  const { vaultInstructionsToolRole } = await import("../dist/mcp-server/vaultInstructionsGate.js");
+  const writes = tools.map(({ name }) => [name, vaultInstructionsToolRole(name)]).filter(([name, role]) => role && !name.startsWith("obsidian_undo_"));
+  assert.deepEqual(writes.filter(([, role]) => role.kind === "direct"), []);
+  assert.deepEqual(writes.filter(([name, role]) => role.kind === "apply" && name.endsWith("_apply")).map(([name]) => name).sort(),
+    ["frontmatter_patch", "note_create", "note_move", "note_replace", "text_patch"].map((family) => `obsidian_${family}_apply`));
+  // A tag added to a note, then "undo that" without any reference.
+  for (const text of ["---\ntags:\n  - projet   # à garder\nstatut: actif\n---\ncorps\n", "---\r\nstatut: actif\r\n---\r\nsans étiquette"]) {
+    t.reset({ "Note.md": text });
+    await t.server.client.close();
+    await t.start();
+    await t.server.write("obsidian_frontmatter_patch", { path: "Note.md", operations: [{ op: "set", key: "tags", value: ["projet", "urgent"] }] });
+    assert.match(t.vault.notes.get("Note.md"), /urgent/u);
+    const list = await t.server.call("obsidian_undo_status", {});
+    assert.equal(list.nextAction, "obsidian_undo_plan", JSON.stringify(list));
+    await t.undo(list.changes[0].changeRef);
+    assert.equal(t.vault.notes.get("Note.md"), text);
+  }
+  await t.end();
+};
+
+// --- 2. The date line belongs to the plugin: it does not block, and its current value stays ------------------------------
+sections.dates = async () => {
+  const t = await setup("dates");
+  const dated = "---\ncréé: 2026-01-01T00:00:00\nmodifié: 2026-01-02T00:00:00\nstatut: actif\n---\nancien\n";
+  t.reset({ "Note.md": dated });
+  t.vault.dates = { modified: "modifié", created: "créé" };
+  const receipt = await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") });
+  await wait(100);
+  const stamped = t.vault.notes.get("Note.md");
+  assert.match(stamped, /modifié: 2026-12-31T.*nouveau/su);
+  const view = await t.undo(receipt.planRef);
+  await wait(100);
+  const back = t.vault.notes.get("Note.md");
+  assert.match(back, /modifié: 2026-12-31T/u);
+  assert.equal(back.replace(/modifié: .*/u, "modifié: 2026-01-02T00:00:00"), dated);
+  assert.equal(view.exactNotes, 1);
+  // A person changed something else than the date.
+  const again = await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") });
+  await wait(100);
+  t.vault.notes.set("Note.md", t.vault.notes.get("Note.md").replace("statut: actif", "statut: clos"));
+  await t.refused(again.planRef, "undo_note_changed");
+  await t.end();
+
+  // What is written back carries the dates of now: a plugin that does not write again must not find an old one.
+  const { withCurrentDates } = await import("../dist/services/operations/undoText.js");
+  const now = dated.replace("2026-01-02", "2026-12-31").replace("ancien", "nouveau").replace("actif", "clos");
+  assert.equal(withCurrentDates(dated, now, ["créé", "modifié"]), dated.replace("2026-01-02", "2026-12-31"));
+  assert.equal(withCurrentDates(dated, now, []), dated);
+};
+
+// --- A change nobody can vouch for: no undo until its own family has settled it ------------------------------------------
+sections.origin = async () => {
+  const t = await setup("origin");
+  for (const [kind, when, family, args] of [
+    ["edit", "before", "obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") }],
+    ["delete", "before", "obsidian_note_delete", { path: "Note.md" }],
+    ["delete", "after", "obsidian_note_delete", { path: "Note.md" }],
+    ["edit", "after", "obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") }],
+  ]) {
+    const label = `${kind} cut ${when}`, key = randomUUID();
+    t.reset({ "Note.md": "ancien\n" });
+    const before = t.vault.bytes(), planned = await t.server.call(`${family}_plan`, { ...args, idempotencyKey: key });
+    const reached = new Promise((resolve) => { t.vault[when] = async () => { t.vault[when] = undefined; await t.server.kill(); resolve(); return "drop"; }; });
+    t.server.call(`${family}_apply`, { planRef: planned.planRef, idempotencyKey: key }).catch(() => {});
+    await reached;
+    if (kind === "delete") t.vault.restart(); // Obsidian too: nobody holds the receipt any more.
+    await t.start();
+    if (kind === "edit" && when === "after") { // The note itself says that it was written.
+      await t.undo(planned.planRef);
+      assert.deepEqual(t.vault.bytes(), before, label);
+      continue;
+    }
+    const refusal = await t.refused(planned.planRef, "undo_origin_uncertain");
+    assert.deepEqual([refusal.details.statusTool, refusal.details.planRef], [`${family}_status`, planned.planRef], label);
+  }
+  await t.end();
+};
+
+// --- 3. A creation goes to the trash, unless someone wrote in it ---------------------------------------------------------
+sections.create = async () => {
+  const t = await setup("create");
+  t.reset({ "Lien.md": "rien\n" }, ["Dossier"]);
+  const before = t.vault.bytes();
+  const made = await t.server.write("obsidian_note_create", { path: "Dossier/Neuve.md", content: "neuve\n" });
+  t.vault.notes.set("Lien.md", "voir [[Neuve]]\n");
+  const view = await t.undo(made.planRef);
+  assert.deepEqual(view.steps.map((step) => step.action), ["trash"]);
+  assert.deepEqual(view.warnings, [{ code: "incoming_links_will_break", paths: ["Lien.md"] }, { code: "copy_stays_in_trash", paths: ["Dossier/Neuve.md"] }]);
+  assert.deepEqual(t.vault.trash, [{ path: "Dossier/Neuve.md", content: "neuve\n" }]);
+  assert.deepEqual(Object.keys(t.vault.bytes()), Object.keys(before));
+  await t.refused(made.planRef, "undo_already_undone");
+
+  const kept = await t.server.write("obsidian_note_create", { path: "Dossier/Gardée.md", content: "a\n" });
+  t.vault.notes.set("Dossier/Gardée.md", "a\nune phrase de la personne\n");
+  await t.refused(kept.planRef, "undo_note_changed");
+  t.vault.notes.set("Dossier/Gardée.md", "a\n");
+  t.vault.allow.delete = false;
+  const permission = await t.refused(kept.planRef, "undo_permission_missing", /"Allow note deletion".*"Autoriser les suppressions/u);
+  assert.equal(permission.details.setting, "Allow note deletion");
+  assert.equal(permission.details.nextAction, "ask_person");
+  t.vault.allow.delete = true;
+  // Someone writes in it between the preview and the execution.
+  const plan = await t.plan(kept.planRef);
+  t.vault.notes.set("Dossier/Gardée.md", "a\nune phrase de la personne\n");
+  const written = await t.apply(plan);
+  assert.deepEqual([written.state, written.steps[0].reasonCode], ["stopped", "undo_note_changed"]);
+  assert.equal(t.vault.notes.get("Dossier/Gardée.md"), "a\nune phrase de la personne\n");
+  t.vault.notes.set("Dossier/Gardée.md", "a\n");
+  // The right is taken back between the preview and the execution: same refusal, and the same plan finishes later.
+  t.vault.allow.delete = false;
+  const stopped = await t.apply(plan);
+  assert.deepEqual([stopped.state, stopped.steps[0].reasonCode], ["stopped", "undo_permission_missing"]);
+  assert.equal(t.vault.notes.get("Dossier/Gardée.md"), "a\n");
+  t.vault.allow.delete = true;
+  assert.equal((await t.apply(plan)).state, "done");
+  assert.equal(t.vault.notes.has("Dossier/Gardée.md"), false);
+
+  // With a date plugin the note is no longer byte for byte what we wrote, and is still ours.
+  t.reset({});
+  t.vault.dates = { modified: "modifié" };
+  const dated = await t.server.write("obsidian_note_create", { path: "Datée.md", content: "---\nstatut: actif\n---\ncorps\n" });
+  await wait(100);
+  assert.match(t.vault.notes.get("Datée.md"), /modifié/u);
+  await t.undo(dated.planRef);
+  assert.equal(t.vault.notes.size, 0);
+  await t.end();
+};
+
+// --- 4. A deletion is given back to the byte, under its name, unless the name is taken -------------------------------------
+sections.delete = async () => {
+  const t = await setup("delete");
+  const texts = {
+    crlf: "\uFEFF---\r\nstatut: actif\r\n---\r\nancien 🌿\r\nfin sans saut", bare: "sans propriétés", empty: "", spaces: "\n\n  \n",
+    unclosed: "---\nstatut: actif\nbloc jamais fermé\n", twice: "---\nstatut: actif\nstatut: autre\n---\ncorps\n", mixed: "un\r\ndeux\ntrois\rquatre",
+  };
+  for (const trash of ["local", "system"]) for (const [kind, text] of Object.entries(texts)) {
+    t.reset({ [`Dossier/${kind}.md`]: text, "Lien.md": `voir [[${kind}]]\n` });
+    t.vault.trashOption = trash;
+    if (kind === "bare" || kind === "crlf") t.vault.dates = { modified: "modifié", created: "créé" };
+    const before = t.vault.bytes();
+    const gone = await t.server.write("obsidian_note_delete", { path: `Dossier/${kind}.md`, acknowledgeBacklinks: true });
+    assert.equal(t.vault.notes.has(`Dossier/${kind}.md`), false, JSON.stringify(gone));
+    const restamped = t.vault.dates;
+    t.vault.dates = undefined; // First without the plugin writing in it.
+    const view = await t.undo(gone.planRef);
+    assert.deepEqual(t.vault.bytes(), before, `${trash} ${kind}`);
+    assert.deepEqual(view.warnings.map((warning) => warning.code), ["file_dates_not_restored", "copy_stays_in_trash"]);
+    assert.equal(view.exactNotes, 1);
+    t.vault.dates = restamped;
+  }
+
+  // The date plugin writes in the note as soon as it is back: undo still says done, and only that line differs.
+  t.reset({ "Note.md": "---\nmodifié: 2026-01-01T00:00:00\nstatut: actif\n---\ncorps\n" });
+  t.vault.dates = { modified: "modifié" };
+  const dated = await t.server.write("obsidian_note_delete", { path: "Note.md" });
+  await t.undo(dated.planRef);
+  await wait(100);
+  assert.match(t.vault.notes.get("Note.md"), /^---\nmodifié: 2026-12-31T[^\n]*\nstatut: actif\n---\ncorps\n$/u);
+
+  t.reset({ "Dossier/Note.md": "corps\n" });
+  const gone = await t.server.write("obsidian_note_delete", { path: "Dossier/Note.md" });
+  t.vault.set("Dossier/Note.md", "une autre note\n");
+  assert.equal((await t.refused(gone.planRef, "undo_path_taken")).details.path, "Dossier/Note.md");
+  t.vault.notes.delete("Dossier/Note.md");
+  t.vault.set("Dossier/note.md", "même nom sous Windows et macOS\n");
+  await t.refused(gone.planRef, "undo_path_taken");
+  t.vault.notes.delete("Dossier/note.md");
+  t.vault.folders.delete("Dossier");
+  assert.equal((await t.refused(gone.planRef, "undo_folder_missing")).details.folder, "Dossier");
+  t.vault.folders.add("Dossier");
+  t.vault.oldBridge = true;
+  await t.refused(gone.planRef, "undo_bridge_update_required", /newer Atomic Write Bridge/u);
+  t.vault.oldBridge = false;
+  // Taken between the preview and the execution.
+  const plan = await t.plan(gone.planRef);
+  t.vault.set("Dossier/Note.md", "une autre note\n");
+  const stopped = await t.apply(plan);
+  assert.deepEqual([stopped.state, stopped.steps[0].reasonCode], ["stopped", "undo_path_taken"]);
+  assert.equal(t.vault.notes.get("Dossier/Note.md"), "une autre note\n");
+  await t.end();
+};
+
+// --- 5. A rename: the note goes back, and so does the exact text of its neighbours ------------------------------------------
+sections.move = async () => {
+  const t = await setup("move");
+  const notes = {
+    "A/Idée.md": "---\nstatut: actif\n---\nvoir [[Voisine#Titre|v]] et [[Idée]]\n",
+    "A/Voisine.md": "# Titre\nretour [[Idée|alias]] puis [[A/Idée#Titre]] et [[idée]]\r\nfin sans saut", "B/Loin.md": "\uFEFF[[Idée]] [[Idée#^bloc|x]]\n", "C/Autre.md": "aucun lien\n",
+  };
+  const move = (from, to) => t.server.write("obsidian_note_move", { sourcePath: from, destinationPath: to });
+  for (const format of ["shortest", "relative", "absolute"]) {
+    t.reset(notes, ["Archives"]);
+    t.vault.linkFormat = format;
+    const before = t.vault.bytes(), moved = await move("A/Idée.md", "Archives/Idée neuve.md");
+    assert.notEqual(t.vault.notes.get("B/Loin.md"), before["B/Loin.md"]);
+    const view = await t.undo(moved.planRef);
+    assert.deepEqual(t.vault.bytes(), before, `${format}: every note, to the byte`);
+    assert.deepEqual([view.exactNotes, view.linksRepairedOnly, view.warnings], [3, [], []], format);
+    assert.deepEqual(view.steps.map((step) => [step.action, step.path]),
+      [["move", "Archives/Idée neuve.md"], ["restore_text", "A/Idée.md"], ["restore_text", "A/Voisine.md"], ["restore_text", "B/Loin.md"]]);
+  }
+
+  // Edited since: the edited neighbour and the edited note keep their new text, with links that work.
+  t.reset(notes, ["Archives"]);
+  const edited = await move("A/Idée.md", "Archives/Neuve.md");
+  t.vault.notes.set("A/Voisine.md", t.vault.notes.get("A/Voisine.md") + "\nune phrase de la personne");
+  t.vault.notes.set("Archives/Neuve.md", t.vault.notes.get("Archives/Neuve.md") + "suite écrite depuis\n");
+  t.vault.set("D/Récente.md", "lien ajouté depuis [[Neuve]]\n");
+  const view = await t.undo(edited.planRef);
+  assert.deepEqual(view.linksRepairedOnly, ["A/Idée.md", "A/Voisine.md"]);
+  assert.deepEqual(view.warnings, [{ code: "content_changed_since_move", paths: ["Archives/Neuve.md"] }]);
+  assert.equal(t.vault.notes.get("B/Loin.md"), notes["B/Loin.md"]);
+  assert.match(t.vault.notes.get("A/Voisine.md"), /une phrase de la personne$/u);
+  assert.match(t.vault.notes.get("A/Idée.md"), /suite écrite depuis\n$/u);
+  assert.equal(t.vault.notes.get("D/Récente.md"), "lien ajouté depuis [[Idée]]\n");
+  assert.deepEqual(t.vault.links("A/Voisine.md").map((link) => link.to), ["A/Idée.md", "A/Idée.md", "A/Idée.md"]);
+
+  // A person pointed the link at another note, without touching anything else: their choice stays.
+  t.reset({ ...notes, "C/Tiers.md": "x\n" }, ["Archives"]);
+  const repointed = await move("A/Idée.md", "Archives/Neuve.md");
+  t.vault.notes.set("B/Loin.md", "\uFEFF[[Tiers]] [[Neuve#^bloc|x]]\n");
+  assert.deepEqual((await t.undo(repointed.planRef)).linksRepairedOnly, ["B/Loin.md"]);
+  assert.equal(t.vault.notes.get("B/Loin.md"), "\uFEFF[[Tiers]] [[Idée#^bloc|x]]\n");
+
+  // Same name in another folder. The short link of the neighbour now leads there: giving its old text back would move the link.
+  t.reset({ "A/Idée.md": "corps\n", "B/Loin.md": "[[Idée]]\n" }, ["Archives"]);
+  const twin = await move("A/Idée.md", "Archives/Neuve.md");
+  t.vault.set("B/Idée.md", "une autre note du même nom\n");
+  t.vault.resolveNear = true; // As Obsidian does: the note of the same folder wins over a homonym elsewhere.
+  const homonym = await t.undo(twin.planRef);
+  assert.deepEqual(t.vault.links("B/Loin.md").map((link) => link.to), ["A/Idée.md"], JSON.stringify(t.vault.bytes()));
+  assert.deepEqual(homonym.linksRepairedOnly, ["B/Loin.md"]);
+  t.vault.resolveNear = false;
+
+  // An older Bridge cannot say where a short link leads: only a spelled-out path is trusted, the rest keeps Obsidian's repair.
+  t.reset({ "A/Idée.md": "corps\n", "B/Court.md": "[[Idée]]\n", "B/Long.md": "[[A/Idée]]\n" }, ["Archives"]);
+  t.vault.linkFormat = "absolute"; t.vault.oldBridge = true;
+  const old = await move("A/Idée.md", "Archives/Neuve.md");
+  assert.deepEqual((await t.undo(old.planRef)).linksRepairedOnly, ["B/Court.md"]);
+  assert.deepEqual([t.vault.notes.get("B/Court.md"), t.vault.notes.get("B/Long.md")], ["[[A/Idée]]\n", "[[A/Idée]]\n"]);
+
+  // Refusals: the old name is taken, the old folder is gone, the note is no longer there, the right was taken back.
+  t.reset(notes, ["Archives"]);
+  const blocked = await move("A/Idée.md", "Archives/Neuve.md");
+  t.vault.set("A/Idée.md", "prise\n");
+  assert.equal((await t.refused(blocked.planRef, "undo_path_taken")).details.path, "A/Idée.md");
+  t.vault.notes.delete("A/Idée.md");
+  t.vault.set("A/idée.md", "même nom sous Windows et macOS\n");
+  assert.equal((await t.refused(blocked.planRef, "undo_path_taken")).details.path, "A/Idée.md");
+  t.vault.notes.delete("A/idée.md");
+  t.vault.folders.delete("A");
+  assert.equal((await t.refused(blocked.planRef, "undo_folder_missing")).details.folder, "A");
+  t.vault.folders.add("A");
+  t.vault.allow.move = false;
+  assert.equal((await t.refused(blocked.planRef, "undo_permission_missing")).details.setting, "Allow note moves and renames");
+  t.vault.allow.move = true;
+  const second = await move("Archives/Neuve.md", "Archives/Encore.md");
+  assert.deepEqual((await t.refused(blocked.planRef, "undo_note_missing")).details.laterChanges, [second.planRef]);
+  // In reverse order, everything comes back.
+  await t.undo(second.planRef);
+  await t.undo(blocked.planRef);
+  assert.deepEqual(t.vault.bytes(), Object.fromEntries(Object.entries(notes).sort()));
+
+  // Edited between the preview and the execution: the note itself is judged, not its links.
+  const late = await move("A/Idée.md", "Archives/Neuve.md"), plan = await t.plan(late.planRef);
+  t.vault.notes.set("Archives/Neuve.md", "tout autre\n");
+  assert.deepEqual([(await t.apply(plan)).steps[0].reasonCode, t.vault.notes.get("Archives/Neuve.md")], ["undo_note_changed", "tout autre\n"]);
+
+  // Date lines: each note keeps the current ones.
+  t.reset({ "A/Idée.md": "---\nmodifié: 1\n---\ncorps\n", "B/Loin.md": "---\nmodifié: 1\n---\n[[A/Idée]]\n" }, ["Archives"]);
+  t.vault.dates = { modified: "modifié" };
+  const dated = await move("A/Idée.md", "Archives/Neuve.md");
+  t.vault.stamp("Archives/Neuve.md"); t.vault.stamp("B/Loin.md");
+  assert.equal((await t.undo(dated.planRef)).exactNotes, 2);
+  assert.match(t.vault.notes.get("B/Loin.md"), /^---\nmodifié: 2026-12-31T[^\n]*\n---\n\[\[A\/Idée\]\]\n$/u);
+  await t.end();
+};
+
+// --- 6. Undo, redo, undo again: the same bytes each time ---------------------------------------------------------------
+sections.redo = async () => {
+  const t = await setup("redo");
+  const notes = { "A/Idée.md": "---\nstatut: actif\n---\nancien [[Idée]]\n", "A/Voisine.md": "[[Idée|alias]] et [[A/Idée]]\r\n", "B/Loin.md": "[[Idée#^x]]" };
+  const writes = {
+    edit: ["obsidian_text_patch", { path: "A/Idée.md", ...patch("ancien", "nouveau") }],
+    create: ["obsidian_note_create", { path: "A/Neuve.md", content: "neuve\n" }],
+    delete: ["obsidian_note_delete", { path: "A/Idée.md", acknowledgeBacklinks: true }],
+    move: ["obsidian_note_move", { sourcePath: "A/Idée.md", destinationPath: "Archives/Neuve.md" }],
+    // The moved note itself needs its text back too, under the name it has after the move.
+    "move, long links": ["obsidian_note_move", { sourcePath: "A/Idée.md", destinationPath: "Archives/Neuve.md" }],
+  };
+  for (const [kind, [family, args]] of Object.entries(writes)) {
+    t.reset(notes, ["Archives"]);
+    if (kind === "move, long links") t.vault.linkFormat = "absolute";
+    const before = t.vault.bytes(), receipt = await t.server.write(family, args), after = t.vault.bytes();
+    assert.notDeepEqual(after, before);
+    let reference = receipt.planRef;
+    for (const [turn, expected] of [before, after, before, after, before].entries()) {
+      const previous = reference;
+      reference = (await t.undo(reference)).planRef;
+      assert.deepEqual(t.vault.bytes(), expected, `${kind}, turn ${turn}`);
+      // The refusal names what to undo to get the change back.
+      if (turn === 0) assert.equal((await t.refused(previous, "undo_already_undone")).details.redoRef, reference);
+    }
+  }
+  await t.end();
+};
+
+// --- 7. The server dies around each write of an undo: the same call finishes it, and nothing is written twice ------------
+/** `before`: the request never reaches the vault. `after`: it does, its answer is lost. `late`: it reaches it once another server took over. */
+const cuts = async (when, only) => {
+  const t = await setup(`cuts-${when}`);
+  const notes = { "A/Idée.md": "ancien [[Idée]]\n", "B/Loin.md": "[[Idée#^x]]\n" };
+  const undone = {
+    edit: [["obsidian_text_patch", { path: "A/Idée.md", ...patch("ancien", "nouveau") }], ["/notes/cas"]],
+    create: [["obsidian_note_create", { path: "A/Neuve.md", content: "neuve\n" }], ["/note-delete/apply"]],
+    delete: [["obsidian_note_delete", { path: "A/Idée.md", acknowledgeBacklinks: true }], ["/note-create/apply"]],
+    move: [["obsidian_note_move", { sourcePath: "A/Idée.md", destinationPath: "Archives/Neuve.md" }], ["/native-note-move/apply", "/notes/cas", "/notes/cas"]],
+  };
+  for (const [kind, [[family, args], effects]] of Object.entries(undone)) if (only.includes(kind)) for (const [index, route] of effects.entries()) {
+    t.reset(notes, ["Archives"]);
+    t.vault.linkFormat = "absolute"; // So the moved note itself needs its text back too.
+    const before = t.vault.bytes(), receipt = await t.server.write(family, args), label = `${kind}, step ${index}, cut ${when}`;
+    const plan = await t.plan(receipt.planRef);
+    t.vault.effects = [];
+    let seen = 0, release;
+    const held = new Promise((resolve) => { release = resolve; });
+    const reached = new Promise((resolve) => {
+      t.vault[when === "after" ? "after" : "before"] = async (actual) => {
+        if (seen++ !== index) return;
+        assert.equal(actual, route, label);
+        await t.server.kill();
+        resolve();
+        if (when === "late") await held;
+        return when === "late" ? undefined : "drop";
+      };
+    });
+    t.apply(plan).catch(() => {});
+    await reached;
+    await t.start();
+    // The dead server still holds the run for a while: nobody else executes it meanwhile. (Its lease is set, not timed: a slow machine can take longer to start.)
+    const file = new DatabaseSync(t.server.undoFile);
+    assert.equal(file.prepare("UPDATE runs SET lease_until = ? WHERE owner IS NOT NULL").run(Date.now() + 60_000).changes, 1, label);
+    const waiting = await t.apply(plan);
+    assert.deepEqual([waiting.state, waiting.nextAction], ["in_progress", "status"], label);
+    // Its leases end (30 s, for the run and for the operation it had started).
+    const journal = new DatabaseSync(t.server.journal);
+    file.exec("UPDATE runs SET lease_until = 0"); file.close();
+    journal.exec("UPDATE obsidian_note_replace_runtime_leases SET expires_at = '2020-01-01T00:00:00.000Z' WHERE heartbeat_at = (SELECT min(heartbeat_at) FROM obsidian_note_replace_runtime_leases)");
+    journal.close();
+    let view = await t.apply(plan);
+    for (let turn = 0; view.state !== "done" && turn < 40; turn++) {
+      assert.equal(view.nextAction, "apply", label);
+      await wait(200);
+      view = await t.apply(plan);
+    }
+    assert.equal(view.state, "done", `${label}: ${JSON.stringify(view)}`);
+    release();
+    await wait(when === "late" ? 100 : 0);
+    assert.deepEqual(t.vault.bytes(), before, label);
+    assert.deepEqual(t.vault.effects.map((effect) => effect.route), effects, `${label}: each write happened once`);
+  }
+  await t.end();
+};
+for (const when of ["before", "after", "late"]) {
+  sections[`cuts-${when}`] = () => cuts(when, ["edit", "create", "delete"]);
+  sections[`cuts-${when}-move`] = () => cuts(when, ["move"]);
+}
+
+// --- 7 again. Lost answers, two executions at once, Obsidian closed or restarted in the middle ------------------------------
+sections.faults = async () => {
+  const t = await setup("faults");
+  const notes = { "A/Idée.md": "ancien [[Idée]]\n", "B/Loin.md": "[[Idée#^x]]\n" };
+  const effects = ["/native-note-move/apply", "/notes/cas", "/notes/cas"];
+  const prepare = async () => {
+    t.reset(notes, ["Archives"]);
+    t.vault.linkFormat = "absolute";
+    const before = t.vault.bytes(), receipt = await t.server.write("obsidian_note_move", { sourcePath: "A/Idée.md", destinationPath: "Archives/Neuve.md" });
+    const plan = await t.plan(receipt.planRef);
+    t.vault.effects = [];
+    return { before, plan, receipt };
+  };
+  const finish = async (plan) => {
+    let view = await t.apply(plan);
+    for (let turn = 0; view.state !== "done" && turn < 5; turn++) { await wait(300); view = await t.apply(plan); }
+    assert.equal(view.state, "done", JSON.stringify(view));
+  };
+  const at = (index, action) => { let seen = 0; return () => seen++ === index ? action() : undefined; };
+
+  for (const when of ["before", "after"]) for (const index of [0, 1, 2]) {
+    const { before, plan } = await prepare();
+    t.vault[when] = at(index, () => "drop");
+    await finish(plan);
+    assert.deepEqual(t.vault.bytes(), before, `answer ${index} lost ${when}`);
+    assert.deepEqual(t.vault.effects.map((effect) => effect.route), effects, `answer ${index} lost ${when}: each write happened once`);
+  }
+
+  // Twice at the same moment: in one server, then in two servers sharing the files.
+  const twin = await startServer(t.vault, { name: t.name });
+  for (const other of [t.server, twin]) {
+    const { before, plan } = await prepare();
+    t.vault.before = () => wait(100);
+    const both = await Promise.all([t.apply(plan), other.call("obsidian_undo_apply", { planRef: plan.planRef, idempotencyKey: plan.key })]);
+    assert.deepEqual(both.map((view) => view.state).sort(), ["done", "in_progress"]);
+    assert.deepEqual(t.vault.bytes(), before);
+    assert.deepEqual(t.vault.effects.map((effect) => effect.route), effects);
+    // Two previews of the same change, one executed: the other one finds nothing left to do, and writes nothing.
+    assert.equal((await other.call("obsidian_undo_apply", { planRef: plan.planRef, idempotencyKey: plan.key })).state, "done");
+    assert.equal(t.vault.effects.length, effects.length);
+  }
+  const { receipt, plan: first } = await prepare(), late = await t.plan(receipt.planRef);
+  await finish(first);
+  const count = t.vault.effects.length, useless = await t.apply(late);
+  assert.deepEqual([useless.state, useless.steps[0].reasonCode, t.vault.effects.length], ["stopped", "undo_note_missing", count]);
+  await twin.close();
+
+  // Obsidian is closed in the middle of the undo, then opened again: another instance, which knows nothing of the request.
+  for (const [when, index] of [["before", 1], ["after", 1], ["before", 0]]) {
+    t.reset(notes);
+    const other = await t.server.write("obsidian_text_patch", { path: "B/Loin.md", ...patch("x", "y") });
+    const { before, plan } = await prepare();
+    t.vault[when] = at(index, () => { t.vault.closed = true; return "drop"; });
+    const stopped = await t.apply(plan);
+    assert.notEqual(stopped.state, "done");
+    assert.equal(stopped.nextAction, "apply", JSON.stringify(stopped));
+    assert.equal((await t.plan(other.planRef)).error.details.reasonCode, "undo_requires_obsidian");
+    assert.equal((await t.server.call("obsidian_undo_status", {})).isError, false, "the list answers without Obsidian");
+    t.vault.closed = false; t.vault.restart();
+    await finish(plan);
+    assert.deepEqual(t.vault.bytes(), before, `closed ${when} write ${index}`);
+    assert.deepEqual(t.vault.effects.map((effect) => effect.route), effects, `closed ${when} write ${index}: once`);
+  }
+  await t.end();
+};
+
+// --- 9 and 10. The list: whose change it is, what undo does not cover, and nothing about a denied folder -------------------
+sections.list = async () => {
+  const t = await setup("list");
+  t.reset({ "A/Note.md": "ancien\n", "A/Lien.md": "[[Note]]\n", "Privé/Journal.md": "phrase intime [[Note]]\n" });
+  const other = await startServer(t.vault, { name: t.name });
+  const list = (args = {}, server = t.server) => server.call("obsidian_undo_status", args);
+  assert.deepEqual([(await list()).changes, (await list()).nextAction], [[], "none"]);
+
+  const mine = await t.server.write("obsidian_text_patch", { path: "A/Note.md", ...patch("ancien", "nouveau") });
+  const theirs = await other.write("obsidian_note_create", { path: "A/Neuve.md", content: "neuve\n" });
+  const direct = await t.server.call("obsidian_update_note", { targetType: "filePath", targetIdentifier: "A/Directe.md", content: "x\n", modificationType: "wholeFile", wholeFileMode: "overwrite", createIfNeeded: true });
+  assert.equal(direct.isError, false, JSON.stringify(direct));
+  const seen = await list(), seenByOther = await list({}, other);
+  assert.deepEqual(seen.changes.map((change) => [change.kind, change.tool, change.paths, change.changeRef, change.thisConnection, change.undo]), [
+    ["other", "obsidian_update_note", ["A/Directe.md"], null, true, { state: "unavailable", reasonCode: "undo_not_recorded" }],
+    ["create", "obsidian_note_create", ["A/Neuve.md"], theirs.planRef, false, { state: "kept" }],
+    ["edit", "obsidian_text_patch", ["A/Note.md"], mine.planRef, true, { state: "kept" }],
+  ]);
+  assert.deepEqual(seenByOther.changes.map((change) => change.thisConnection), [false, true, false]);
+  // Two candidates of this connection: the agent asks. Only one: it can preview.
+  assert.equal(seen.nextAction, "ask_person");
+  assert.equal(seenByOther.nextAction, "obsidian_undo_plan");
+  assert.ok(seen.changes.every((change) => Math.abs(Date.now() - Date.parse(change.at)) < 60_000));
+
+  const view = await t.undo(mine.planRef);
+  const after = await list();
+  assert.deepEqual([after.changes[0].kind, after.changes[0].changeRef, after.changes[0].undoOf, after.changes[0].noteCount], ["undo", view.planRef, mine.planRef, 1]);
+  assert.equal(after.changes.find((change) => change.changeRef === mine.planRef).undoneBy, view.planRef);
+  const redone = await t.undo(view.planRef);
+  const last = (await list()).changes;
+  assert.equal(last.find((change) => change.changeRef === mine.planRef).undoneBy, null, "redone: it stands again");
+  assert.equal(last[0].changeRef, redone.planRef);
+  assert.deepEqual((await list({ path: "A/Neuve.md" })).changes.map((change) => change.changeRef), [theirs.planRef]);
+  const short = await list({ limit: 1 });
+  assert.deepEqual([short.changes.length, short.truncated], [1, true]);
+  const done = await list({ planRef: redone.planRef });
+  assert.deepEqual([done.state, done.steps.length], ["done", 1]);
+  assert.equal((await list({ planRef: "obsidian-undo:v1:" + randomUUID() })).error.details.reasonCode, "undo_plan_unavailable");
+  await other.close();
+  await t.end();
+  // A caller that cannot be told apart from another one never gets a change marked as its own.
+  Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: "http://127.0.0.1:1" });
+  const { connectionOf, installChangeTraceGate } = await import("../dist/mcp-server/changeTraceGate.js");
+  assert.equal(connectionOf("identity:unverified"), undefined);
+  assert.notEqual(connectionOf("identity:a"), connectionOf("identity:b"));
+
+  // Tasks: a write is listed as impossible to undo; a preview (dryRun, true when it is omitted) and a refusal are not.
+  const { McpServer, InMemoryTransport } = await import("@modelcontextprotocol/server"), { Client } = await import("@modelcontextprotocol/client");
+  const { mcpSchema } = await import("../dist/mcp-server/mcpSchema.js"), { OperonUpdateTaskSchema } = await import("../dist/services/operon/contract.js");
+  const { isolatedStateDirectory } = await import("./test-support/isolated-state.mjs");
+  const { UndoRecorder } = await import("../dist/services/operations/undoRecorder.js"), { UndoService } = await import("../dist/services/operations/undoService.js");
+  const recorder = new UndoRecorder(`${isolatedStateDirectory}/operon-${process.pid}.sqlite`, { retentionDays: 30, maxBytes: 1e9 });
+  const tasks = new McpServer({ name: "tasks", version: "1" }), client = new Client({ name: "c", version: "1" }), [a, b] = InMemoryTransport.createLinkedPair();
+  installChangeTraceGate(tasks, recorder, undefined);
+  let answer;
+  tasks.registerTool("operon_update_task", { inputSchema: mcpSchema(OperonUpdateTaskSchema.shape) }, async () => answer);
+  await Promise.all([tasks.connect(a), client.connect(b)]);
+  const reply = (value, isError = false) => ({ content: [{ type: "text", text: JSON.stringify(value) }], isError });
+  const update = async (args, value) => { answer = value; const result = await client.callTool({ name: "operon_update_task",
+    arguments: { operonId: "tache-1", expectedRevision: "r1", idempotencyKey: "k".repeat(16), patch: { description: "x" }, ...args } }); assert.equal(result.isError ?? false, value.isError, result.content[0].text); };
+  const written = { ok: true, status: "applied", after: { path: "Projets/Tâches.md" } }, undo = new UndoService(recorder, {});
+  const tools = () => undo.list({}, connectionOf("process")).changes.map((change) => [change.tool, change.paths, change.changeRef, change.undo.reasonCode, change.thisConnection]);
+  await update({}, reply({ ok: true, status: "planned" }));
+  await update({ dryRun: false }, reply({ error: { code: "CONFLICT" } }, true));
+  await update({ dryRun: false }, reply({ ok: false, status: "conflict", mutationMayHaveApplied: false, error: { code: "revision_conflict" } }));
+  assert.deepEqual(tools(), []);
+  await update({ dryRun: false }, reply(written));
+  assert.deepEqual(tools(), [["operon_update_task", ["Projets/Tâches.md"], null, "undo_not_recorded", true]]);
+  await update({ dryRun: false }, reply({ ok: false, status: "outcome-unknown", error: { code: "x" } }));
+  assert.equal(tools().length, 2, "it may have been written");
+  await client.close();
+  recorder.close();
+};
+
+// --- 9 again. One HTTP server with two clients, and a stdio server, on the same files ---------------------------------------
+sections.http = async () => {
+  const { spawn } = await import("node:child_process"), { createServer } = await import("node:net");
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js"), { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+  const { isolatedStateEnv } = await import("./test-support/isolated-state.mjs");
+  const t = await setup("http");
+  t.reset({ "Note.md": "ancien\n", "Autre.md": "ancien\n" });
+  const before = t.vault.bytes();
+  const port = await new Promise((resolve) => { const probe = createServer().listen(0, "127.0.0.1", () => { const { port: free } = probe.address(); probe.close(() => resolve(free)); }); });
+  const backend = spawn(process.execPath, ["dist/index.js"], { stdio: "ignore", env: { ...isolatedStateEnv(), PATH: process.env.PATH, SystemRoot: process.env.SystemRoot ?? "",
+    OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: t.vault.url, OBSIDIAN_VERIFY_SSL: "false", OBSIDIAN_ENABLE_CACHE: "false", OBSIDIAN_RUNTIME_MODE: "live",
+    MCP_TRANSPORT_TYPE: "http", MCP_HTTP_HOST: "127.0.0.1", MCP_HTTP_PORT: String(port), MCP_HTTP_PORT_RETRIES: "0", MCP_WRITE_MODE: "full", MCP_LOG_LEVEL: "error",
+    MCP_TOOL_PROFILE: "full", SEMANTIC_SEARCH_PREWARM: "false", MCP_OBSIDIAN_NOTE_REPLACE_JOURNAL_PATH: t.server.journal } });
+  const clients = [];
+  try {
+    for (let turn = 0; ; turn++) {
+      if (await fetch(`http://127.0.0.1:${port}/healthz`).then((answer) => answer.ok, () => false)) break;
+      assert.ok(turn < 300 && backend.exitCode === null, "the HTTP server starts");
+      await wait(100);
+    }
+    const connect = async (name) => {
+      const client = new Client({ name, version: "1" });
+      await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
+      clients.push(client);
+      return async (tool, args) => { const result = await client.callTool({ name: tool, arguments: args }); return Object.assign(JSON.parse(result.content[0].text), { isError: result.isError === true }); };
+    };
+    const one = await connect("un"), two = await connect("deux"), write = async (call, path) => {
+      const key = randomUUID(), planned = await call("obsidian_text_patch_plan", { path, ...patch("ancien", "nouveau"), idempotencyKey: key });
+      assert.equal((await call("obsidian_text_patch_apply", { planRef: planned.planRef, idempotencyKey: key })).outcome, "committed", JSON.stringify(planned));
+      return planned.planRef;
+    };
+    const mine = await write(one, "Note.md"), theirs = await write(two, "Autre.md");
+    const marks = async (call) => Object.fromEntries((await call("obsidian_undo_status", {})).changes.map((change) => [change.changeRef, change.thisConnection]));
+    assert.deepEqual(await marks(one), { [mine]: true, [theirs]: false });
+    assert.deepEqual(await marks(two), { [mine]: false, [theirs]: true });
+    assert.deepEqual(await marks(t.server.call), { [mine]: false, [theirs]: false });
+    // Made through HTTP, undone through stdio, seen as undone by HTTP; and the other way round.
+    const view = await t.undo(mine);
+    assert.equal((await one("obsidian_undo_plan", { changeRef: mine, idempotencyKey: "k" })).error.details.redoRef, view.planRef);
+    const plan = await one("obsidian_undo_plan", { changeRef: theirs, idempotencyKey: "autre" });
+    assert.equal((await one("obsidian_undo_apply", { planRef: plan.planRef, idempotencyKey: "autre" })).state, "done");
+    assert.deepEqual(t.vault.bytes(), before);
+  } finally {
+    for (const client of clients) await client.close().catch(() => {});
+    const gone = new Promise((resolve) => backend.once("exit", resolve));
+    backend.kill();
+    await gone;
+  }
+  await t.end();
+};
+
+// --- 1 again. A property changed through a Base row is an edit of its note ---------------------------------------------------
+sections.rows = async () => {
+  const vault = await new UndoVault().listen();
+  Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: vault.url });
+  const { config } = await import("../dist/config/index.js"); // Already read when another section ran before.
+  Object.assign(config, { obsidianApiKey: "fixture-key", obsidianBaseUrl: vault.url, obsidianRuntimeMode: "live", mcpWriteMode: "full" });
+  const { ObsidianRestApiService } = await import("../dist/services/obsidianRestAPI/service.js");
+  const { createGovernedNoteReplaceRuntime } = await import("../dist/mcp-server/tools/governedNoteReplaceTools/runtime.js");
+  const { BaseRowSelectionReader } = await import("../dist/services/baseRowSelection.js");
+  const { BaseRowsPatchRuntime } = await import("../dist/services/baseRowsPatchRuntime.js");
+  const yaml = "views:\n  - name: Ouverts\n    type: table\n", target = { baseId: "Travail.base", view: "Ouverts", path: "Note.md" };
+  const base = { contractVersion: 1, path: target.baseId, sha256: sha256(yaml), bindingFingerprint: "a".repeat(64) };
+  const selection = new BaseRowSelectionReader({ read: async () => ({ ok: true, ...base, yaml, size: Buffer.byteLength(yaml) }),
+    query: async () => ({ baseSnapshot: base, total: 1, page: 1, source: "fallback", evaluate: false, warnings: [], rows: [{ file: { path: target.path, name: "Note" }, props: {} }] }) });
+  const notes = createGovernedNoteReplaceRuntime(new ObsidianRestApiService()), rows = new BaseRowsPatchRuntime(notes, selection);
+  vault.set("Note.md", "---\r\nstatut:   actif # à revoir\r\nautre: 1\r\n---\r\ncorps");
+  const before = vault.bytes(), key = randomUUID();
+  const planned = await rows.plan({ ...target, operations: [{ op: "set", key: "statut", value: "clos" }, { op: "delete", key: "autre" }], idempotencyKey: key });
+  const receipt = await rows.apply(planned.planRef, key);
+  assert.equal(receipt.outcome, "committed", JSON.stringify(receipt));
+  assert.notDeepEqual(vault.bytes(), before);
+  const [listed] = notes.undo.list({}, undefined).changes;
+  assert.deepEqual([listed.tool, listed.changeRef, listed.undo.state], ["bases_rows_patch", planned.planRef, "kept"]);
+  const plan = await notes.undo.plan(planned.planRef, "k"), view = await notes.undo.apply(plan.planRef, "k");
+  assert.equal(view.state, "done", JSON.stringify(view));
+  assert.deepEqual(vault.bytes(), before, "exact bytes");
+  notes.close();
+  await vault.close();
+};
+
+// --- 10. A folder denied to agents: no text and no path of it, in any answer or on disk ------------------------------------
+sections.denied = async () => {
+  Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: "http://127.0.0.1:1" });
+  const { UndoRecorder } = await import("../dist/services/operations/undoRecorder.js");
+  const { UndoService } = await import("../dist/services/operations/undoService.js");
+  const { isolatedStateDirectory } = await import("./test-support/isolated-state.mjs");
+  const file = `${isolatedStateDirectory}/denied-${process.pid}.sqlite`, options = { retentionDays: 30, maxBytes: 1e9 };
+  const change = (operationId, path, extra = {}) => ({ operationId, changeRef: `obsidian-note-replace:v1:${operationId}`, kind: "edit", tool: "obsidian_note_replace",
+    path, bindingFingerprint: "a", dateKeys: [], afterText: "x", ...extra });
+  const secret = "phrase intime", refs = [randomUUID(), randomUUID(), randomUUID()];
+  const open = new UndoRecorder(file, options);
+  open.prepare(change(refs[0], "Privé/Journal.md"), [{ path: "Privé/Journal.md", text: secret, role: "self" }]);
+  open.prepare(change(refs[1], "A/Note.md", { kind: "move", newPath: "A/B.md", tool: "obsidian_note_move" }), [{ path: "A/Note.md", text: "x", role: "self" },
+    { path: "Privé/Lien.md", text: secret + " [[Note]]", role: "neighbour" }]);
+  for (const id of refs) open.settled(id, "committed");
+  open.close();
+  // The folder is denied afterwards: what was kept is erased at the next start.
+  const recorder = new UndoRecorder(file, options, (path) => path.startsWith("Privé/"));
+  recorder.other("obsidian_update_note", ["Privé/Autre.md"], "committed");
+  recorder.prepare(change(refs[2], "A/C.md", { kind: "move", newPath: "A/D.md" }), [{ path: "A/C.md", text: "x", role: "self" }, { path: "Privé/Lien.md", text: secret, role: "neighbour" }]);
+  assert.deepEqual(recorder.store.imagePaths(refs[2]).map((image) => image.path), ["A/C.md"], "a denied neighbour is never kept");
+  const service = new UndoService(recorder, { status: async () => { throw new Error("never asked"); } });
+  assert.doesNotMatch(JSON.stringify(service.list({ limit: 50 }, undefined)), /Privé|intime/u);
+  await assert.rejects(service.plan(change(refs[0], "").changeRef, "k"), (error) => error.reasonCode === "undo_not_recorded" && !/Privé/u.test(JSON.stringify(error) + error.message));
+  // Another server, started without that setting, keeps writing in the shared file: this one stays silent about it.
+  const elsewhere = new UndoRecorder(file, options), late = randomUUID();
+  elsewhere.prepare(change(late, "Privé/Tardive.md"), []);
+  elsewhere.settled(late, "committed");
+  elsewhere.close();
+  assert.doesNotMatch(JSON.stringify(service.list({ limit: 50 }, undefined)), /Privé/u);
+  await assert.rejects(service.plan(change(late, "").changeRef, "k2"), (error) => error.reasonCode === "undo_not_recorded" && !/Privé/u.test(JSON.stringify(error) + error.message));
+  recorder.close();
+  new UndoRecorder(file, options, (path) => path.startsWith("Privé/")).close(); // Erased at its next start, as above.
+  const { inflateRawSync, brotliDecompressSync, inflateSync, gunzipSync, zstdDecompressSync } = await import("node:zlib");
+  const database = new DatabaseSync(file, { readOnly: true });
+  for (const { name } of database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) for (const row of database.prepare(`SELECT * FROM "${name}"`).all()) for (const value of Object.values(row)) {
+    const forms = [value instanceof Uint8Array ? Buffer.from(value) : Buffer.from(String(value))];
+    for (const expand of [inflateRawSync, brotliDecompressSync, inflateSync, gunzipSync, zstdDecompressSync]) try { forms.push(expand(forms[0])); } catch { /* Another format. */ }
+    for (const form of forms) assert.doesNotMatch(form.toString("utf8"), /Privé|intime/u, name);
+  }
+  database.close();
+  for (const suffix of ["", "-wal"]) { let raw = Buffer.alloc(0); try { raw = readFileSync(file + suffix); } catch { /* No journal left. */ } assert.equal(raw.includes(Buffer.from("Privé/")), false, `bytes of ${suffix || "the file"}`); }
+};
+
+// --- Found in review: a person who writes, a Bridge that is away, a lease that is lost, texts that must leave ---------------
+sections.review = async () => {
+  const t = await setup("review"), route = t.vault.route.bind(t.vault), prefix = "/extensions/obsidian-atomic-write-bridge";
+  let hook;
+  t.vault.route = async (method, url, body) => { await hook?.(url.pathname); return route(method, url, body); };
+  const created = async () => { hook = undefined; t.reset({}); return t.plan((await t.server.write("obsidian_note_create", { path: "Neuve.md", content: "neuve\n" })).planRef); };
+
+  // Someone writes between the check of the undo and the seal of the deletion.
+  let plan = await created();
+  hook = (path) => { if (path === `${prefix}/note-delete/preflight`) { hook = undefined; t.vault.set("Neuve.md", "neuve\nà la main\n"); } };
+  let view = await t.apply(plan);
+  assert.deepEqual([view.state, view.steps[0].reasonCode, t.vault.notes.get("Neuve.md"), t.vault.trash.length], ["stopped", "undo_note_changed", "neuve\nà la main\n", 0]);
+
+  // The request is lost, then the Bridge has no routes yet: the note is still there, so the undo is not done.
+  plan = await created();
+  let away = false;
+  t.vault.before = () => { t.vault.before = undefined; away = true; return "drop"; };
+  hook = (path) => { if (away && path.startsWith(prefix)) throw Object.assign(new Error("Not Found"), { status: 404, code: 40400 }); };
+  for (let turn = 0; turn < 2; turn++) assert.notEqual((await t.apply(plan)).state, "done", "the note is still there");
+  assert.ok(t.vault.notes.has("Neuve.md"));
+  hook = undefined;
+  for (let turn = 0; turn < 10 && (view = await t.apply(plan)).state !== "done"; turn++) await wait(200);
+  assert.deepEqual([view.state, t.vault.notes.has("Neuve.md"), t.vault.trash.length], ["done", false, 1]);
+
+  // Obsidian closes on the request, starts again, and the person renames the note: nothing went to the trash.
+  plan = await created();
+  t.vault.before = () => { t.vault.before = undefined; t.vault.closed = true; return "drop"; };
+  assert.equal((await t.apply(plan)).state, "uncertain");
+  t.vault.restart();
+  t.vault.closed = false;
+  t.vault.set("Gardée.md", t.vault.notes.get("Neuve.md"));
+  t.vault.notes.delete("Neuve.md");
+  for (let turn = 0; turn < 3; turn++) {
+    view = await t.apply(plan);
+    assert.deepEqual([view.state, view.steps[0].state, view.steps[0].reasonCode], ["uncertain", "uncertain", "undo_step_uncertain"], JSON.stringify(view));
+  }
+  assert.deepEqual([t.vault.bytes(), t.vault.trash.length], [{ "Gardée.md": "neuve\n" }, 0]);
+
+  // Another server takes the undo over while this one writes.
+  t.reset({ "Note.md": "ancien\n" });
+  plan = await t.plan((await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") })).planRef);
+  // Obsidian is starting: the Bridge has no routes yet. The note is not "missing", the undo waits.
+  hook = (path) => { if (path.startsWith(prefix)) throw Object.assign(new Error("Not Found"), { status: 404, code: 40400 }); };
+  view = await t.apply(plan);
+  assert.deepEqual([view.steps[0].state, view.steps[0].reasonCode], ["pending", "undo_requires_obsidian"], JSON.stringify(view));
+  hook = undefined;
+  const steal = (owner) => { const db = new DatabaseSync(t.server.undoFile); db.prepare("UPDATE runs SET owner = ?, lease_until = ? WHERE state <> 'done'").run(owner, owner ? Date.now() + 60_000 : 0); db.close(); };
+  t.vault.after = () => { t.vault.after = undefined; steal("other"); };
+  view = await t.apply(plan);
+  assert.deepEqual([t.vault.notes.get("Note.md"), view.isError, view.state, view.nextAction], ["ancien\n", false, "in_progress", "status"], JSON.stringify(view));
+  steal(null);
+  assert.equal((await t.apply(plan)).state, "done");
+
+  // "Undo that", said twice: the only candidate left is the undo itself, and undoing it brings the mistake back.
+  const alone = await startServer(t.vault, { name: `${t.name}-alone` });
+  t.reset({ "Note.md": "ancien\n" });
+  const mistake = await alone.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") });
+  assert.equal((await alone.call("obsidian_undo_status", {})).nextAction, "obsidian_undo_plan");
+  const taken = await alone.call("obsidian_undo_plan", { changeRef: mistake.planRef, idempotencyKey: "seul" });
+  assert.equal((await alone.call("obsidian_undo_apply", { planRef: taken.planRef, idempotencyKey: "seul" })).state, "done");
+  const repeated = await alone.call("obsidian_undo_status", {});
+  assert.equal(repeated.nextAction, "ask_person");
+  // "Put it back": asked by the person, the same list gives the undo to undo, and so does the answer of the undo itself.
+  const [top, original] = repeated.changes;
+  assert.deepEqual([top.kind, top.undoOf, top.undo.state, original.undoneBy], ["undo", mistake.planRef, "kept", top.changeRef], JSON.stringify(repeated));
+  assert.equal(top.changeRef, taken.planRef);
+  // The original reference, taken by mistake, leads to the undo that can still be undone.
+  assert.equal((await alone.call("obsidian_undo_plan", { changeRef: mistake.planRef, idempotencyKey: "origine" })).error.details.redoRef, top.changeRef);
+  const back = await alone.call("obsidian_undo_plan", { changeRef: top.changeRef, idempotencyKey: "remets" });
+  assert.equal((await alone.call("obsidian_undo_apply", { planRef: back.planRef, idempotencyKey: "remets" })).state, "done");
+  assert.equal(t.vault.notes.get("Note.md"), "nouveau\n");
+  const { tools } = await alone.client.listTools(), told = (name) => tools.find((tool) => tool.name === name).description;
+  assert.match(told("obsidian_undo_status"), /never just take the first.*kind undo/su);
+  assert.match(told("obsidian_undo_plan"), /redo.*that undo's planRef/su);
+  await alone.close();
+
+  // The list: one candidate on the page, others beyond it; then a single change, which cannot be undone.
+  assert.equal((await t.server.call("obsidian_undo_status", { limit: 1 })).nextAction, "ask_person");
+  const fresh = await startServer(t.vault, { name: t.name });
+  await fresh.call("obsidian_update_note", { targetType: "filePath", targetIdentifier: "Directe.md", content: "x\n", modificationType: "wholeFile", wholeFileMode: "overwrite", createIfNeeded: true });
+  assert.equal((await fresh.call("obsidian_undo_status", {})).nextAction, "ask_person");
+  await fresh.close();
+  await t.end();
+
+  // 31 days without a write: nothing stays.
+  Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: "http://127.0.0.1:1" });
+  const { mock } = await import("node:test");
+  const { UndoRecorder } = await import("../dist/services/operations/undoRecorder.js"), file = `${isolatedStateDirectory}/idle-${process.pid}.sqlite`;
+  let now = Date.now();
+  mock.timers.enable({ apis: ["setInterval"] });
+  const recorder = new UndoRecorder(file, { retentionDays: 30, maxBytes: 1e9, now: () => now });
+  recorder.prepare({ operationId: "a", changeRef: "a", kind: "edit", tool: "t", path: "N.md", bindingFingerprint: "b", dateKeys: [] }, [{ path: "N.md", text: "ancien", role: "self" }]);
+  assert.equal(recorder.store.imageText("a", "N.md"), "ancien");
+  now += 31 * 86_400_000;
+  mock.timers.tick(60 * 60 * 1000);
+  assert.equal(recorder.store.imageText("a", "N.md"), undefined);
+  recorder.close();
+  mock.timers.reset();
+};
+
+// --- The file of previous texts is damaged: the writes go on, and the answers say what is lost ----------------------
+/** Real damage, seen by servers that hold the file: every page but the first becomes noise. */
+const damage = (file) => {
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE IF NOT EXISTS unrelated(x); DROP TABLE unrelated");
+  db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+  db.close();
+  const bytes = randomBytes(readFileSync(file).length - 4096), handle = openSync(file, "r+");
+  writeSync(handle, bytes, 0, bytes.length, 4096);
+  closeSync(handle);
+};
+sections.damaged = async () => {
+  const t = await setup("damaged"), other = await startServer(t.vault, { name: t.name });
+  t.reset({ "Note.md": "un\n", "Autre.md": "a\n", "Lien.md": "voir [[Note]]\n" }, ["Dossier"]);
+  const file = t.server.undoFile, edit = (server, path, from, to) => server.write("obsidian_text_patch", { path, ...patch(from, to) });
+  const lost = await edit(t.server, "Note.md", "un", "deux");
+  assert.equal(lost.undoNotice, undefined);
+  damage(file);
+  const kept = readFileSync(file);
+
+  // Each server meets the damage in turn; the second one joins the new file instead of putting it aside.
+  const first = await edit(t.server, "Note.md", "deux", "trois");
+  assert.equal(t.vault.notes.get("Note.md"), "trois\n", JSON.stringify(first));
+  assert.match(first.undoNotice, /damaged.*can no longer be undone/u);
+  const second = await edit(other, "Autre.md", "a", "b");
+  assert.equal(t.vault.notes.get("Autre.md"), "b\n");
+  assert.match(second.undoNotice, /damaged/u);
+  assert.equal((await edit(other, "Autre.md", "b", "c")).undoNotice, undefined, "said once");
+  assert.deepEqual([existsSync(`${file}.r2`), existsSync(`${file}.r3`)], [true, false]);
+  assert.ok(readFileSync(file).equals(kept), "the damaged file keeps its bytes");
+  const list = await t.server.call("obsidian_undo_status", {});
+  assert.deepEqual([list.changes.length, /damaged/u.test(list.undoNotice)], [3, true], JSON.stringify(list));
+  assert.deepEqual((await t.plan(lost.planRef)).error?.details?.reasonCode, "undo_not_recorded");
+  await t.undo(first.planRef);
+  assert.equal(t.vault.notes.get("Note.md"), "deux\n");
+
+  // After a restart, still the new file. The list keeps saying it, the writes do not repeat it.
+  await other.close(); await t.server.close(); await t.start();
+  assert.equal((await edit(t.server, "Note.md", "deux", "quatre")).undoNotice, undefined);
+  assert.match((await t.server.call("obsidian_undo_status", {})).undoNotice, /damaged/u);
+
+  // The damage comes while an undo is running: it says how far it went, never that nothing was written.
+  const moved = await t.server.write("obsidian_note_move", { sourcePath: "Note.md", destinationPath: "Dossier/Note 2.md" });
+  const plan = await t.plan(moved.planRef);
+  assert.ok(plan.steps.length > 1);
+  t.vault.after = () => { t.vault.after = undefined; damage(`${file}.r2`); };
+  const view = await t.apply(plan);
+  assert.ok(t.vault.notes.has("Note.md"));
+  assert.deepEqual([view.isError, view.state, view.steps[0].state, view.nextAction], [false, "uncertain", "done", "none"], JSON.stringify(view));
+  assert.match(view.undoNotice, /damaged/u);
+
+  // A server that starts on a damaged file starts, and its first write says it.
+  await t.server.close();
+  damage(`${file}.r3`);
+  await t.start();
+  assert.match((await edit(t.server, "Autre.md", "c", "d")).undoNotice, /damaged/u);
+  await t.end();
+};
+
+// --- The disk is full: a refusal that names it, and says whether something was written --------------------------------
+sections.disk = async () => {
+  const flag = path.join(isolatedStateDirectory, `full-${process.pid}`), full = (part) => writeFileSync(flag, part);
+  full("");
+  const t = await setup("disk", { FULL_DISK_FLAG: flag, NODE_OPTIONS: `--import=${pathToFileURL(path.resolve("scripts/test-support/full-disk.mjs")).href}` });
+  const notes = { "Note.md": "un\n", "Seule.md": "seule\n" };
+  const writes = [["obsidian_text_patch", { path: "Note.md", ...patch("un", "deux") }], ["obsidian_note_create", { path: "Neuve.md", content: "neuve\n" }],
+    ["obsidian_note_move", { sourcePath: "Note.md", destinationPath: "Autre.md" }], ["obsidian_note_delete", { path: "Seule.md" }]];
+  const refused = (answer, reasonCode, may) => {
+    const { error } = answer;
+    assert.deepEqual([answer.isError, error?.details?.reasonCode, error?.details?.mutationMayHaveApplied, error?.details?.nextAction], [true, reasonCode, may, "ask_person"], JSON.stringify(answer));
+    assert.match(error.message, /disk .*is full/u);
+  };
+  for (const [family, args] of writes) {
+    t.reset(notes);
+    const key = randomUUID(), before = t.vault.bytes();
+    full(".sqlite");
+    refused(await t.server.call(`${family}_plan`, { ...args, idempotencyKey: key }), "disk_full", false);
+    full("");
+    const planned = await t.server.call(`${family}_plan`, { ...args, idempotencyKey: key });
+    const apply = () => t.server.call(`${family}_apply`, { planRef: planned.planRef, idempotencyKey: key });
+    full(".sqlite");
+    refused(await apply(), "disk_full", false);
+    assert.deepEqual([t.vault.bytes(), t.vault.effects], [before, []], family);
+    // Only the disk of the previous texts is full: the receipt of the write says it.
+    full("-undo.sqlite");
+    const receipt = await apply();
+    assert.deepEqual([receipt.outcome, receipt.refusal?.reasonCode, receipt.refusal?.mutationMayHaveApplied], ["rejected", "disk_full", false], JSON.stringify(receipt));
+    assert.match(receipt.refusal.message, /disk .*is full/u);
+    assert.deepEqual([t.vault.bytes(), t.vault.effects], [before, []], family);
+    full("");
+
+    // The disk fills up once the write is done: it is never denied, and the status finds it when there is room again.
+    const late = await t.server.call(`${family}_plan`, { ...args, idempotencyKey: `${key}-2` });
+    t.vault.after = () => { t.vault.after = undefined; full(".sqlite"); };
+    const answer = await t.server.call(`${family}_apply`, { planRef: late.planRef, idempotencyKey: `${key}-2` });
+    // A creation is read back at once, so it can answer with its unfinished receipt.
+    if (family === "obsidian_note_create") assert.deepEqual([answer.phase, answer.outcome, answer.nextAction], ["applying", null, "status"], JSON.stringify(answer));
+    else refused(answer, "disk_full_after_write", true);
+    assert.notDeepEqual(t.vault.bytes(), before, family);
+    full("");
+    assert.equal((await t.server.call(`${family}_status`, { planRef: late.planRef })).outcome, "committed", family);
+  }
+
+  t.reset(notes);
+  const { planRef } = await t.server.write(...writes[0]);
+  full("-undo.sqlite");
+  refused(await t.server.call("obsidian_undo_plan", { changeRef: planRef, idempotencyKey: "plein" }), "disk_full", false);
+  full("");
+  const plan = await t.plan(planRef);
+  full("-undo.sqlite");
+  refused(await t.apply(plan), "disk_full", false);
+  full("");
+  t.vault.after = () => { t.vault.after = undefined; full("-undo.sqlite"); };
+  const view = await t.apply(plan);
+  assert.deepEqual([view.isError, view.state, t.vault.notes.get("Note.md")], [false, "done", "un\n"], JSON.stringify(view));
+  // Called again on the same full disk: an earlier call wrote, so nothing says that nothing was written.
+  refused(await t.apply(plan), "disk_full_after_write", true);
+  full("");
+  assert.equal((await t.apply(plan)).state, "done");
+  assert.equal(t.vault.effects.length, 2, "the finished step is not repeated");
+
+  // The disk fills up while the previous text is read: the refusal cannot be recorded either. It is, once there is room.
+  const route = t.vault.route.bind(t.vault);
+  let filling = false;
+  t.vault.route = (method, url, body) => {
+    if (filling && url.pathname.endsWith("/notes/read")) { filling = false; full(".sqlite"); }
+    return route(method, url, body);
+  };
+  for (const [family, args] of writes.slice(2)) {
+    t.reset(notes);
+    const key = randomUUID(), before = t.vault.bytes(), planned = await t.server.call(`${family}_plan`, { ...args, idempotencyKey: key });
+    filling = true;
+    refused(await t.server.call(`${family}_apply`, { planRef: planned.planRef, idempotencyKey: key }), "disk_full", false);
+    full("");
+    const known = await t.server.call(`${family}_status`, { planRef: planned.planRef });
+    assert.deepEqual([known.outcome, known.refusal?.reasonCode, t.vault.bytes()], ["rejected", "disk_full", before], `${family} ${JSON.stringify(known)}`);
+  }
+  t.reset(notes);
+  const moved = await t.plan((await t.server.write(...writes[2])).planRef);
+  // The undo reads the note twice before its move is sent, then the move keeps its text.
+  t.vault.route = (method, url, body) => {
+    if (filling && url.pathname.endsWith("/native-note-move/preflight")) { filling = false; armed = true; }
+    if (armed && url.pathname.endsWith("/notes/read")) { armed = false; full(".sqlite"); }
+    return route(method, url, body);
+  };
+  let armed = false;
+  filling = true;
+  assert.notEqual((await t.apply(moved)).state, "done");
+  assert.ok(t.vault.notes.has("Autre.md"));
+  full("");
+  assert.equal((await t.apply(moved)).state, "done", "room again: the undo goes on without a restart");
+  assert.deepEqual(t.vault.bytes(), Object.fromEntries(Object.entries(notes).sort()));
+  await t.end();
+};
+
+for (const name of wanted.length ? wanted : Object.keys(sections)) {
+  const started = Date.now();
+  await sections[name]();
+  console.log(`PASS undo ${name} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+}
+// A call cut by a kill keeps its 60 s timer: do not wait for it.
+process.exit(process.exitCode ?? 0);

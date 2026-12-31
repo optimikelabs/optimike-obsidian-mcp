@@ -1,0 +1,48 @@
+import path from "node:path/posix";
+import { textSha256 } from "./undoStore.js";
+
+/**
+ * Compares two versions of a note that may differ only by how links to one note are spelled: the difference Obsidian
+ * makes when it repairs links after a rename. Aliases, anchors and every other byte must be equal.
+ */
+const LINK = /(\[\[)([^[\]|#\n]*)((?:#[^[\]|\n]*)?(?:\|[^[\]\n]*)?\]\])|(\]\()(<[^>\n]*>|[^()\s#]*)((?:#[^()\s]*)?(?:\s"[^"\n]*")?\))/gu;
+
+function split(text: string): { rest: string[]; targets: string[] } {
+  const rest: string[] = [], targets: string[] = [];
+  let at = 0;
+  for (const match of text.matchAll(LINK)) {
+    rest.push(text.slice(at, match.index) + (match[1] ?? match[4]));
+    targets.push(match[2] ?? match[5]);
+    rest.push(match[3] ?? match[6]);
+    at = match.index + match[0].length;
+  }
+  rest.push(text.slice(at));
+  return { rest, targets };
+}
+
+/** SHA-256 of the text with every link target left out: a rename leaves it unchanged, an edit does not. */
+export const maskedLinksSha256 = (text: string): string => textSha256(split(text).rest.join("\0"));
+
+export type LinkPair = { kept: string; now: string };
+/** The links spelled differently in the two texts, or `undefined` when anything else differs. */
+export function linkSpellingPairs(kept: string, now: string): LinkPair[] | undefined {
+  const a = split(kept), b = split(now);
+  if (a.rest.length !== b.rest.length || a.rest.some((part, index) => part !== b.rest[index])) return undefined;
+  return a.targets.flatMap((target, index) => target === b.targets[index] ? [] : [{ kept: target, now: b.targets[index] }]);
+}
+
+/** The link path as Obsidian resolves it: no brackets, no URL encoding, no table escape. */
+export function linkPath(target: string): string {
+  const inner = target.replace(/^<|>$/gu, "").replace(/\\$/u, "").trim();
+  try { return decodeURIComponent(inner); } catch { return inner; }
+}
+
+/** True when the target spells the full or relative path of the note: no other note can be meant. */
+export function spellsPath(target: string, note: string, source: string): boolean {
+  const plain = (value: string) => value.normalize("NFC").toLowerCase().replace(/\.md$/u, "");
+  const wanted = plain(note), written = plain(linkPath(target));
+  if (!written) return false;
+  // A bare name is only a full path for a note at the root, where another folder may hold the same name.
+  if (!written.includes("/")) return false;
+  return written.replace(/^\/+/u, "") === wanted || path.join(path.dirname(plain(source)), written) === wanted;
+}

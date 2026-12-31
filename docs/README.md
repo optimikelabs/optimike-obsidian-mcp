@@ -48,6 +48,7 @@ French operator guides are linked alongside their English equivalents.
 | How do I find a lost pending governed operation?                     | [Pending Operation Cockpit P5](operation-cockpit-p5.md)                               |
 | How do I close an uncertain operation that nothing can settle?       | [Administrative Closure](administrative-closure.md)                                   |
 | How is a note deleted safely, and how is deletion enabled?           | [Governed Note Deletion](governed-note-delete.md)                                     |
+| How do I undo a change made by an agent?                             | [Undo](undo.md)                                                                       |
 | Which note names does the MCP accept?                                | [Note Name Rules](note-name-rules.md)                                                 |
 | How do I keep the shared HTTP backend running?                       | [Backend Supervision](backend-supervision.md)                                         |
 | How do I append, prepend or replace body text without a lost update? | [Governed Text Patch P4](governed-text-patch-p4.md)                                   |

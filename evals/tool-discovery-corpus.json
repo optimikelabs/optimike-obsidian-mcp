@@ -131,6 +131,24 @@
       "expectedTools": ["obsidian_note_delete_plan"]
     },
     {
+      "id": "undo-change",
+      "requests": {
+        "en": "Undo the change you just made to my note.",
+        "fr": "Annule la modification que tu viens de faire dans ma note."
+      },
+      "query": "obsidian undo last change",
+      "expectedTools": ["obsidian_undo_plan"]
+    },
+    {
+      "id": "recent-changes",
+      "requests": {
+        "en": "What did you change in my vault today?",
+        "fr": "Qu'est-ce que tu as modifié dans mon coffre aujourd'hui ?"
+      },
+      "query": "obsidian recent changes history",
+      "expectedTools": ["obsidian_undo_status"]
+    },
+    {
       "id": "backlinks",
       "requests": {
         "en": "Which notes link to my note Atlas.md?",

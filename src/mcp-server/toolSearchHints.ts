@@ -38,6 +38,7 @@ export const TOOL_SEARCH_HINTS: Readonly<Record<string, string>> = {
   obsidian_frontmatter_patch_plan: "change, set, remove property value",
   obsidian_note_move_plan: "rename, relocate, another folder",
   obsidian_note_delete_plan: "remove, trash",
+  obsidian_undo_plan: "revert, restore, cancel last change, bring back deleted",
   asset_import_plan: "attach image, attachment",
 
   // Bases.

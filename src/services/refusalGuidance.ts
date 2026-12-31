@@ -31,6 +31,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "date_preparation_fdm_pending", "date_preparation_sync_arriving", "move_preference_unavailable", "delete_trash_preference_unavailable",
     "asset_plan_busy", "asset_file_download_failed",
     "vault_instructions_unavailable",
+    "undo_capture_failed",
   ],
   fix_request: [
     "invalid_tool_arguments", "tool_not_exposed", "tool_unknown", "vault_instructions_target_unresolved",
@@ -72,7 +73,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     // Creation, deletion, move.
     "create_content_invalid", "create_dates_require_frontmatter", "create_domain_mismatch", "create_format_invalid", "create_key_mismatch",
     "create_markdown_invalid", "invalid_create_key", "invalid_create_reference",
-    "file_create_parent_missing", "file_create_request_invalid", "note_create_request_invalid",
+    "file_create_parent_missing", "note_create_parent_missing", "file_create_request_invalid", "note_create_request_invalid",
     "delete_domain_mismatch", "delete_key_mismatch", "delete_reference_invalid", "invalid_delete_key",
     "native_move_domain_mismatch", "native_move_key_mismatch", "native_move_reference_invalid", "invalid_native_move_key",
     // Bases and Canvas.
@@ -91,6 +92,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "asset_file_parameter_required", "asset_file_content_type_invalid", "asset_file_id_invalid",
     "asset_file_mime_invalid", "asset_file_reference_invalid", "asset_file_size_invalid", "asset_file_url_invalid",
     "asset_plan_invalid",
+    "undo_already_undone",
   ],
   reread_state: [
     "vault_instructions_unread", "vault_instructions_changed_since_plan", "vault_instructions_plan_unsealed",
@@ -111,9 +113,11 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "canvas_edge_changed_before_incident_removal", "canvas_edge_exists", "canvas_edge_missing",
     "canvas_node_exists", "canvas_node_missing",
     "asset_destination_exists", "asset_file_reference_changed", "asset_source_changed", "asset_source_policy_changed",
+    "undo_origin_uncertain",
   ],
   ask_person: [
     // Obsidian Desktop, or a setting of this server.
+    "disk_full",
     "tool_requires_obsidian", "listing_requires_obsidian", "frontmatter_requires_obsidian",
     "base_query_requires_obsidian", "base_schema_requires_obsidian", "base_row_selection_requires_desktop",
     "operon_filesystem_desktop_required", "operon_filesystem_filter_unsupported",
@@ -157,6 +161,8 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "headless_create_protection_missing", "headless_create_protection_unavailable", "headless_create_protection_unset",
     "headless_create_source_mounted_twice", "headless_create_staging_invalid", "headless_create_staging_other_volume",
     "headless_replace_previous_unsettled", "headless_replace_save_journal_unset", "headless_replace_vault_unmarked", "headless_vault_lock_path_too_long",
+    "undo_note_changed", "undo_path_taken", "undo_note_missing", "undo_folder_missing", "undo_permission_missing",
+    "undo_requires_obsidian", "undo_bridge_update_required",
   ],
   stop: [
     "headless_search_cancelled", "cancelled", "apply_confirmation_declined", "consent_denied",
@@ -174,6 +180,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "base_yaml_reference_unsupported", "compiled_base_formula_postcondition", "compiled_base_formulas_invalid",
     "canvas_entity_projection_mismatch", "canvas_projection_mismatch", "canvas_root_projection_mismatch",
     "canvas_source_too_large",
+    "undo_text_expired", "undo_note_too_large", "undo_not_recorded", "undo_not_applied",
   ],
 };
 
@@ -210,8 +217,10 @@ const WRITE_NOT_EXCLUDED: ReasonCodesByAction = {
     "headless_vault_lock_overdue", "headless_vault_lock_worker_stopped", "publication_unverified",
     "EXTERNAL_ROOT_NOT_FOUND", "EXTERNAL_ROOT_TARGET_EXISTS", "EXTERNAL_ROOT_PRECONDITION_FAILED",
     "EXTERNAL_ROOT_NON_VERIFIABLE",
+    "undo_plan_unavailable", "undo_key_mismatch", "undo_step_refused", "undo_step_uncertain",
   ],
   ask_person: [
+    "disk_full_after_write",
     "local_rest_unauthorized", "bridge_unavailable",
     "date_preparation_unverified", "date_preparation_unqualified", "date_preparation_failed",
     "atomic_bridge_version_unsupported", "frontmatter_format_capability_missing", "closure_fence_capability_missing",

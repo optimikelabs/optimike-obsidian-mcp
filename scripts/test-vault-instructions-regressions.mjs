@@ -231,6 +231,14 @@ function registerFakeTools(server) {
     bump("obsidian_note_move_apply");
     return receipt({ planRef: params.planRef, phase: "terminal", outcome: "committed" });
   });
+  server.registerTool("obsidian_undo_plan", { inputSchema: mcpSchema({ changeRef: text, idempotencyKey: text }) }, async (params) => {
+    bump("obsidian_undo_plan");
+    return receipt({ planRef: `undo:${params.idempotencyKey}`, state: "planned", ...(moveReceipt.affectedPaths ? { affectedPaths: moveReceipt.affectedPaths } : {}) });
+  });
+  server.registerTool("obsidian_undo_apply", { inputSchema: mcpSchema({ planRef: text, idempotencyKey: text }) }, async (params) => {
+    bump("obsidian_undo_apply");
+    return receipt({ planRef: params.planRef, state: "done" });
+  });
   server.registerTool(
     "operon_convert_task",
     { inputSchema: mcpSchema({ operonId: text, target: z.enum(["inline", "file"]), targetFolder: text.optional(), targetPath: text.optional(), fileTemplateId: text.optional(), expectedRevision: text, idempotencyKey: text, dryRun: z.boolean().optional() }) },
@@ -405,6 +413,24 @@ await check("P1-3 enforce refuses a move plan whose rewritten notes cannot be de
   const refused = await s.connection.call("obsidian_note_move_plan", { sourcePath: "Public/A.md", destinationPath: "Public/B.md", idempotencyKey: "mv2" });
   assert.equal(reason(refused.json), "vault_instructions_target_unresolved");
   assert.equal(refused.json.vaultInstructions.sealed, false);
+  await s.close();
+});
+
+await check("an undo names no note: the instructions of every note its plan would write are required", async () => {
+  const s = await session({ "AGENTS.md": RULES, "Public/A.md": "a\n", "Secret/AGENTS.md": SECRET, "Secret/Index.md": "[[Public/A]]\n" });
+  moveReceipt.affectedPaths = ["Public/A.md", "Secret/Index.md"];
+  await s.connection.read("AGENTS.md");
+  const plan = { changeRef: "change", idempotencyKey: "un1" }, before = count("obsidian_undo_apply");
+  const refused = await s.connection.call("obsidian_undo_plan", plan);
+  assert.equal(reason(refused.json), "vault_instructions_unread");
+  assert.match(refused.json.error.message, /This undo would write notes.*nothing was undone/u);
+  assert.equal(reason((await s.connection.call("obsidian_undo_apply", { planRef: "undo:un1", idempotencyKey: "un1" })).json), "vault_instructions_plan_unsealed");
+  assert.equal(count("obsidian_undo_apply"), before);
+  await s.connection.read("Secret/AGENTS.md");
+  assert.equal((await s.connection.call("obsidian_undo_plan", plan)).json.vaultInstructions.sealed, true);
+  assert.equal((await s.connection.call("obsidian_undo_apply", { planRef: "undo:un1", idempotencyKey: "un1" })).result.isError, false);
+  moveReceipt.affectedPaths = undefined;
+  assert.equal(reason((await s.connection.call("obsidian_undo_plan", { changeRef: "change", idempotencyKey: "un2" })).json), "vault_instructions_target_unresolved");
   await s.close();
 });
 

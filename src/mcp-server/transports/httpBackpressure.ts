@@ -54,6 +54,8 @@ const DEFAULT_MUTATION_TOOLS = [
   "external_move_rollback",
   "obsidian_note_delete_plan",
   "obsidian_note_delete_apply",
+  "obsidian_undo_plan",
+  "obsidian_undo_apply",
   "obsidian_note_replace_plan",
   "obsidian_note_replace_apply",
   "obsidian_note_replace_recover",

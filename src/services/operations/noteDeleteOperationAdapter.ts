@@ -11,6 +11,7 @@ import {
   ObsidianNoteReplaceConcurrencyError, ObsidianNoteReplaceJournal,
   type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
+import { undoCaptureRefusal, type UndoCapture } from "./undoRecorder.js";
 
 const KIND = "obsidian.note.delete";
 const KEY_PREFIX = "optimike:projection:v1:note-delete:";
@@ -79,6 +80,7 @@ export class NoteDeleteOperationAdapter {
     private readonly authorize: (phase: "plan" | "apply", path: string) => void = (phase, path) =>
       assertWriteAllowed({ operation: phase === "plan" ? "obsidian_note_delete_plan" : "obsidian_note_delete_apply",
         action: phase, target: path, targetType: "filePath", destructive: true }),
+    private readonly undo?: UndoCapture,
   ) {}
 
   private sealed(row: ObsidianNoteReplacePlan): NoteDeletePreflight {
@@ -178,6 +180,9 @@ export class NoteDeleteOperationAdapter {
     try {
       this.authorize("apply", row.path);
       const plan = this.sealed(row);
+      const refused = await this.undo?.before(row, { kind: "delete", changeRef: NOTE_DELETE_PREFIX + row.operationId, tool: "obsidian_note_delete" },
+        [{ path: plan.path, sha256: plan.sha256, byteLength: plan.byteLength }]);
+      if (refused) return this.receipt(this.journal.transition(row.operationId, ["applying"], refused.outcome, refused.reason, attemptId));
       // Durable effect-fence token before the request exists; a stale owner stops here.
       const fenceEpoch = this.backend.bridgeStatus ? effectFenceEpoch(await this.backend.bridgeStatus()) : undefined;
       try { row = this.journal.recordEffectAttempt(row.operationId, attemptId, fenceEpoch); }
@@ -240,7 +245,9 @@ export class NoteDeleteOperationAdapter {
       trash: { preference: sealed.trashOption, destination: sealed.trashOption === "local" ? "vault_trash_folder" : "system_trash_or_vault_trash" },
       postflight: { status: postflight, reason: observed?.reason ?? null },
       limitations: ["native_trash_is_not_source_content_CAS_but_hash_rechecked_before_effect", "backend_acknowledgements_are_process_local",
-        "links_to_the_note_are_left_unresolved_not_rewritten", "system_trash_location_is_not_observable"],
+        "links_to_the_note_are_left_unresolved_not_rewritten", "system_trash_location_is_not_observable",
+        ...(this.undo?.tooLarge(sealed.byteLength) ? ["note_too_large_to_undo_only_the_trash_copy_remains"] : [])],
+      ...undoCaptureRefusal(row),
       applyAllowed: row.status === "planned", recoveryAllowed: false,
       nextAction: row.status === "planned" ? "apply" : ["applying", "outcome_unknown"].includes(row.status) ? "status" : "none",
       admittedAt: row.createdAt, updatedAt: row.updatedAt,

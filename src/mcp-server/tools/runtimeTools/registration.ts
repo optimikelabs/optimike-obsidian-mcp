@@ -10,6 +10,7 @@ import { registerNoteCreateTools } from "../noteCreateTools/index.js";
 import { registerVaultFileCreateTools } from "../vaultFileCreateTools/index.js";
 import { registerNativeNoteMoveTools } from "../nativeNoteMoveTools/index.js";
 import { registerNoteDeleteTools } from "../noteDeleteTools/index.js";
+import { registerUndoTools } from "../undoTools/index.js";
 import {
   MAINTENANCE_TOOL_ANNOTATIONS,
   READ_ONLY_TOOL_ANNOTATIONS,
@@ -132,6 +133,7 @@ export async function registerRuntimeTools(
           base: Boolean(governedBaseFormulaRuntime),
           canvas: Boolean(governedCanvasRuntime),
           asset: Boolean(governedNoteReplaceRuntime?.assetImport),
+          undo: Boolean(governedNoteReplaceRuntime?.undo),
         },
       });
       const exposed = restrictedToolNames(server);
@@ -148,6 +150,7 @@ export async function registerRuntimeTools(
                   expectedDestructiveVaultAttestation:
                     params.expectedDestructiveVaultAttestation,
                 }),
+                ...(governedNoteReplaceRuntime?.undoRecorder && { previousTexts: governedNoteReplaceRuntime.undoRecorder.summary }),
                 ...(headlessRead && { headlessRead }),
                 ...(searchEnabled && {
                   headlessSearch: {
@@ -230,6 +233,7 @@ export async function registerRuntimeTools(
   registerNativeNoteMoveTools(server, governedNoteReplaceRuntime?.nativeMove);
   registerNoteDeleteTools(server, governedNoteReplaceRuntime?.noteDelete);
   registerNoteCreateTools(server, governedNoteReplaceRuntime?.noteCreate);
+  registerUndoTools(server, governedNoteReplaceRuntime?.undo);
   registerVaultFileCreateTools(server, [governedNoteReplaceRuntime?.baseCreate, governedNoteReplaceRuntime?.canvasCreate]);
   registerBaseRowsPatchTools(
     server,

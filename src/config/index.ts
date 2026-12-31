@@ -85,6 +85,8 @@ try {
  * Zod schema for validating environment variables.
  * @private
  */
+const blankAsAbsent = (value: unknown) => typeof value === "string" && value.trim() === "" ? undefined : value;
+
 const RuntimeModeSchema = z
   .enum([
     "live",
@@ -331,6 +333,10 @@ const EnvSchema = z
       .max(300_000)
       .default(30_000),
     MCP_OBSIDIAN_PLANNED_RETENTION_DAYS: z.coerce.number().int().min(0).max(3650).default(30),
+    // Previous texts kept for undo, outside the vault. 0 keeps none and erases those already kept: a setting left
+    // empty must not mean 0.
+    MCP_OBSIDIAN_UNDO_RETENTION_DAYS: z.preprocess(blankAsAbsent, z.coerce.number().int().min(0).max(3650).default(30)),
+    MCP_OBSIDIAN_UNDO_MAX_MB: z.preprocess(blankAsAbsent, z.coerce.number().int().min(1).max(100_000).default(200)),
     MCP_OBSIDIAN_NOTE_REPLACE_PROFILE_ID: z
       .string()
       .regex(
@@ -911,6 +917,8 @@ export const config = {
   obsidianNoteReplaceExecutionLeaseMs:
     env.MCP_OBSIDIAN_NOTE_REPLACE_EXECUTION_LEASE_MS,
   obsidianPlannedRetentionMs: env.MCP_OBSIDIAN_PLANNED_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+  obsidianUndoRetentionDays: env.MCP_OBSIDIAN_UNDO_RETENTION_DAYS,
+  obsidianUndoMaxBytes: env.MCP_OBSIDIAN_UNDO_MAX_MB * 1024 * 1024,
   obsidianBaseFormulaJournalPath:
     env.MCP_OBSIDIAN_BASE_FORMULA_JOURNAL_PATH ||
     path.join(

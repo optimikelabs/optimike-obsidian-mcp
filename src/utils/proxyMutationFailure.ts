@@ -9,6 +9,7 @@ export function proxyMutationFailure(name: string, args: unknown) {
     obsidian_canvas_create_apply: "obsidian-canvas-create:v1:",
     obsidian_note_move_apply: "obsidian-note-move:v1:",
     obsidian_note_delete_apply: "obsidian-note-delete:v1:",
+    obsidian_undo_apply: "obsidian-undo:v1:",
     obsidian_canvas_patch_apply: "obsidian-canvas-patch:v1:",
     bases_formula_patch_apply: "obsidian-base-formula-patch:v1:",
     bases_config_patch_apply: "obsidian-base-config-patch:v1:",
