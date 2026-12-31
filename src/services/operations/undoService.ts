@@ -16,7 +16,7 @@ const RUN_REFERENCE = new RegExp(`^(${UNDO_PREFIX}|${MOVE_BATCH_PREFIX})([0-9a-f
 
 function refusePermission(grant: Grant | "server"): never {
   const setting = settingName(grant);
-  refuse("undo_permission_missing", { setting }, permissionMessage(setting, "undo"));
+  refuse("undo_permission_missing", { setting }, permissionMessage(setting));
 }
 
 export type UndoWarning = { code: "content_changed_since_move" | "incoming_links_will_break" | "links_repaired_not_exact" | "copy_stays_in_trash" | "file_dates_not_restored" | "header_reformatted_by_date_plugin" | "created_folders_stay"; paths?: string[] };
@@ -166,6 +166,9 @@ export class UndoService {
   private async wasApplied(change: StoredChange): Promise<boolean> {
     if (change.outcome === "committed") return true;
     if (change.outcome === "not_applied") return false;
+    // Obsidian closed before answering: the receipt will never know, but the run that made this change has since found the note where it belongs.
+    const run = change.runId === null ? undefined : this.store.getRun(change.runId);
+    if (run && this.runner.viewOf(run).steps.some((step) => step.state === "done" && step.planRef === change.changeRef)) return true;
     let outcome: string | null = null, phase = "";
     try { ({ outcome, phase } = await this.engine.operationStatus(change.changeRef!)); } catch { /* The note itself may answer. */ }
     if (outcome === "committed") return true;

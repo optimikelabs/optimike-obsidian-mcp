@@ -1,8 +1,8 @@
+import { bridgeSettingHelp } from "../nativeNoteMoveRefusals.js";
 import type { Step } from "./undoContract.js";
 
 export type Grant = "edit" | "create" | "move" | "delete";
-/** The Bridge plugin and its settings under the names its screen shows, in English and in French. A test compares them with its source. */
-export const BRIDGE_NAME = "Optimike Atomic Write Bridge";
+/** The settings of the Bridge under the names its screen shows, in English and in French. A test compares them with its source. */
 export const BRIDGE_SETTINGS: Readonly<Record<Grant, readonly [string, string]>> = {
   edit: ["Allow note edits", "Autoriser les écritures atomiques"], create: ["Allow note creation", "Autoriser la création exclusive de notes"],
   move: ["Allow note moves and renames", "Autoriser les déplacements natifs gouvernés"], delete: ["Allow note deletion", "Autoriser les suppressions gouvernées de notes"],
@@ -15,20 +15,13 @@ const STEP_GRANTS: Partial<Record<Step["type"], Grant>> = { restore_text: "edit"
 export const grantOf = (step: Step): Grant | undefined => STEP_GRANTS[step.type];
 export const settingName = (grant: Grant | "server"): string => grant === "server" ? SERVER_SETTING : BRIDGE_SETTINGS[grant][0];
 
-/** What was asked, and what to do once the setting is on. `_stopped`: a run already under way, whose earlier steps may have written. */
-const ASKED = {
-  undo: ["Nothing was changed. Undoing this", "plan the undo again"],
-  undo_stopped: ["This step changed nothing. Undoing this", "call obsidian_undo_apply again with the same arguments"],
-  moves: ["Nothing was changed. Moving these notes", "plan the moves again"],
-  moves_stopped: ["This step changed nothing. Moving these notes", "call obsidian_note_move_apply again with the same arguments"],
-} as const;
-/** Where the person finds the missing setting. */
-export function permissionMessage(setting: string, asked: keyof typeof ASKED): string {
-  const bridge = Object.values(BRIDGE_SETTINGS).find(([english]) => english === setting), [opening, next] = ASKED[asked];
-  const where = bridge
-    ? `that only the person can turn on, in Obsidian: Settings → Community plugins → ${BRIDGE_NAME} → "${bridge[0]}" (in French: Paramètres → Modules complémentaires → ${BRIDGE_NAME} → "${bridge[1]}").`
-    : `that only the person can change, in the configuration of this MCP server: ${SERVER_SETTING}, then a restart of the server.`;
-  return `${opening} needs a setting ${where} Ask them, then ${next}.`;
+/** Where the person finds the setting an undo misses. `stopped`: an undo already under way, whose earlier steps may have written. */
+export function permissionMessage(setting: string, stopped = false): string {
+  const bridge = Object.values(BRIDGE_SETTINGS).find(([english]) => english === setting);
+  const [opening, next] = stopped ? ["This step changed nothing.", "call obsidian_undo_apply again with the same arguments"] : ["Nothing was changed.", "plan the undo again"];
+  const help = bridge ? bridgeSettingHelp(...bridge)
+    : `This needs a setting that only the person can change, in the configuration of this MCP server: ${SERVER_SETTING}, then a restart of the server. Ask them.`;
+  return `${opening} ${help} Then ${next}.`;
 }
 
 type Capability = { bindingFingerprint?: unknown; enabled?: unknown; supported?: unknown; restore?: unknown } | undefined;

@@ -101,18 +101,19 @@ export class UndoRunner implements StepRunner {
 
   viewOf(run: StoredRun): RunView {
     const steps = JSON.parse(run.steps) as StepRecord[], state = run.state as RunState;
-    const missing = steps.find((record) => record.setting)?.setting;
+    // A batch of moves says it in the hint of the step (noteMoveBatch.ts).
+    const missing = run.kind === "undo" ? steps.find((record) => record.setting)?.setting : undefined;
     const texts = new Map<string, boolean>(), reformatted = steps.filter((record) => record.state === "done" && record.reformatted).map(({ step }) => (step as { path: string }).path);
     for (const { step, state: done, exact } of steps) if (done === "done" && "operationId" in step && step.type !== "trash") texts.set(step.path, exact !== false);
     return {
       contractVersion: UNDO_CONTRACT_VERSION, planRef: RUN_PREFIXES[run.kind] + run.runId, state, ...(run.changeRef ? { changeRef: run.changeRef } : {}),
       steps: steps.map(({ step, state: stepState, reasonCode, setting, blockingPath, planRef }, index) => ({ index, action: step.type,
         path: step.type === "move" ? step.from : step.path, ...(step.type === "move" ? { newPath: step.to } : {}), state: stepState,
-        ...(reasonCode ? { reasonCode } : {}), ...(setting ? { setting } : {}), ...(blockingPath && !this.denied(blockingPath) ? { blockingPath } : {}), ...(planRef ? { planRef } : {}) })),
+        ...(reasonCode ? { reasonCode } : {}), ...(missing && setting ? { setting } : {}), ...(blockingPath && !this.denied(blockingPath) ? { blockingPath } : {}), ...(planRef ? { planRef } : {}) })),
       exactNotes: [...texts].filter(([path, exact]) => exact && !reformatted.includes(path)).length,
       linksRepairedOnly: [...texts].filter(([, exact]) => !exact).map(([path]) => path),
       ...(reformatted.length ? { headersReformatted: reformatted } : {}),
-      ...(missing ? { guidance: permissionMessage(missing, `${run.kind}_stopped`) } : {}),
+      ...(missing ? { guidance: permissionMessage(missing, true) } : {}),
       // Calling again is always safe: a step is launched again only once its earlier attempt is proven without effect.
       nextAction: state === "done" ? "none" : "apply",
     };

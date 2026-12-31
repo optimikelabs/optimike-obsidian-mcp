@@ -1,5 +1,9 @@
 import { BaseErrorCode } from "../types-global/errors.js";
 
+/** Where the person turns on a write setting, with the words Obsidian shows in English and in French. */
+export const bridgeSettingHelp = (english: string, french: string): string =>
+  `This needs a setting that only the person can turn on, in Obsidian: Settings → Community plugins → Optimike Atomic Write Bridge → "${english}" (in French: Paramètres → Modules complémentaires → Optimike Atomic Write Bridge → "${french}"). Ask them.`;
+
 /** Bridge native-move refusals that mean something to the caller: [public code, reasonCode, fixed hint]. */
 export const NATIVE_MOVE_REFUSALS = {
   destination_not_free: [BaseErrorCode.CONFLICT, "move_destination_not_free",
@@ -17,11 +21,11 @@ export const NATIVE_MOVE_REFUSALS = {
   metadata_snapshot_unavailable: [BaseErrorCode.CONFLICT, "move_metadata_unavailable",
     "Obsidian could not give a stable metadata snapshot of the source or of a note linking to it (note missing, cache not ready or vault changing). Check the source path, wait a moment, then replan."],
   native_moves_disabled: [BaseErrorCode.FORBIDDEN, "move_bridge_grant_disabled",
-    "Native moves are not enabled in the Atomic Write Bridge settings. Ask the vault owner to enable them."],
+    `The note was not moved. ${bridgeSettingHelp("Allow note moves and renames", "Autoriser les déplacements natifs gouvernés")} Then plan the move again.`],
   native_preference_unavailable: [BaseErrorCode.SERVICE_UNAVAILABLE, "move_preference_unavailable",
     "Obsidian's Automatically update internal links preference could not be read, and a move never assumes it. Retry once Obsidian is fully loaded."],
   update_links_disabled_for_linked_note: [BaseErrorCode.FORBIDDEN, "move_update_links_disabled",
-    "The note is linked from other notes and Obsidian's Automatically update internal links preference is off, so moving it would break those links. Ask the vault owner to turn it on."],
+    "The note is linked from other notes and Obsidian's Automatically update internal links preference is off, so moving it would break those links. The note was not moved. Ask the person to turn it on in Obsidian: Settings → Files and links → \"Automatically update internal links\" (in French: Paramètres → Fichiers & Liens → \"Toujours mettre à jour les liens internes\"). Then plan the move again."],
   physical_path_unsupported: [BaseErrorCode.VALIDATION_ERROR, "move_physical_path_unsupported",
     "The source or destination crosses a symbolic link, a hard link or a non-regular file; native moves refuse such paths."],
   invalid_note_path: [BaseErrorCode.VALIDATION_ERROR, "move_path_invalid",

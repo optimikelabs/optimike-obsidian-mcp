@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { nativeMovePaths, verifyNativeMovePreflight } from "../nativeNoteMoveContract.js";
-import { NATIVE_MOVE_REFUSALS, nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
+import { bridgeSettingHelp, NATIVE_MOVE_REFUSALS, nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
 import { asNoteNameMcpError } from "../noteNameMcp.js";
 import { isPublicReasonCode } from "../../utils/internal/errorHandler.js";
 import { noteNameFoldKey } from "../noteNameRules.js";
@@ -10,7 +10,7 @@ import type { NativeNoteMoveBackend } from "./nativeNoteMoveOperationAdapter.js"
 import { MOVE_BATCH_PREFIX, type RunView, type Step } from "./undoContract.js";
 import { isUnavailable, reasonOf } from "./undoEngine.js";
 import { refuseUndo } from "./undoRefusal.js";
-import { isServerModeRefusal, permissionMessage, SERVER_SETTING, settingName } from "./undoPermission.js";
+import { BRIDGE_SETTINGS } from "./undoPermission.js";
 import type { UndoRunner } from "./undoRunner.js";
 import type { UndoService } from "./undoService.js";
 
@@ -30,13 +30,6 @@ export class MoveBatchRefusal extends McpError {
     Object.setPrototypeOf(this, MoveBatchRefusal.prototype);
   }
 }
-/** The refusal of the write policy or of the Bridge, with the way to the setting that only the person can change. */
-export class MoveBatchPermission extends McpError {
-  constructor(refusal: McpError, readonly setting: string, asked: "moves" | "moves_stopped") {
-    super(refusal.code, permissionMessage(setting, asked), refusal.details);
-    Object.setPrototypeOf(this, MoveBatchPermission.prototype);
-  }
-}
 const HINTS = {
   move_batch_duplicate: "Two lines have the same source or the same destination (letter case ignored).",
   move_batch_cycle: "These notes exchange their paths, so none can go first. Move one of them to a free name in a first batch.",
@@ -47,6 +40,8 @@ const REASONS: Readonly<Record<string, string>> = {
   undo_permission_missing: "move_bridge_grant_disabled", undo_requires_obsidian: "move_requires_obsidian",
   undo_step_refused: "move_step_refused", undo_step_uncertain: "move_step_uncertain",
 };
+/** A batch stopped by its switch goes on with the same call; a new plan would refuse the notes already moved. */
+const SWITCHED_OFF = `This note was not moved. ${bridgeSettingHelp(...BRIDGE_SETTINGS.move)} Then make the same call again.`;
 const OUTDATED: ReadonlySet<string> = new Set(["undo_note_changed", "undo_note_missing", "move_unannounced_file"]);
 const fold = (path: string) => noteNameFoldKey(path);
 const unique = (values: readonly string[]) => [...new Set(values)];
@@ -78,16 +73,9 @@ const UNKNOWN = "This batch does not exist, has expired, or was in a file that w
 export class NoteMoveBatch {
   constructor(private readonly runner: UndoRunner, private readonly backend: Pick<NativeNoteMoveBackend, "preflight">,
     private readonly undo: UndoService | undefined,
-    private readonly policy: (phase: "plan" | "apply", sourcePath: string) => void = (phase, sourcePath) =>
+    private readonly authorize: (phase: "plan" | "apply", sourcePath: string) => void = (phase, sourcePath) =>
       assertWriteAllowed({ operation: phase === "plan" ? "obsidian_note_move_plan" : "obsidian_note_move_apply",
         action: phase, target: sourcePath, targetType: "filePath", destructive: true })) {}
-
-  private authorize(phase: "plan" | "apply", sourcePath: string): void {
-    try { this.policy(phase, sourcePath); }
-    catch (error) {
-      throw error instanceof McpError && isServerModeRefusal(reasonOf(error)) ? new MoveBatchPermission(error, SERVER_SETTING, phase === "plan" ? "moves" : "moves_stopped") : error;
-    }
-  }
 
   static owns(planRef: string): boolean { return planRef.startsWith(MOVE_BATCH_PREFIX); }
 
@@ -148,11 +136,11 @@ export class NoteMoveBatch {
         affected.set(index, sealed.notes.map((note) => note.path));
       } catch (error) {
         const bridge = nativeMoveBridgeRefusal(error);
+        // The switch in Obsidian is off: no line is at fault. Said like the refusal of a single move.
+        if (bridge === NATIVE_MOVE_REFUSALS.native_moves_disabled) throw new McpError(bridge[0], "Native moves are switched off in the Bridge.", { reasonCode: "move_bridge_grant_disabled", hint: bridge[2] });
         const refusal = bridge === NATIVE_MOVE_REFUSALS.invalid_note_path ? NATIVE_MOVE_REFUSALS.citing_file_unsupported : bridge;
         const reason = refusal?.[1] ?? reasonOf(error);
-        // Obsidian closed, writes off, an unknown failure: nothing that one line could correct.
-        if (refusal === NATIVE_MOVE_REFUSALS.native_moves_disabled)
-          throw new MoveBatchPermission(new McpError(refusal[0], refusal[2], { reasonCode: "move_bridge_grant_disabled", mutationMayHaveApplied: false }), settingName("move"), "moves");
+        // Obsidian closed, an unknown failure: nothing that one line could correct.
         if (!reason || !isPublicReasonCode(reason) || isUnavailable(error)) throw error;
         const details = (error as { details?: { blockingPath?: unknown; hint?: unknown } }).details;
         const hint = refusal?.[2] ?? details?.hint;
@@ -204,7 +192,9 @@ export class NoteMoveBatch {
     const undone = this.undo?.isUndone(view.planRef) === true;
     return { ...rest, nextAction: undone ? "none" as const : outdated ? "plan" as const : view.nextAction, steps: view.steps.map((step) => {
       if (step.state === "done" && step.planRef && (undone || this.undo?.isUndone(step.planRef))) return { ...step, reasonCode: "undo_already_undone" };
-      return step.reasonCode ? { ...step, reasonCode: REASONS[step.reasonCode] ?? step.reasonCode } : step;
+      if (!step.reasonCode) return step;
+      const named = { ...step, reasonCode: REASONS[step.reasonCode] ?? step.reasonCode };
+      return step.state === "refused" && named.reasonCode === "move_bridge_grant_disabled" ? { ...named, hint: SWITCHED_OFF } : named;
     }) };
   }
 }

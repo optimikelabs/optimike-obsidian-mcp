@@ -68,7 +68,7 @@ try {
     move_neighborhood_limit: ["VALIDATION_ERROR", "move_neighborhood_limit", /More than 16 notes/u],
     metadata_snapshot_unavailable: ["CONFLICT", "move_metadata_unavailable", /stable metadata snapshot/u],
     destination_not_free: ["CONFLICT", "move_destination_not_free", /destination exists/u],
-    native_moves_disabled: ["FORBIDDEN", "move_bridge_grant_disabled", /not enabled/u],
+    native_moves_disabled: ["FORBIDDEN", "move_bridge_grant_disabled", /not moved.*Allow note moves and renames.*Autoriser les déplacements natifs gouvernés/u],
   };
   for (const [reason, [code, reasonCode, hint]] of Object.entries(expected)) {
     bridgeReason = reason;

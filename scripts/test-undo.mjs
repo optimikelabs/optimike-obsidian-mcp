@@ -14,9 +14,9 @@ import { pathToFileURL } from "node:url";
 const wanted = process.argv.slice(2);
 const sections = {};
 const patch = (search, replacement) => ({ operations: [{ op: "replace_literal", search, replacement }] });
-const inBridge = (english, french) => `a setting that only the person can turn on, in Obsidian: Settings → Community plugins → Optimike Atomic Write Bridge → "${english}" (in French: Paramètres → Modules complémentaires → Optimike Atomic Write Bridge → "${french}").`;
-const missing = (english, french) => `Nothing was changed. Undoing this needs ${inBridge(english, french)} Ask them, then plan the undo again.`;
-const stoppedFor = (english, french) => `This step changed nothing. Undoing this needs ${inBridge(english, french)} Ask them, then call obsidian_undo_apply again with the same arguments.`;
+const inBridge = (english, french) => `This needs a setting that only the person can turn on, in Obsidian: Settings → Community plugins → Optimike Atomic Write Bridge → "${english}" (in French: Paramètres → Modules complémentaires → Optimike Atomic Write Bridge → "${french}"). Ask them.`;
+const missing = (english, french) => `Nothing was changed. ${inBridge(english, french)} Then plan the undo again.`;
+const stoppedFor = (english, french) => `This step changed nothing. ${inBridge(english, french)} Then call obsidian_undo_apply again with the same arguments.`;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A vault, its server, and the calls every section needs. */
@@ -59,9 +59,9 @@ async function setup(name, env) {
 
 // --- The names given to the person are those the Bridge shows; the mode of the server is told the same way ---------------------
 sections.permission = async () => {
-  const { BRIDGE_NAME, BRIDGE_SETTINGS } = await import("../dist/services/operations/undoPermission.js");
+  const { BRIDGE_SETTINGS } = await import("../dist/services/operations/undoPermission.js"), { bridgeSettingHelp, NATIVE_MOVE_REFUSALS } = await import("../dist/services/nativeNoteMoveRefusals.js");
   const bridge = path.join(import.meta.dirname, "../plugins/obsidian-atomic-write-bridge"), source = readFileSync(path.join(bridge, "src/main.ts"), "utf8");
-  assert.equal(BRIDGE_NAME, JSON.parse(readFileSync(path.join(bridge, "manifest.json"), "utf8")).name);
+  assert.equal(bridgeSettingHelp("a", "b").split(` → ${JSON.parse(readFileSync(path.join(bridge, "manifest.json"), "utf8")).name} → `).length, 3, "the name of the plugin, in both languages");
   const switches = { edit: "allowWrites", create: "allowNoteCreates", move: "allowNativeMoves", delete: "allowNoteDeletes" };
   assert.deepEqual(Object.keys(BRIDGE_SETTINGS).sort(), Object.keys(switches).sort());
   // Each switch of the settings screen: the name in both languages, and the grant it turns on.
@@ -70,13 +70,14 @@ sections.permission = async () => {
     return name && field ? [[field[1], [name[1], name[2]]]] : [];
   }));
   for (const [grant, field] of Object.entries(switches)) assert.deepEqual(BRIDGE_SETTINGS[grant], shown.get(field), grant);
+  assert.ok(NATIVE_MOVE_REFUSALS.native_moves_disabled[2].includes(bridgeSettingHelp(...BRIDGE_SETTINGS.move)));
 
   const t = await setup("permission");
   t.reset({ "Note.md": "ancien\n", "Partie.md": "x\n" }, ["Archives"]);
   const edit = await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") });
   const moved = await t.server.write("obsidian_note_move", { sourcePath: "Partie.md", destinationPath: "Archives/Partie.md" });
   assert.equal(moved.outcome, "committed", JSON.stringify(moved));
-  const server = "Nothing was changed. Undoing this needs a setting that only the person can change, in the configuration of this MCP server: MCP_WRITE_MODE=full, then a restart of the server. Ask them, then plan the undo again.";
+  const server = "Nothing was changed. This needs a setting that only the person can change, in the configuration of this MCP server: MCP_WRITE_MODE=full, then a restart of the server. Ask them. Then plan the undo again.";
   for (const [mode, refused, allowed] of [["guarded", [moved], [edit]], ["readonly", [moved, edit], []]]) {
     await t.server.close();
     await t.start({ MCP_WRITE_MODE: mode });
