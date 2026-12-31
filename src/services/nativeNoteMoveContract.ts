@@ -27,6 +27,12 @@ export function nativeVaultFilePath(value: unknown, extension: ".md" | ".base" |
   return value;
 }
 
+/** A file that cites the moved note and is sealed with it: a note or a Canvas. */
+export function nativeCitingPath(value: unknown): string {
+  return nativeVaultFilePath(value, typeof value === "string" && isCanvasPath(value) ? ".canvas" : ".md");
+}
+export const isCanvasPath = (value: string): boolean => /\.canvas$/iu.test(value);
+
 export function nativeMovePaths(source: unknown, destination: unknown) {
   const sourcePath = nativeNotePath(source);
   // The destination is a NEW name: shared cross-platform rule. The source and the
@@ -39,7 +45,8 @@ export function nativeMovePaths(source: unknown, destination: unknown) {
 }
 
 export type NativeSemanticReference = {
-  kind: "link" | "embed" | "frontmatter";
+  /** `canvas`: a note card, or a link written in a text card (which keeps no subpath here). */
+  kind: "link" | "embed" | "frontmatter" | "canvas";
   targetPath: string | null;
   unresolvedPath: string | null;
   subpath: string;
@@ -58,6 +65,8 @@ export type NativeMovePreflight = {
   sourcePath: string;
   destinationPath: string;
   updateLinks: boolean;
+  /** Folders the move creates, parents first. Absent when the destination folder exists. */
+  createsFolders?: string[];
   notes: NativeSemanticNote[];
   preconditionDigest: string;
   expectedGraphDigest: string;
@@ -111,19 +120,26 @@ export function nativeGraphDigest(
   }))));
 }
 
+/** Parents first, each one the parent of the next, the last one holding the destination. */
+function folderChain(folders: readonly string[], destinationPath: string): boolean {
+  const parts = destinationPath.split("/").slice(0, -1);
+  const from = parts.length - folders.length;
+  return from >= 0 && folders.every((folder, index) => folder === parts.slice(0, from + index + 1).join("/"));
+}
+
 export function sealNativeMove(
   input: Omit<NativeMovePreflight, "contractVersion" | "preconditionDigest" | "expectedGraphDigest">,
 ): NativeMovePreflight {
   nativeMovePaths(input.sourcePath, input.destinationPath);
   if (!/^[a-f0-9]{64}$/u.test(input.bindingFingerprint) ||
-      typeof input.updateLinks !== "boolean" || input.notes.length < 1 ||
+      typeof input.updateLinks !== "boolean" || !folderChain(input.createsFolders ?? [], input.destinationPath) || input.notes.length < 1 ||
       input.notes.length > NATIVE_MOVE_MAX_NEIGHBORS + 1 ||
       new Set(input.notes.map((note) => note.path)).size !== input.notes.length ||
       !input.notes.some((note) => note.path === input.sourcePath)) {
     throw new Error("invalid_move_snapshot");
   }
   for (const note of input.notes) {
-    nativeNotePath(note.path);
+    nativeCitingPath(note.path);
     if (!/^[a-f0-9]{64}$/u.test(note.sha256) ||
         note.references.length > NATIVE_MOVE_MAX_REFERENCES ||
         note.backlinks.length > NATIVE_MOVE_MAX_REFERENCES ||
@@ -140,6 +156,8 @@ export function sealNativeMove(
     sourcePath: input.sourcePath,
     destinationPath: input.destinationPath,
     updateLinks: input.updateLinks,
+    // Left out when empty: every other seal keeps the bytes of earlier versions.
+    ...(input.createsFolders?.length ? { createsFolders: [...input.createsFolders] } : {}),
     notes: sortedSemantic(input.notes.map((note) => ({
       path: note.path,
       sha256: note.sha256,
@@ -166,6 +184,7 @@ export function verifyNativeMovePreflight(input: unknown): NativeMovePreflight {
   const sealed = sealNativeMove({
     sourcePath: value.sourcePath, destinationPath: value.destinationPath,
     bindingFingerprint: value.bindingFingerprint, updateLinks: value.updateLinks,
+    ...(value.createsFolders === undefined ? {} : { createsFolders: value.createsFolders }),
     notes: value.notes,
   });
   if (value.preconditionDigest !== sealed.preconditionDigest || value.expectedGraphDigest !== sealed.expectedGraphDigest) {

@@ -76,8 +76,8 @@ dependency of this MCP.
 
 ## Native Markdown Move M3
 
-- `obsidian_note_move_plan`: seal one source/destination and a bounded semantic neighborhood. No note write.
-- `obsidian_note_move_apply`: dispatch the sealed native FileManager rename once; requires the separate Bridge grant and `MCP_WRITE_MODE=full`.
+- `obsidian_note_move_plan`: seal one source/destination, or 2 to 25 with `moves`, and their bounded semantic neighborhoods. Missing folders are listed in `foldersToCreate`. No note write.
+- `obsidian_note_move_apply`: dispatch each sealed native FileManager rename once; a batch stops at the first refusal and the same call continues it; requires the separate Bridge grant and `MCP_WRITE_MODE=full`.
 - `obsidian_note_move_status`: reconcile the durable outcome and separately observe `graph_postflight` without replaying a rename.
 
 The family is live/hybrid-live only and has no recover operation; a finished move can be reverted with [undo](undo.md). Missing native preference support is fail-closed; update-links OFF is admitted only for an empty observed neighborhood. Source-content CAS, an OS directory lock, open-editor behavior and a global graph transaction are not promised. See [the M3 contract](native-note-move-m3.md).

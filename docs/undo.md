@@ -28,6 +28,7 @@ The list marks with `thisConnection` the changes made by the connection that ask
 | Creation (`obsidian_note_create_*`) | The note goes to the trash chosen in Obsidian. Links to it will break; the preview lists the notes concerned. |
 | Deletion (`obsidian_note_delete_*`) | The note is written again at its path with its exact text. Its file dates are new, and the copy in the trash stays there. |
 | Rename or move (`obsidian_note_move_*`) | The note goes back to its path. The notes whose links Obsidian had rewritten get their exact previous text back, as long as only link forms changed in them since. Otherwise their own text is kept, with the links repaired by Obsidian. |
+| Several notes moved behind one plan | The whole batch with its `planRef`, or one note with the `planRef` of its step. Folders created by the move stay. A Canvas that shows the notes gets its paths back, rewritten by Obsidian; it is listed in `linksRepairedOnly` when it is not identical. |
 
 Not covered: tasks, Base files (views, filters, formulas), Canvas files, attachments, tag batches, and the direct tools (`obsidian_update_note`, `obsidian_delete_note` and the like). These writes still appear in the list, marked as impossible to undo, so that "undo what you just did" never points at an older change.
 
@@ -94,7 +95,7 @@ They are compressed, **not encrypted**: whoever can read this file can read the 
 ### When the disk is full or the file is damaged
 
 - **Full disk.** Every governed write is refused with `disk_full` when the server can no longer write its own files, undo on or off: nothing was written in the vault. If the disk fills up just after the write, the answer is `disk_full_after_write`, or a receipt that is not finished: free some space, then read the status of the operation. A server cannot start on a full disk; stderr names the cause.
-- **Damaged file.** The server opens it again, and if the damage is still there it starts a new file next to it (`….sqlite.r2`). Your write goes through. Its answer and the list carry an `undoNotice`: the changes made before can no longer be undone. The damaged file is erased once its texts are past the retention time.
+- **Damaged file.** The server opens it again, and if the damage is still there it starts a new file next to it (`….sqlite.r2`). Your write goes through. Its answer and the list carry an `undoNotice`: the changes made before can no longer be undone. The damaged file is erased once its texts are past the retention time. A batch of moves in progress is explained in [native note move](native-note-move-m3.md#several-notes-behind-one-plan).
 
 ## Where it is available
 

@@ -14,6 +14,7 @@ process.env.OBSIDIAN_API_KEY = "hermetic-not-a-secret";
 process.env.MCP_WRITE_MODE = "full";
 
 let bridgeReason = "move_reference_limit";
+let blockingPath;
 let requests = 0;
 const bridge = createServer((req, res) => {
   requests++;
@@ -22,7 +23,7 @@ const bridge = createServer((req, res) => {
     res.writeHead(400, { "content-type": "application/json" });
     // Exact 400 body of the Atomic Write Bridge native-move routes.
     res.end(JSON.stringify({ ok: false, contractVersion: 1, retryable: false, error: {
-      code: "native_move_rejected", reasonCode: bridgeReason,
+      code: "native_move_rejected", reasonCode: bridgeReason, blockingPath,
       message: "The native move request could not be admitted or observed." } }));
   });
 });
@@ -78,13 +79,27 @@ try {
     assert.match(refused.error.details.hint, hint, reason);
     assert.equal(refused.error.message, "The note move was refused. See reasonCode and hint.", reason);
   }
+  // Only a refusal caused by one file names it, and never a path outside the vault.
+  for (const [reason, reasonCode, sent, named] of [
+    ["note_being_edited", "move_note_being_edited", "Tableaux/Suivi.canvas", "Tableaux/Suivi.canvas"],
+    ["citing_file_unsupported", "move_citing_file_unsupported", "Tableaux/Suivi.canvas", "Tableaux/Suivi.canvas"],
+    ["note_being_edited", "move_note_being_edited", "C:/Users/x/Suivi.canvas", undefined],
+    ["destination_not_free", "move_destination_not_free", "Tableaux/Suivi.canvas", undefined],
+    // Both paths were accepted here: an older Bridge rejects the Canvas that cites the note, not the request.
+    ["invalid_note_path", "move_citing_file_unsupported", undefined, undefined],
+  ]) {
+    bridgeReason = reason; blockingPath = sent;
+    const refused = await plan(`blocked-${reason}-${sent}`);
+    assert.deepEqual([refused.error.details.reasonCode, refused.error.details.blockingPath], [reasonCode, named], reason);
+  }
+  blockingPath = undefined;
   // An unknown Bridge reason stays closed: no reasonCode or hint crosses the boundary.
   bridgeReason = "native_move_failed";
   const opaque = await plan("refused-opaque");
   assert.equal(opaque.error.code, "VALIDATION_ERROR");
   assert.equal(opaque.error.details?.reasonCode, undefined);
   assert.equal(opaque.error.details?.hint, undefined);
-  assert.equal(requests, Object.keys(expected).length + 1);
+  assert.equal(requests, Object.keys(expected).length + 6);
   console.log("PASS: native-move Bridge refusals reach the caller with a closed reasonCode and hint, never a path");
 } finally {
   await client.close();

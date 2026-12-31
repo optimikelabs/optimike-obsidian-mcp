@@ -17,7 +17,7 @@ import { DECLARED_BASE_FEATURES } from "../../services/headlessDeclaredBaseFeatu
 import {
   NOTE_NAME_REASON_CODES, checkNoteName, isNoteNameHint, isNoteNameReasonCode,
 } from "../../services/noteNameRules.js";
-import { NATIVE_MOVE_PUBLIC_REASON_CODES, isNativeMoveHint } from "../../services/nativeNoteMoveRefusals.js";
+import { NATIVE_MOVE_PUBLIC_REASON_CODES, isNativeMoveHint, isPlainVaultPath } from "../../services/nativeNoteMoveRefusals.js";
 import { refusalGuidance } from "../../services/refusalGuidance.js";
 import { isDatePreparationCheck } from "../../services/datePreparationProvenance.js";
 import {
@@ -257,6 +257,8 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "hint",
   "suggestedPath",
   "suggestedName",
+  // Native move refusal: the one file whose links could not be repaired safely.
+  "blockingPath",
   // Asset host refusal: the hostname the caller itself supplied, nothing more.
   "refusedHost",
   "retryable",
@@ -278,7 +280,7 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
 
 type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck | UnknownWorkflowFilters;
 
-const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName", "refusedHost", "unknownFilters"]);
+const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName", "blockingPath", "refusedHost", "unknownFilters"]);
 
 // A reasonCode is released only from the server's own closed catalogue
 // (SAFE_PUBLIC_REASON_CODES), so it carries no caller content. It must survive
@@ -383,6 +385,8 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   BASE_FORMULA_ENGINE_REFUSAL,
   ...NOTE_NAME_REASON_CODES,
   ...NATIVE_MOVE_PUBLIC_REASON_CODES,
+  "move_batch_refused", "move_batch_duplicate", "move_batch_cycle", "move_input_ambiguous", "move_note_changed", "move_note_missing",
+  "move_requires_obsidian", "move_step_refused", "move_step_uncertain", "move_links_unverified", "move_unannounced_file",
   ...OPERON_REFUSAL_CODES,
   ...TEXT_PATCH_REFUSAL_CODES,
   ...APPLY_CONFIRMATION_REFUSAL_CODES,
@@ -801,6 +805,7 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
   }
   if (field === "hint") return isNoteNameHint(value) || isNativeMoveHint(value);
   if (field === "refusedHost") return isDnsHostname(value);
+  if (field === "blockingPath") return isPlainVaultPath(value);
   // A suggestion is only released if it satisfies the shared name rule itself.
   if (CALLER_DERIVED_PUBLIC_FIELDS.has(field)) return checkNoteName(value, { extensions: null }).ok;
   if (field === "operationId") {

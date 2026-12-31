@@ -2,7 +2,7 @@ import { z } from "zod/v3";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { assertWriteAllowed } from "../writePolicy.js";
 import { asNoteNameMcpError } from "../noteNameMcp.js";
-import { nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
+import { NATIVE_MOVE_REFUSALS, nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
 import {
   NATIVE_MOVE_PREFIX, nativeDigest, nativeMovePaths, verifyNativeMovePreflight,
   type NativeMoveApply, type NativeMoveObservation, type NativeMovePreflight,
@@ -15,10 +15,11 @@ import { effectFenceEpoch } from "./obsidianNoteReplaceOperationAdapter.js";
 import { undoCaptureRefusal, type UndoCapture } from "./undoRecorder.js";
 
 const KIND = "obsidian.note.move";
+const BEING_EDITED = "native_move_note_being_edited";
 const KEY_PREFIX = "optimike:projection:v1:native-move:";
 const Hash = z.string().regex(/^[a-f0-9]{64}$/u);
 const Ref = z.object({
-  kind: z.enum(["link", "embed", "frontmatter"]),
+  kind: z.enum(["link", "embed", "frontmatter", "canvas"]),
   targetPath: z.string().max(1024).nullable(),
   unresolvedPath: z.string().max(4096).nullable(), subpath: z.string().max(4096),
   anchor: z.enum(["valid:heading", "valid:block", "valid:footnote", "not_requested", "invalid", "unknown"]),
@@ -26,6 +27,7 @@ const Ref = z.object({
 const Snapshot = z.object({
   contractVersion: z.literal(1), bindingFingerprint: Hash,
   sourcePath: z.string().max(1024), destinationPath: z.string().max(1024), updateLinks: z.boolean(),
+  createsFolders: z.array(z.string().max(1024)).max(64).optional(),
   notes: z.array(z.object({ path: z.string().max(1024), sha256: Hash,
     references: z.array(Ref).max(200),
     backlinks: z.array(z.object({ sourcePath: z.string().max(1024), count: z.number().int().positive().safe() }).strict()).max(200),
@@ -46,6 +48,8 @@ export interface NativeNoteMoveBackend {
   preflight(sourcePath: string, destinationPath: string): Promise<unknown>;
   apply(request: NativeMoveApply): Promise<unknown>;
   status(operationId: string, preconditionDigest: string): Promise<unknown>;
+  /** Text of a Canvas that cites the moved note, kept for undo like the other citing files. */
+  readCanvas?(path: string): Promise<{ path: string; content: string; sha256: string }>;
 }
 export type NativeMovePlanInput = { sourcePath: string; destinationPath: string; idempotencyKey: string };
 
@@ -115,10 +119,14 @@ export class NativeNoteMoveOperationAdapter {
     } catch (error) {
       const winner = this.lookup(internalKey, identity);
       if (winner) return this.receipt(winner);
-      const refusal = nativeMoveBridgeRefusal(error);
+      // Both paths passed the same check here: a Bridge that rejects one speaks of a file citing the note.
+      const named = nativeMoveBridgeRefusal(error);
+      const refusal = named === NATIVE_MOVE_REFUSALS.invalid_note_path ? NATIVE_MOVE_REFUSALS.citing_file_unsupported : named;
       if (refusal) {
         const [code, reasonCode, hint] = refusal;
-        throw new McpError(code, "The native note move was refused by the Bridge policy.", { reasonCode, hint });
+        const blockingPath = (error as { details?: { blockingPath?: unknown } }).details?.blockingPath;
+        throw new McpError(code, "The native note move was refused by the Bridge policy.",
+          { reasonCode, hint, ...(typeof blockingPath === "string" ? { blockingPath } : {}) });
       }
       throw error;
     }
@@ -181,7 +189,7 @@ export class NativeNoteMoveOperationAdapter {
         preconditionDigest: row.requestDigest,
         ...(fenceEpoch ? { fence: { contractVersion: 1 as const, epoch: fenceEpoch, attemptId } } : {}) }), row);
       row = this.journal.transition(row.operationId, ["applying"], observed.outcome,
-        observed.outcome === "committed" ? undefined : "native_move_not_committed", attemptId);
+        observed.outcome === "committed" ? undefined : observed.reason === "note_being_edited" ? BEING_EDITED : "native_move_not_committed", attemptId);
     } catch {
       try { row = this.journal.transition(row.operationId, ["applying"], "outcome_unknown", "native_move_reply_unavailable", attemptId); }
       catch (error) {
@@ -230,8 +238,11 @@ export class NativeNoteMoveOperationAdapter {
       graph_postflight: committed && observed?.outcome === "committed" ? observed.graphPostflight : "indeterminate",
       scope: "sealed_neighborhood_only", updateLinks: sealed.updateLinks,
       affectedPaths: sealed.notes.map(note => note.path),
+      ...(sealed.createsFolders ? { foldersToCreate: sealed.createsFolders } : {}),
       limitations: ["no_global_graph_transaction", "native_rename_is_not_source_content_CAS", "backend_acknowledgements_are_process_local"],
       ...undoCaptureRefusal(row),
+      ...(row.failure === BEING_EDITED ? { refusal: { reasonCode: NATIVE_MOVE_REFUSALS.note_being_edited[1],
+        message: NATIVE_MOVE_REFUSALS.note_being_edited[2], mutationMayHaveApplied: false as const } } : {}),
       applyAllowed: row.status === "planned", recoveryAllowed: false,
       nextAction: row.status === "planned" ? "apply" : ["applying", "outcome_unknown"].includes(row.status) ? "status" : "none",
       admittedAt: row.createdAt, updatedAt: row.updatedAt,

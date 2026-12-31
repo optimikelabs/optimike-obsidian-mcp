@@ -9,6 +9,8 @@ export type UndoReceipt = {
   outcome: string | null;
   refusal?: { reasonCode: string };
   graph_postflight?: string;
+  /** Moves: the files Obsidian will rewrite, and the note itself. */
+  affectedPaths?: string[];
 };
 export type NoteText = { content: string; sha256: string };
 export type UndoOperation = {
@@ -30,6 +32,8 @@ export interface UndoEngine {
   recreate(path: string, text: string, dateKeys: readonly string[]): UndoOperation;
   /** Status of any operation of the four families, reconciled with Obsidian. */
   operationStatus(planRef: string): Promise<UndoReceipt>;
+  /** Folders a move created for its destination. */
+  createdFolders(planRef: string): Promise<string[]>;
   /** Asked when the vault does not show the effect: true once the Bridge guarantees that no attempt can still produce it. */
   proveAbsent(planRef: string): Promise<boolean>;
   /** Read-only checks of Obsidian itself. Throw its refusal. */

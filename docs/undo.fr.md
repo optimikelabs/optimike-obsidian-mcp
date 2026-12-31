@@ -28,6 +28,7 @@ La liste marque par `thisConnection` les changements faits par la connexion qui 
 | Création (`obsidian_note_create_*`) | La note part à la corbeille choisie dans Obsidian. Les liens vers elle ne mèneront plus nulle part ; l’aperçu donne les notes concernées. |
 | Suppression (`obsidian_note_delete_*`) | La note est réécrite à sa place avec son texte exact. Les dates du fichier sont nouvelles, et la copie reste dans la corbeille. |
 | Renommage ou déplacement (`obsidian_note_move_*`) | La note retourne à sa place. Les notes dont Obsidian avait réécrit les liens retrouvent leur ancien texte exact, si seule la forme des liens y a changé depuis. Sinon leur texte est gardé, avec les liens réparés par Obsidian. |
+| Plusieurs notes déplacées avec un seul plan | Tout le lot avec son `planRef`, ou une seule note avec le `planRef` de son étape. Les dossiers créés par le déplacement restent. Un Canvas qui montre ces notes retrouve ses chemins, mais Obsidian le réécrit ; il figure dans `linksRepairedOnly` quand il n’est pas identique. |
 
 Non couverts : les tâches, les fichiers Base (vues, filtres, formules), les Canvas, les pièces jointes, les lots de tags et les outils directs (`obsidian_update_note`, `obsidian_delete_note`, etc.). Ces écritures apparaissent quand même dans la liste, marquées impossibles à annuler, pour que « annule ce que tu viens de faire » ne vise jamais un changement plus ancien.
 
@@ -94,7 +95,7 @@ Ils sont compressés, **pas chiffrés** : qui peut lire ce fichier peut lire l�
 ### Quand le disque est plein ou le fichier abîmé
 
 - **Disque plein.** Toute écriture gouvernée est refusée avec `disk_full` quand le serveur ne peut plus écrire ses propres fichiers, annulation active ou non : rien n’a été écrit dans le coffre. Si le disque se remplit juste après l’écriture, la réponse est `disk_full_after_write`, ou un reçu inachevé : libérer de la place, puis lire l’état de l’opération. Un serveur ne peut pas démarrer sur un disque plein ; stderr nomme la cause.
-- **Fichier abîmé.** Le serveur le rouvre, et si le dommage est toujours là, il commence un nouveau fichier à côté (`….sqlite.r2`). Votre écriture passe. Sa réponse et la liste portent un `undoNotice` : les changements d’avant ne sont plus annulables. Le fichier abîmé est effacé quand ses textes ont dépassé la durée de garde.
+- **Fichier abîmé.** Le serveur le rouvre, et si le dommage est toujours là, il commence un nouveau fichier à côté (`….sqlite.r2`). Votre écriture passe. Sa réponse et la liste portent un `undoNotice` : les changements d’avant ne sont plus annulables. Le fichier abîmé est effacé quand ses textes ont dépassé la durée de garde. Un lot de déplacements en cours est expliqué dans [native note move](native-note-move-m3.md#several-notes-behind-one-plan).
 
 ## Où c’est disponible
 

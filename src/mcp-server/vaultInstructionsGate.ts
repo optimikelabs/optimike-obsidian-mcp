@@ -157,8 +157,10 @@ function planTargets(
   runtime: VaultInstructionsRuntime,
 ): TargetSpec {
   switch (family) {
-    case "obsidian_note_move":
-      return explicit([...file(p.sourcePath), ...file(p.destinationPath)], 2);
+    case "obsidian_note_move": {
+      const moves: Params[] = Array.isArray(p.moves) ? p.moves : [p];
+      return explicit(moves.flatMap((move) => [...file(move?.sourcePath), ...file(move?.destinationPath)]), moves.length * 2);
+    }
     case "obsidian_undo":
       // The arguments name a change, not a note: the plan reveals every note it would write.
       return { kind: "targets", targets: [] };

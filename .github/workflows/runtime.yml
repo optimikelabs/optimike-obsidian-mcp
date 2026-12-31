@@ -89,7 +89,7 @@ jobs:
         run: npm run test:audit-suite
       # The suite above has just built the server.
       - if: env.RUN_SUITE == 'true'
-        run: node scripts/test-undo-capture.mjs && node scripts/test-undo.mjs
+        run: node scripts/test-undo-capture.mjs && node scripts/test-undo.mjs && node scripts/test-note-move-batch.mjs
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-filesystem-authority.mjs
       - if: env.RUN_SUITE == 'true'

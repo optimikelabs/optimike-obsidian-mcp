@@ -218,7 +218,8 @@ function registerFakeTools(server) {
     bump("obsidian_text_patch_apply");
     return receipt({ planRef: params.planRef, phase: "committed" });
   });
-  server.registerTool("obsidian_note_move_plan", { inputSchema: mcpSchema({ sourcePath: text, destinationPath: text, idempotencyKey: text }) }, async (params) => {
+  server.registerTool("obsidian_note_move_plan", { inputSchema: mcpSchema({ sourcePath: text.optional(), destinationPath: text.optional(), idempotencyKey: text,
+    moves: z.array(z.object({ sourcePath: text, destinationPath: text })).optional() }) }, async (params) => {
     bump("obsidian_note_move_plan");
     return receipt({
       planRef: `move:${params.idempotencyKey}`,
@@ -413,6 +414,23 @@ await check("P1-3 enforce refuses a move plan whose rewritten notes cannot be de
   const refused = await s.connection.call("obsidian_note_move_plan", { sourcePath: "Public/A.md", destinationPath: "Public/B.md", idempotencyKey: "mv2" });
   assert.equal(reason(refused.json), "vault_instructions_target_unresolved");
   assert.equal(refused.json.vaultInstructions.sealed, false);
+  await s.close();
+});
+
+await check("a batch of moves needs the instructions of every folder it leaves or enters", async () => {
+  const s = await session({ "AGENTS.md": RULES, "Public/A.md": "a\n", "Public/B.md": "b\n", "Secret/AGENTS.md": SECRET, "Secret/C.md": "c\n" });
+  moveReceipt.affectedPaths = ["Public/A.md", "Public/B.md"];
+  await s.connection.read("AGENTS.md");
+  for (const [key, last] of [["b1", { sourcePath: "Public/B.md", destinationPath: "Secret/B.md" }], ["b2", { sourcePath: "Secret/C.md", destinationPath: "Public/C.md" }]]) {
+    const before = count("obsidian_note_move_plan");
+    const refused = await s.connection.call("obsidian_note_move_plan", { moves: [{ sourcePath: "Public/A.md", destinationPath: "Public/A2.md" }, last], idempotencyKey: key });
+    assert.equal(reason(refused.json), "vault_instructions_unread");
+    assert.equal(count("obsidian_note_move_plan"), before, "refused before anything is planned");
+  }
+  await s.connection.read("Secret/AGENTS.md");
+  const plan = { moves: [{ sourcePath: "Public/A.md", destinationPath: "Public/A2.md" }, { sourcePath: "Public/B.md", destinationPath: "Secret/B.md" }], idempotencyKey: "b3" };
+  assert.equal((await s.connection.call("obsidian_note_move_plan", plan)).json.vaultInstructions.sealed, true);
+  moveReceipt.affectedPaths = undefined;
   await s.close();
 });
 

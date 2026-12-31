@@ -18,10 +18,12 @@ function refusePermission(grant: Grant | "server"): never {
   refuse("undo_permission_missing", { setting }, permissionMessage(setting));
 }
 
-export type UndoWarning = { code: "content_changed_since_move" | "incoming_links_will_break" | "links_repaired_not_exact" | "copy_stays_in_trash" | "file_dates_not_restored" | "header_reformatted_by_date_plugin"; paths?: string[] };
+export type UndoWarning = { code: "content_changed_since_move" | "incoming_links_will_break" | "links_repaired_not_exact" | "copy_stays_in_trash" | "file_dates_not_restored" | "header_reformatted_by_date_plugin" | "created_folders_stay"; paths?: string[] };
 export type ChangeView = {
   changeRef: string | null; kind: string; tool: string; paths: string[]; noteCount: number; at: string; thisConnection: boolean;
   undo: { state: "kept" | "unavailable"; reasonCode?: string }; undoneBy: string | null; undoOf: string | null;
+  /** A batch of moves with notes left to move. */
+  unfinished?: true;
 };
 
 const pathsOf = (change: StoredChange) => [change.path, change.newPath, ...change.otherPaths].filter((path): path is string => path !== null);
@@ -41,6 +43,11 @@ export class UndoService {
   private undoneBy(changeRef: string): StoredRun | undefined {
     return this.store.runsOfChange(changeRef).find((run) => run.kind === "undo" && this.wrote(run) && !this.undoneBy(RUN_PREFIXES.undo + run.runId));
   }
+  assertNotUndone(changeRef: string): void {
+    const undone = this.undoneBy(changeRef);
+    if (undone) refuse("undo_already_undone", { redoRef: UNDO_PREFIX + undone.runId });
+  }
+  isUndone(changeRef: string): boolean { return this.undoneBy(changeRef) !== undefined; }
   private wrote(run: StoredRun): boolean {
     return run.state === "done" || this.store.changesOfRun(run.runId).some((change) => change.outcome === "committed");
   }
@@ -66,11 +73,11 @@ export class UndoService {
       }
       const reasonCode = members.map((item) => this.unavailable(item)).find((reason) => reason !== undefined);
       const undone = changeRef === null ? undefined : this.undoneBy(changeRef);
-      views.push({ changeRef: change.kind === "other" ? null : changeRef, kind: run ? run.kind === "undo" ? "undo" : "moves" : change.kind, tool: run ? "obsidian_undo" : change.tool,
+      views.push({ changeRef: change.kind === "other" ? null : changeRef, kind: run ? run.kind === "undo" ? "undo" : "moves" : change.kind, tool: run?.kind === "undo" ? "obsidian_undo" : change.tool,
         paths: paths.slice(0, 20), noteCount: run ? unique(members.map((item) => item.path)).length : change.kind === "other" ? paths.length : 1,
         at: new Date(change.at).toISOString(), thisConnection,
         undo: reasonCode ? { state: "unavailable", reasonCode } : { state: "kept" },
-        undoneBy: undone ? UNDO_PREFIX + undone.runId : null, undoOf: run?.changeRef ?? null });
+        undoneBy: undone ? UNDO_PREFIX + undone.runId : null, undoOf: run?.changeRef ?? null, ...(run?.kind === "moves" && run.state !== "done" && !undone ? { unfinished: true as const } : {}) });
     }
     // An undo left alone is not proposed: "undo that", said again, would bring the mistake back.
     const mine = views.filter((view) => view.thisConnection && view.undoneBy === null);
@@ -99,9 +106,8 @@ export class UndoService {
       if (known.state === "planned" && this.now() - known.createdAt > RUN_PLAN_LIFETIME_MS) return refuse("undo_plan_unavailable");
       return this.preview(this.runner.viewOf(known), [], known.createdAt);
     }
+    this.assertNotUndone(changeRef);
     const changes = this.changesOf(changeRef);
-    const undone = this.undoneBy(changeRef);
-    if (undone) refuse("undo_already_undone", { redoRef: UNDO_PREFIX + undone.runId });
 
     let status: unknown;
     try { status = await this.engine.status(); } catch { return refuse("undo_requires_obsidian"); }
@@ -109,7 +115,7 @@ export class UndoService {
     let steps: Step[];
     try {
       const applied: StoredChange[] = [];
-      for (const change of changes) if (await this.wasApplied(change)) applied.push(change);
+      for (const change of changes) if (await this.wasApplied(change).catch((error) => this.uncertainStep(error, changeRef, change))) applied.push(change);
       if (applied.length === 0) refuse("undo_not_applied");
       steps = await this.steps(applied, status, warnings);
     } catch (error) {
@@ -136,11 +142,20 @@ export class UndoService {
     if (run) {
       const stored = this.store.getRun(run[2]);
       if (!stored || RUN_PREFIXES[stored.kind] !== run[1]) refuse("undo_not_recorded");
-      changes = this.store.changesOfRun(run[2]);
+      // Still being executed: what it will have done is not known yet.
+      if (stored!.leaseUntil > this.now()) refuse("undo_origin_uncertain", { planRef: changeRef });
+      // A step taken back on its own is not taken back twice.
+      changes = this.store.changesOfRun(run[2]).filter((change) => change.changeRef === null || !this.undoneBy(change.changeRef));
       if (changes.length === 0) refuse("undo_not_applied");
     } else {
       const change = this.store.getChange(changeRef.slice(changeRef.lastIndexOf(":") + 1)) ?? this.store.getChange(changeRef);
       if (!change || change.changeRef !== changeRef || change.kind === "other") refuse("undo_not_recorded", change ? { tool: change.tool } : {});
+      // One move of a batch that was taken back as a whole.
+      const group = change!.runId === null ? undefined : this.store.getRun(change!.runId);
+      if (group?.kind === "moves") {
+        this.assertNotUndone(RUN_PREFIXES.moves + group.runId);
+        if (group.leaseUntil > this.now()) refuse("undo_origin_uncertain", { planRef: RUN_PREFIXES.moves + group.runId });
+      }
       changes = [change!];
     }
     if (changes.flatMap(pathsOf).some((path) => this.recorder.isDenied(path))) refuse("undo_not_recorded");
@@ -163,6 +178,13 @@ export class UndoService {
       if (now && (kept === undefined || undated(now.content) !== undated(kept))) refuse("undo_note_changed", this.laterChanges([change.path!], change.seq));
     }
     return refuse("undo_origin_uncertain", { statusTool: `${change.tool}_status`, planRef: change.changeRef! });
+  }
+
+  /** Asking for the state of this step again would answer the same: a batch says which note it is, and that the others are free. */
+  private uncertainStep(error: unknown, changeRef: string, change: StoredChange): never {
+    if (!changeRef.startsWith(MOVE_BATCH_PREFIX) || reasonOf(error) !== "undo_origin_uncertain") throw error;
+    return refuse("undo_origin_uncertain", { statusTool: "obsidian_note_move_status", planRef: changeRef, path: change.path!, newPath: change.newPath! },
+      "It is not known whether one note of this batch was moved, so the batch cannot be undone as a whole. Nothing was written. Undo the other notes one by one, last one first, with the planRef of each done step (obsidian_note_move_status of the batch gives them). For the note in path and newPath, look where it is and ask the person.");
   }
 
   /** Our changes made after `seq` on the same note, newest first: what to undo before. */
@@ -195,9 +217,11 @@ export class UndoService {
   private async steps(changes: readonly StoredChange[], status: unknown, warnings: UndoWarning[]): Promise<Step[]> {
     const steps: Step[] = [], last = Math.max(...changes.map((change) => change.seq));
     const moves = changes.filter((change) => change.kind === "move").reverse();
-    const texts = new Map<string, Step>();
+    const texts = new Map<string, Step>(), created: string[] = [];
+    // A note the group had already moved has its first text under its first name.
+    const movedHere = (path: string, change: StoredChange) => moves.some((move) => move.newPath === path && move.seq < change.seq);
     for (const change of changes) if (change.kind === "move")
-      for (const image of this.store.imagePaths(change.operationId)) if (!texts.has(image.path)) texts.set(image.path, { type: "restore_text", path: image.path, operationId: change.operationId });
+      for (const image of this.store.imagePaths(change.operationId)) if (!texts.has(image.path) && !movedHere(image.path, change)) texts.set(image.path, { type: "restore_text", path: image.path, operationId: change.operationId });
 
     for (const [index, change] of moves.entries()) {
       this.granted(status, "move", change);
@@ -209,15 +233,17 @@ export class UndoService {
       const kept = this.store.imageText(change.operationId, to);
       if (kept === undefined) warnings.push({ code: "links_repaired_not_exact" });
       else if (maskedLinksSha256(withoutDates(kept, change.dateKeys)) !== await this.runner.sealMove(from)) warnings.push({ code: "content_changed_since_move", paths: [from] });
+      created.push(...await this.engine.createdFolders(change.changeRef!));
       if (index === 0) await this.checkMove(from, to);
       steps.push({ type: "move", from, to, maskedSha256: maskedSha256! });
     }
+    if (created.length) warnings.push({ code: "created_folders_stay", paths: unique(created) });
     if (moves.length) { this.granted(status, "edit", { ...moves[0], kind: "move" }); steps.push(...texts.values()); }
 
     for (const change of [...changes].reverse()) {
       const path = change.path!, missing = this.unavailable(change) as UndoReasonCode | undefined;
       // A move of the group kept an older text of this note, under its name of that time.
-      const covered = texts.has(path) || moves.some((move) => move.newPath === path && move.seq < change.seq);
+      const covered = texts.has(path) || movedHere(path, change);
       if (change.kind === "move" || (change.kind === "edit" && covered)) continue;
       if (missing) refuse(missing);
       const now = await this.engine.read(path);

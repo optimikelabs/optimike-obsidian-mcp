@@ -2,7 +2,7 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import type { UndoReasonCode } from "./undoContract.js";
 
 /** What the person or the agent needs to act on a refusal: references, settings and paths, never a text. */
-export type UndoFacts = { laterChanges?: string[]; redoRef?: string; setting?: string; statusTool?: string; planRef?: string; tool?: string; path?: string; folder?: string };
+export type UndoFacts = { laterChanges?: string[]; redoRef?: string; setting?: string; statusTool?: string; planRef?: string; tool?: string; path?: string; newPath?: string; folder?: string };
 
 const MESSAGES: Partial<Record<UndoReasonCode, string>> = {
   undo_note_changed: "The note changed since, so undoing would lose text. Nothing was written. If laterChanges lists changes, undo those first; otherwise ask the person.",

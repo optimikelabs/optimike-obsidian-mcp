@@ -32,6 +32,8 @@ export class UndoVault {
   trashOption = "local";
   linkFormat = "shortest";
   bridgeVersion = "0.12.0";
+  /** A Bridge that creates the missing folders of a destination itself. */
+  createsFolders = false;
   /** Date plugin: `{ created, modified }` property names, applied by the plugin after each write. */
   dates = undefined;
   tick = 0;
@@ -87,8 +89,9 @@ export class UndoVault {
     if (!this.allow.move) refuse(400, "native_moves_disabled");
     if (!this.notes.has(sourcePath)) refuse(400, "metadata_snapshot_unavailable");
     if ([...this.notes.keys()].some((note) => note.toLowerCase() === destinationPath.toLowerCase())) refuse(400, "destination_not_free");
-    if (!this.folders.has(destinationPath.split("/").slice(0, -1).join("/"))) refuse(400, "destination_not_free");
-    return sealNativeMove({ bindingFingerprint: sha256(this.binding + "move"), sourcePath, destinationPath, updateLinks: true, notes: this.neighborhood(sourcePath) });
+    const folders = destinationPath.split("/").slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join("/")).filter((folder) => !this.folders.has(folder));
+    if (folders.length && !this.createsFolders) refuse(400, "destination_not_free");
+    return sealNativeMove({ ...(folders.length ? { createsFolders: folders } : {}), bindingFingerprint: sha256(this.binding + "move"), sourcePath, destinationPath, updateLinks: true, notes: this.neighborhood(sourcePath) });
   }
   form(note, source) {
     if (this.linkFormat === "absolute") return bare(note);
@@ -99,14 +102,24 @@ export class UndoVault {
   rename(from, to) {
     const sources = [...this.notes.keys()].filter((note) => this.links(note).some((link) => link.to === from));
     const linked = new Map(sources.map((note) => [note, this.links(note).map((link) => link.to === from)]));
+    // The relative links of the note that moves, and the links another note would now catch, keep their target too.
+    const kept = new Map([...this.notes.keys()].map((note) => [note, this.links(note).map((link) => link.to)]));
     const content = this.notes.get(from);
     this.notes.delete(from);
-    this.notes.set(to, content);
+    this.set(to, content);
     for (const [source, hits] of linked) {
       const at = source === from ? to : source;
       let index = 0;
       this.notes.set(at, this.notes.get(at).replace(LINK, (all, target, subpath, alias) =>
         hits[index++] ? `[[${this.form(to, at)}${subpath}${alias}]]` : all));
+    }
+    for (const [source, targets] of kept) {
+      const at = source === from ? to : source;
+      let index = 0;
+      this.notes.set(at, this.notes.get(at).replace(LINK, (all, target, subpath, alias) => {
+        const wanted = targets[index++] === from ? to : targets[index - 1];
+        return !wanted || this.resolve(target, at) === wanted ? all : `[[${this.form(wanted, at)}${subpath}${alias}]]`;
+      }));
     }
   }
   stamp(note) {
