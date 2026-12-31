@@ -444,11 +444,13 @@ const cuts = async (when, only) => {
     t.apply(plan).catch(() => {});
     await reached;
     await t.start();
-    // The dead server still holds the run for a while: nobody else executes it meanwhile.
+    // The dead server still holds the run for a while: nobody else executes it meanwhile. (Its lease is set, not timed: a slow machine can take longer to start.)
+    const file = new DatabaseSync(t.server.undoFile);
+    assert.equal(file.prepare("UPDATE runs SET lease_until = ? WHERE owner IS NOT NULL").run(Date.now() + 60_000).changes, 1, label);
     const waiting = await t.apply(plan);
     assert.deepEqual([waiting.state, waiting.nextAction], ["in_progress", "status"], label);
     // Its leases end (30 s, for the run and for the operation it had started).
-    const file = new DatabaseSync(t.server.undoFile), journal = new DatabaseSync(t.server.journal);
+    const journal = new DatabaseSync(t.server.journal);
     file.exec("UPDATE runs SET lease_until = 0"); file.close();
     journal.exec("UPDATE obsidian_note_replace_runtime_leases SET expires_at = '2020-01-01T00:00:00.000Z' WHERE heartbeat_at = (SELECT min(heartbeat_at) FROM obsidian_note_replace_runtime_leases)");
     journal.close();
