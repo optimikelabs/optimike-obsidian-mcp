@@ -948,7 +948,7 @@ sections.review = async () => {
   const { mock } = await import("node:test");
   const { UndoRecorder } = await import("../dist/services/operations/undoRecorder.js"), file = `${isolatedStateDirectory}/idle-${process.pid}.sqlite`;
   let now = Date.now();
-  mock.timers.enable({ apis: ["setInterval"] });
+  mock.timers.enable({ apis: ["setTimeout"] });
   const recorder = new UndoRecorder(file, { retentionDays: 30, maxBytes: 1e9, now: () => now });
   recorder.prepare({ operationId: "a", changeRef: "a", kind: "edit", tool: "t", path: "N.md", bindingFingerprint: "b", dateKeys: [] }, [{ path: "N.md", text: "ancien", role: "self" }]);
   assert.equal(recorder.store.imageText("a", "N.md"), "ancien");

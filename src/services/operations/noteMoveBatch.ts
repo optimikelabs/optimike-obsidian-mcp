@@ -152,7 +152,7 @@ export class NoteMoveBatch {
         const reason = refusal?.[1] ?? reasonOf(error);
         // Obsidian closed, writes off, an unknown failure: nothing that one line could correct.
         if (refusal === NATIVE_MOVE_REFUSALS.native_moves_disabled)
-          throw new MoveBatchPermission(new McpError(refusal[0], refusal[2], { reasonCode: refusal[1], mutationMayHaveApplied: false }), settingName("move"), "moves");
+          throw new MoveBatchPermission(new McpError(refusal[0], refusal[2], { reasonCode: "move_bridge_grant_disabled", mutationMayHaveApplied: false }), settingName("move"), "moves");
         if (!reason || !isPublicReasonCode(reason) || isUnavailable(error)) throw error;
         const details = (error as { details?: { blockingPath?: unknown; hint?: unknown } }).details;
         const hint = refusal?.[2] ?? details?.hint;

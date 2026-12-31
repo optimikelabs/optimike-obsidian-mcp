@@ -43,8 +43,7 @@ const { VALIDATION_ERROR, CONFLICT, FORBIDDEN, TIMEOUT, SERVICE_UNAVAILABLE, INT
     "src/services/operations/noteDeleteOperationAdapter.ts: reasonCode",
     "src/services/saveJournalAlerts.ts: notice.reasonCode",
     "src/services/operations/undoRunner.ts: reasonCode",
-    "src/services/operations/undoRunner.ts: publicReason(reasonOf(error))",
-    'src/services/operations/undoRunner.ts: publicReason(receipt.refusal?.reasonCode ?? (receipt.outcome === "conflict" ? "undo_note_changed" : undefined))',
+    "src/services/operations/undoRunner.ts: publicReason(reason)",
     "src/services/operations/undoService.ts: reasonCode",
     // Lines of a batch: reasons of the single move, kept only when public, and those of the runner in the words of a move.
     'src/services/operations/noteMoveBatch.ts: text("reasonCode") ?? known[1]',
