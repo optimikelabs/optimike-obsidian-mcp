@@ -1,6 +1,6 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, watch } from "node:fs";
@@ -26,20 +26,24 @@ const many = (count, prefix, extension) => Array.from({ length: count }, (_, ind
 const cli = path.join(scratch, "fake-ob.mjs");
 await writeFile(cli, [
   'import { createHash } from "node:crypto";',
-  'import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";',
+  'import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";',
   'import path from "node:path";',
   'const [command, , vault] = process.argv.slice(2);',
-  'const { OB_CALLS, OB_CONFIG, OB_OUTPUT, OB_STATE } = process.env;',
+  'const { OB_CALLS, OB_CONFIG, OB_OUTPUT, OB_SERVER, OB_STATE } = process.env;',
   // Loaded only here: Node 22 warns about it on the error output, in the middle of what a case writes there.
   'async function openState() {',
   '  const { DatabaseSync } = await import("node:sqlite");',
   '  const db = new DatabaseSync(OB_STATE);',
   '  db.exec(`PRAGMA journal_mode = WAL;',
+  '    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);',
   '    CREATE TABLE IF NOT EXISTS local_files (path TEXT PRIMARY KEY, data TEXT NOT NULL);',
   '    CREATE TABLE IF NOT EXISTS server_files (path TEXT PRIMARY KEY, data TEXT NOT NULL);',
   '    CREATE TABLE IF NOT EXISTS pending_files (uid INTEGER PRIMARY KEY, path TEXT, data TEXT NOT NULL)`);',
   '  return db;',
   '}',
+  'const row = (db, table, file) => JSON.parse(db.prepare(`SELECT data FROM ${table} WHERE path = ?`).get(file)?.data ?? "null");',
+  'const put = (db, table, record) => db.prepare(`INSERT OR REPLACE INTO ${table} VALUES (?, ?)`).run(record.path, JSON.stringify(record));',
+  'const hashOf = bytes => createHash("sha256").update(bytes).digest("hex");',
   // A pass on a server that holds these records: without a state everything is announced, then each file is written
   // and recorded. "cut" stops in the middle of the last one. A recorded file that is not on disk is deleted there.
   'async function pass({ records, cut }) {',
@@ -56,31 +60,112 @@ await writeFile(cli, [
   '    db.prepare("INSERT INTO server_files VALUES (?, ?)").run(record.path, JSON.stringify(record));',
   '    db.prepare("DELETE FROM pending_files WHERE path = ?").run(record.path);',
   '  }',
+  '  if (!known.length) db.exec(`INSERT OR REPLACE INTO meta VALUES (\'version\', \'${Math.max(...records.map(({ uid }) => uid))}\'), (\'initial\', \'false\')`);',
   '  db.close();',
   '}',
-  // The rules of ob for what the server announces during the pass, in its order. Each record is received in the end.
+  // The rules of ob for one record that the server announced. It is received in the end, whatever happens.
+  'function treat(db, { content, ...record }) {',
+  '  const file = record.path, target = path.join(vault, file), before = row(db, "server_files", file);',
+  '  const here = existsSync(target) && { folder: statSync(target).isDirectory() };',
+  '  if (here && !here.folder) here.hash = hashOf(readFileSync(target));',
+  '  const apply = () => {',
+  '    if (record.deleted) return rmSync(target, { recursive: true, force: true });',
+  '    if (record.folder) return mkdirSync(target);',
+  '    writeFileSync(target, content);',
+  '    const { mtimeMs, size } = statSync(target);',
+  '    put(db, "local_files", { path: file, folder: false, mtime: Math.round(mtimeMs), size, hash: record.hash, synchash: record.hash });',
+  '  };',
+  '  let said = "Accepted";',
+  '  if (!here) apply();',
+  '  else if (here.folder ? record.folder : !record.folder && here.hash === record.hash) ;',
+  '  else if (before && (here.folder ? before.folder : here.hash === before.hash)) apply();',
+  '  else if (!here.folder && !record.folder && !record.deleted && file.endsWith(".md") && record.hash !== row(db, "local_files", file)?.synchash) {',
+  '    writeFileSync(target.replace(/[.]md$/u, " (Conflicted copy).md"), readFileSync(target));',
+  '    apply();',
+  '    said = "Conflicted copy stored";',
+  '  } else said = "Rejected server change";',
+  '  put(db, "server_files", record);',
+  '  console.log(said, file);',
+  '}',
+  // What the server announces during the pass, in its order.
   'async function receive(records) {',
   '  const db = await openState();',
-  '  const row = (table, file) => JSON.parse(db.prepare(`SELECT data FROM ${table} WHERE path = ?`).get(file)?.data ?? "null");',
-  '  for (const { content, ...record } of records) {',
-  '    const file = record.path, target = path.join(vault, file), before = row("server_files", file);',
-  '    const here = existsSync(target) && { folder: statSync(target).isDirectory() };',
-  '    if (here && !here.folder) here.hash = createHash("sha256").update(readFileSync(target)).digest("hex");',
-  '    const apply = () => { if (record.deleted) rmSync(target, { recursive: true, force: true });',
-  '      else if (record.folder) mkdirSync(target); else writeFileSync(target, content); };',
-  '    let said = "Accepted";',
-  '    if (!here) apply();',
-  '    else if (here.folder ? record.folder : !record.folder && here.hash === record.hash) ;',
-  '    else if (before && (here.folder ? before.folder : here.hash === before.hash)) apply();',
-  '    else if (!here.folder && !record.folder && !record.deleted && file.endsWith(".md") && record.hash !== row("local_files", file)?.synchash) {',
-  '      writeFileSync(target.replace(/[.]md$/u, " (Conflicted copy).md"), readFileSync(target));',
-  '      apply();',
-  '      said = "Conflicted copy stored";',
-  '    } else said = "Rejected server change";',
-  '    db.prepare("INSERT OR REPLACE INTO server_files VALUES (?, ?)").run(file, JSON.stringify(record));',
-  '    console.log(said, file);',
-  '  }',
+  '  for (const record of records) treat(db, record);',
+  '  db.exec("INSERT OR REPLACE INTO meta VALUES (\'initial\', \'false\')");',
   '  db.close();',
+  '}',
+  // A pass on a server that keeps every version (OB_SERVER), with the bookkeeping of ob: each announcement moves the
+  // cursor at once, and the end of one erases all those of its path. The next one arrives while one is treated, or all
+  // are there from the start ("together"). With "latest", the server skips the versions it has replaced. "cut" stops
+  // after that many steps, or just before the end, and keeps the state open, as ob does, unless it "fails".
+  'async function serve({ cut, together, latest, fails }) {',
+  '  const db = await openState();',
+  '  const read = key => db.prepare("SELECT value FROM meta WHERE key = ?").get(key)?.value;',
+  '  const set = (key, value) => db.prepare("INSERT OR REPLACE INTO meta VALUES (?, ?)").run(key, String(value));',
+  '  const log = JSON.parse(readFileSync(OB_SERVER, "utf8"));',
+  '  const initial = read("initial") !== "false", from = Number(read("version") ?? 0);',
+  '  appendFileSync(OB_SERVER + ".asked", (initial ? "initial " : "") + from + "\\n");',
+  '  let coming = log.filter(({ uid }) => uid > from);',
+  '  if (initial || latest) coming = coming.filter(one => !coming.some(other => other.path === one.path && other.uid > one.uid));',
+  '  if (initial) coming = coming.filter(({ deleted }) => !deleted);',
+  '  const queue = db.prepare("SELECT data FROM pending_files ORDER BY uid").all().map(({ data }) => JSON.parse(data));',
+  '  const arrive = () => {',
+  '    const { content, ...record } = coming.shift();',
+  '    if (initial) record.initial = true;',
+  '    queue.push(record);',
+  '    db.prepare("INSERT OR REPLACE INTO pending_files VALUES (?, ?, ?)").run(record.uid, record.path, JSON.stringify(record));',
+  '    set("version", record.uid);',
+  '  };',
+  '  let steps = 0;',
+  '  const stop = async () => {',
+  '    if (fails) process.exit(1);',
+  '    writeFileSync(OB_SERVER + ".pid", String(process.pid));',
+  '    renameSync(OB_SERVER + ".pid", OB_SERVER + ".cut");',
+  '    setInterval(() => {}, 1000);',
+  '    await new Promise(() => {});',
+  '  };',
+  '  const step = async () => { if (++steps === cut) await stop(); };',
+  '  while (together && coming.length) arrive();',
+  '  while (queue.length || coming.length) {',
+  '    if (!queue.length) arrive();',
+  '    const record = queue[0], target = path.join(vault, record.path);',
+  '    const same = !record.folder && existsSync(target) && statSync(target).isFile() && hashOf(readFileSync(target)) === record.hash;',
+  '    if (!same && queue.slice(1).some(later => later.path === record.path)) console.log("Skipped", record.path);',
+  '    else {',
+  '      if (coming.length) arrive();',
+  '      treat(db, { ...record, content: log.find(({ uid }) => uid === record.uid).content });',
+  '    }',
+  '    queue.shift();',
+  '    db.prepare("DELETE FROM pending_files WHERE path = ?").run(record.path);',
+  '    await step();',
+  '  }',
+  '  set("initial", false);',
+  '  set("version", Math.max(from, ...log.map(({ uid }) => uid)));',
+  '  const push = async record => {',
+  '    log.push({ ctime: 1, folder: false, deleted: false, ...record, uid: Math.max(0, ...log.map(({ uid }) => uid)) + 1 });',
+  '    writeFileSync(OB_SERVER, JSON.stringify(log));',
+  '    const { content, ...sent } = log.at(-1);',
+  '    put(db, "server_files", sent);',
+  '    set("version", sent.uid);',
+  '    await step();',
+  '  };',
+  '  for (const { data } of db.prepare("SELECT data FROM server_files").all()) {',
+  '    const { path: file, deleted } = JSON.parse(data);',
+  '    if (deleted || existsSync(path.join(vault, file))) continue;',
+  '    console.log("Deleting remote file", file);',
+  '    await push({ path: file, deleted: true, hash: "" });',
+  '  }',
+  '  for (const file of readdirSync(vault)) {',
+  '    const content = readFileSync(path.join(vault, file), "utf8"), hash = hashOf(content), known = row(db, "server_files", file);',
+  '    if (known && !known.deleted && known.hash === hash) continue;',
+  '    console.log("Uploading file", file);',
+  '    const { mtimeMs, size } = statSync(path.join(vault, file));',
+  '    put(db, "local_files", { path: file, folder: false, mtime: Math.round(mtimeMs), size, hash, synchash: hash });',
+  '    await push({ path: file, hash, size, mtime: Math.round(mtimeMs), content });',
+  '  }',
+  '  if (cut === "end") await stop();',
+  '  db.close();',
+  '  console.log("Fully synced");',
   '}',
   'if (command === "sync-status") console.log(JSON.stringify({ vaultPath: vault, ...JSON.parse(OB_CONFIG) }));',
   'else {',
@@ -90,6 +175,7 @@ await writeFile(cli, [
   '  for (const chunk of chunks) if (chunk === "hang") setInterval(() => {}, 1000);',
   '    else if (chunk.records) await pass(chunk);',
   '    else if (chunk.announced) await receive(chunk.announced);',
+  '    else if (chunk.serve) await serve(chunk.serve);',
   '    else if (chunk.error) await new Promise(resolve => process.stderr.write(chunk.error, resolve));',
   '    else await new Promise(resolve => process.stdout.write(chunk, resolve));',
   '}',
@@ -103,6 +189,7 @@ async function fixture(name, configuration = {}) {
     ? path.join(xdg, "obsidian-headless") : path.join(base, ".obsidian-headless"), "sync", vaultId);
   const receiptPath = path.join(base, "receipt.json");
   const calls = path.join(base, "calls.log");
+  const server = path.join(base, "server.json");
   const config = { vaultId, syncMode: "bidirectional", conflictStrategy: "conflict", configDir: ".obsidian",
     fileTypes: ["image", "audio", "pdf", "video"], configs: [], excludedFolders: [], ...configuration };
   await mkdir(vault, { recursive: true });
@@ -111,7 +198,11 @@ async function fixture(name, configuration = {}) {
   let output = ["Starting sync:\n", "Fully synced\n"];
   const open = () => {
     const db = new DatabaseSync(path.join(state, "state.db"));
+    // The cursor that a complete pass leaves, unless the state has its own.
     db.exec(`PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+      INSERT OR IGNORE INTO meta SELECT column1, column2 FROM (VALUES ('version', '1000'), ('initial', 'false'),
+        ('server_copy_cursor', '1000')) WHERE NOT EXISTS (SELECT 1 FROM meta);
       CREATE TABLE IF NOT EXISTS local_files (path TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS server_files (path TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS pending_files (uid INTEGER PRIMARY KEY, path TEXT, data TEXT NOT NULL)`);
@@ -149,11 +240,12 @@ async function fixture(name, configuration = {}) {
   };
   const passes = async () => (await readFile(calls, "utf8").catch(() => "")).split("\n").filter(Boolean).length;
   const receipt = async () => JSON.parse(await readFile(receiptPath, "utf8"));
+  const command = (extra, environment) => [process.execPath, ["scripts/obsidian-sync-heartbeat.mjs", "--vault", vault,
+    "--heartbeat", receiptPath, "--ob-cli", cli, "--timeout-seconds", "30", ...extra], { env: { ...process.env,
+    HOME: base, USERPROFILE: base, XDG_CONFIG_HOME: xdg, OB_CALLS: calls, OB_CONFIG: JSON.stringify(config), OB_SERVER: server,
+    OB_OUTPUT: JSON.stringify(output), OB_STATE: path.join(state, "state.db"), ...environment } }];
   const run = async (extra, environment) => {
-    const result = await promisify(execFile)(process.execPath, ["scripts/obsidian-sync-heartbeat.mjs", "--vault", vault,
-      "--heartbeat", receiptPath, "--ob-cli", cli, "--timeout-seconds", "30", ...extra], { env: { ...process.env,
-      HOME: base, USERPROFILE: base, XDG_CONFIG_HOME: xdg, OB_CALLS: calls, OB_CONFIG: JSON.stringify(config),
-      OB_OUTPUT: JSON.stringify(output), OB_STATE: path.join(state, "state.db"), ...environment } }).catch(error => error);
+    const result = await promisify(execFile)(...command(extra, environment)).catch(error => error);
     const shown = result.stdout + result.stderr + await readFile(receiptPath, "utf8").catch(() => "");
     assert.ok(!shown.includes("Titre"), name + ": no title in the receipt or the output");
     return { code: result.code ?? 0, stderr: result.stderr };
@@ -175,7 +267,50 @@ async function fixture(name, configuration = {}) {
     assert.deepEqual({ outcome, refusal, version }, { outcome: "error", refusal: reason, version: 3 }, label);
     return stderr;
   };
-  return { base, vault, state, receiptPath, config, open, put, remote, folder, write, synced, receipt, run, allowed, refused,
+  // What the server holds, each version after the one before.
+  const history = async () => JSON.parse(await readFile(server, "utf8").catch(() => "[]"));
+  const publish = async (...records) => {
+    const log = await history();
+    for (const [file, content, fields] of records) {
+      log.push({ ...remote(file, content ?? "", content === null ? { deleted: true, hash: "" } : fields), content, uid: (log.at(-1)?.uid ?? 0) + 1 });
+    }
+    await writeFile(server, JSON.stringify(log));
+    return log.at(-1).uid;
+  };
+  // The cursors that ob gave to the server, pass after pass.
+  const asked = async () => (await readFile(server + ".asked", "utf8")).trim().split("\n");
+  const meta = (key, value) => {
+    const db = open();
+    try {
+      if (value === null) db.prepare("DELETE FROM meta WHERE key = ?").run(key);
+      else if (value !== undefined) db.prepare("INSERT OR REPLACE INTO meta VALUES (?, ?)").run(key, String(value));
+      return db.prepare("SELECT value FROM meta WHERE key = ?").get(key)?.value;
+    } finally {
+      db.close();
+    }
+  };
+  // Kill the launcher outright once ob has reached the cut. Returns how to end ob, which goes on without it, except on
+  // Windows, where Node ends it as well.
+  const killed = async (label, cut, extra = []) => {
+    output = [{ serve: cut }];
+    await rm(server + ".cut", { force: true });
+    const launcher = spawn(...command(["--server-copy", ...extra]));
+    let said = "";
+    launcher.stderr.on("data", chunk => { said += chunk; });
+    const ended = once(launcher, "close");
+    while (!existsSync(server + ".cut")) {
+      assert.equal(launcher.exitCode, null, name + ", " + label + ": ended before the cut: " + said);
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    launcher.kill("SIGKILL");
+    launcher.stdout.destroy();
+    launcher.stderr.destroy();
+    await ended;
+    assert.equal((await receipt()).state, "running", label);
+    const pid = Number(await readFile(server + ".cut", "utf8"));
+    return () => { try { process.kill(pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; } };
+  };
+  return { base, vault, state, history, publish, asked, meta, killed, receiptPath, config, open, put, remote, folder, write, synced, receipt, run, allowed, refused,
     at: file => path.join(vault, ...file.split("/")), say: chunks => { output = chunks; } };
 }
 
@@ -473,15 +608,15 @@ const cases = {
     // Killed between the file and its server_files row, for eight files, and before the others.
     const written = many(8, "écrite");
     for (const file of written) await f.write(file, "complete");
-    f.put("pending_files", [...written.map(file => f.remote(file, "complete", initial)),
-      ...many(20, "attendue").map(file => f.remote(file, "x", initial)), { ...f.folder("Dossier " + MARK), initial: true }]);
-    await f.allowed("a cut first start resumes", ["--server-copy", "--max-changes", "0"]);
+    f.put("pending_files", [...written.map(file => f.remote(file, "complete")),
+      ...many(20, "attendue").map(file => f.remote(file, "x")), f.folder("Dossier " + MARK)]);
+    await f.allowed("a cut pass resumes", ["--server-copy", "--max-changes", "0"]);
 
     // Killed in the middle of a file. ob would send the cut file over the complete one.
     const cut = title("coupée");
     await f.write(cut, "comp");
     f.put("pending_files", [f.remote(cut, "complete", initial)]);
-    await f.refused("server_copy_diverged_file", "cut note, first start");
+    await f.refused("server_copy_diverged_file", "cut note, announced as in a first start");
     await f.refused("server_copy_diverged_file", "never accepted", ["--accept-changes", "1"]);
     await rename(f.at(cut), path.join(f.base, "aside.md"));
     await f.allowed("way out: with that file kept elsewhere, ob downloads it again");
@@ -506,6 +641,151 @@ const cases = {
     f.put("pending_files", [f.remote(both, "ailleurs")]);
     await f.allowed("a real conflict passes and counts as one change", ["--server-copy", "--max-changes", "1"]);
     await f.refused("server_copy_too_many_changes", "a real conflict counts", ["--max-changes", "0"]);
+  },
+
+  // ob erases every announcement of a path once it has treated one of them, and its cursor is already past them all.
+  async "an announcement that a cut pass lost comes back"() {
+    for (const [index, [label, cut]] of [["it arrives while the one before is treated", {}], ["both wait from the start", { together: true }],
+      ["the server only sends the last version", { latest: true }], ["ob fails, and its launcher goes on", { fails: true }]].entries()) {
+      const f = await fixture("lost-" + index);
+      const note = title("note");
+      const start = await f.publish([note, "départ"], [title("autre"), "autre"]);
+      f.say([{ serve: {} }]);
+      await f.allowed("fresh copy", ["--server-copy", "--fresh-copy"]);
+      const last = await f.publish([note, "A"], [note, "B"]);
+      if (cut.fails) {
+        f.say([{ serve: { cut: 1, fails: true } }]);
+        await f.refused(undefined, label, [], {}, 1);
+      } else {
+        const end = await f.killed(label, { cut: 1, together: cut.together });
+        if (process.platform !== "win32") await f.refused("server_copy_ob_running", "ob goes on without its launcher");
+        end();
+      }
+      f.say([{ serve: { latest: cut.latest } }]);
+      if (!index) await rm(f.receiptPath);
+      await f.allowed(label);
+      assert.equal(await readFile(f.at(note), "utf8"), "B", label);
+      assert.deepEqual(await f.asked(), ["initial 0", "" + start, "" + start], label);
+      assert.deepEqual((await readdir(f.vault)).sort(), [note, title("autre")].sort(), "no conflict copy");
+      assert.equal((await f.history()).at(-1).uid, last, "nothing is sent");
+      await f.write(note, "ici, après B");
+      await f.allowed("a change made after the newer version leaves");
+      assert.equal((await f.history()).at(-1).content, "ici, après B");
+      assert.equal(f.meta("server_copy_cursor"), "" + (last + 1));
+    }
+  },
+
+  // Whatever the cuts, the end is that of a pass that was never cut: same files, and nothing sent twice.
+  async "passes cut again and again"() {
+    const [both, changed, gone, before, after, again, mine] = ["deux côtés", "changée", "partie", "ancien nom", "nouveau nom", "revenue", "ici"].map(name => title(name));
+    const copy = both.replace(".md", " (Conflicted copy).md");
+    for (const [index, cuts] of [[], [1, 1, 2, 3, 5, "end", "end"], [2, 4, "refused", 7, 9, "end"], [10, 11, 3, "end", 1]].entries()) {
+      const f = await fixture("cuts-" + index);
+      const start = await f.publish(...[both, changed, gone, before, again].map(file => [file, "départ"]));
+      f.say([{ serve: {} }]);
+      await f.allowed("fresh copy", ["--server-copy", "--fresh-copy"]);
+      await f.write(both, "ici");
+      await f.write(mine, "créée ici");
+      const last = await f.publish([both, "A"], [changed, "1"], [again, null], [both, "B"], [gone, null], [before, null], [after, "départ"],
+        [again, "de retour"], [changed, "2"]);
+      for (const cut of cuts) {
+        if (cut === "refused") {
+          f.config.conflictStrategy = "merge";
+          await f.refused("server_copy_conflict_strategy", "refused between two cuts");
+          f.config.conflictStrategy = "conflict";
+        } else (await f.killed("cut " + cut, { cut, together: cut === 2 || cut === 3 }))();
+      }
+      f.say([{ serve: {} }]);
+      await f.allowed("the pass that ends");
+      assert.deepEqual((await f.asked()).slice(1), Array(cuts.filter(cut => cut !== "refused").length + 1).fill("" + start), "always from the last complete pass");
+      const held = Object.fromEntries(await Promise.all((await readdir(f.vault)).map(async file => [file, await readFile(f.at(file), "utf8")])));
+      assert.deepEqual(held, { [both]: "B", [copy]: "ici", [changed]: "2", [after]: "départ", [again]: "de retour", [mine]: "créée ici" });
+      assert.deepEqual((await f.history()).filter(({ uid }) => uid > last).map(({ path: file, content }) => [file, content]).sort(),
+        [[copy, "ici"], [mine, "créée ici"]].sort(), "sent once, and nothing deleted");
+      await f.allowed("the next pass is an ordinary one", ["--server-copy", "--max-changes", "0", "--max-new-files", "0"]);
+      assert.equal((await f.asked()).at(-1), "" + (last + 2));
+    }
+  },
+
+  async "a first download that is cut starts again"() {
+    for (const [index, cut] of [1, "end"].entries()) {
+      const f = await fixture("first-cut-" + index);
+      await f.publish([title("a"), "a"], [title("b"), "b"]);
+      (await f.killed("first download", { cut }, ["--fresh-copy"]))();
+      f.say([{ serve: {} }]);
+      for (const extra of [[], ["--accept-changes", "1"], ["--accept-vault-root"]]) await f.refused("server_copy_incomplete", "cut at " + cut, extra);
+      await move(f.vault, path.join(f.base, "copy"), content);
+      await move(f.state, path.join(f.base, "state"), database);
+      await f.allowed("way out: the repair", ["--server-copy", "--fresh-copy"]);
+      await f.allowed("the next pass is an ordinary one");
+      assert.deepEqual(await f.asked(), ["initial 0", "initial 0", "2"]);
+    }
+  },
+
+  async "the cursor belongs to its state"() {
+    const f = await fixture("cursor");
+    const note = title("note");
+    const start = await f.publish([note, "départ"]);
+    f.say([{ serve: {} }]);
+    await f.allowed("fresh copy", ["--server-copy", "--fresh-copy"]);
+    const asks = async (expected, label, extra, environment) => {
+      f.say([{ serve: {} }]);
+      await f.allowed(label, extra, environment);
+      assert.equal((await f.asked()).at(-1), "" + expected, label);
+    };
+    const backup = path.join(f.base, "backup");
+    await cp(f.state, backup, { recursive: true });
+
+    // Only a complete pass with the option moves it, and nothing else reads it.
+    let last = await f.publish([note, "A"], [note, "B"]);
+    (await f.killed("cut", { cut: 1 }))();
+    await asks(last, "without the option, the state is left alone", []);
+    f.config.syncMode = "pull-only";
+    await asks(last, "pull-only as well");
+    f.config.syncMode = "bidirectional";
+    assert.equal(f.meta("server_copy_cursor"), "" + start);
+    await writeFile(f.receiptPath, "{");
+    await asks(start, "back to the last complete pass, even with an unreadable receipt");
+    assert.equal(await readFile(f.at(note), "utf8"), "B");
+
+    // An earlier state put back with its files: it never goes forward.
+    await f.write(note, "départ");
+    await rm(f.state, { recursive: true });
+    await cp(backup, f.state, { recursive: true });
+    await asks(start, "a state restored from before");
+    f.meta("version", start);
+    await asks(start, "a state behind its own cursor");
+    assert.equal(f.meta("server_copy_cursor"), "" + last);
+
+    // Another vault has its own state, and its own cursor.
+    const other = path.join(path.dirname(f.state), "e".repeat(32));
+    await cp(backup, other, { recursive: true });
+    f.config.vaultId = "e".repeat(32);
+    await asks(start, "the state of another vault", undefined, { OB_STATE: path.join(other, "state.db") });
+    f.config.vaultId = vaultId;
+    await asks(last, "the first state did not move");
+
+    // A state from before this cursor: only a receipt that says "ok" for this client vouches for it.
+    const receipt = await f.receipt();
+    for (const [label, before] of Object.entries({ "last pass cut": { ...receipt, state: "running" }, "last pass failed": { ...receipt, state: "error" },
+      "another client": { ...receipt, clientBinding: "0".repeat(64) }, "no receipt": undefined, "unreadable receipt": "{" })) {
+      f.meta("server_copy_cursor", null);
+      if (before) await writeFile(f.receiptPath, typeof before === "string" ? before : JSON.stringify(before)); else await rm(f.receiptPath);
+      for (const time of ["", ", again"]) await f.refused("server_copy_incomplete", label + time);
+    }
+    f.meta("initial", "true");
+    await writeFile(f.receiptPath, JSON.stringify(receipt));
+    await f.refused("server_copy_incomplete", "the server had not finished its first list");
+    f.meta("initial", "false");
+    await writeFile(f.receiptPath, JSON.stringify(receipt));
+    f.config.conflictStrategy = "merge";
+    await f.refused("server_copy_conflict_strategy", "last pass complete, then a refusal");
+    f.config.conflictStrategy = "conflict";
+    last = await f.publish([note, "C"], [note, "D"]);
+    const kept = Number(f.meta("server_copy_cursor"));
+    (await f.killed("cut", { cut: 1 }))();
+    await asks(kept, "the cursor was kept in time");
+    assert.equal(await readFile(f.at(note), "utf8"), "D");
   },
 
   // The documented repair: content and state.db aside, then one pass that downloads everything.
@@ -533,7 +813,7 @@ const cases = {
     f.say([{ records, cut: true }, "\nReceived signal to shut down...\n"]);
     await f.refused(undefined, "the download is cut", repair, {}, 1);
     f.say([{ records }, "Fully synced\n", "Disconnected from server\n"]);
-    await f.refused("server_copy_diverged_file", "the cut file never leaves", ["--max-changes", "1000"]);
+    await f.refused("server_copy_incomplete", "the cut file never leaves", ["--max-changes", "1000"]);
     await f.refused("server_copy_not_fresh", "a cut repair starts again", repair);
     await move(f.vault, at("copy-2"), content);
     await move(f.state, at("state-2"), database);
@@ -548,13 +828,16 @@ const cases = {
     const f = await fixture("wal");
     await f.synced([title("note")]);
     const db = f.open();
-    try {
-      const gone = f.remote(title("partie"), "x");
-      db.prepare("INSERT INTO server_files VALUES (?, ?)").run(gone.path, JSON.stringify(gone));
-      await f.refused("server_copy_missing_files", "a row not yet in the main database file");
-    } finally {
-      db.close();
-    }
+    const gone = f.remote(title("partie"), "x");
+    db.prepare("INSERT INTO server_files VALUES (?, ?)").run(gone.path, JSON.stringify(gone));
+    await f.refused("server_copy_ob_running", "the state is still open elsewhere");
+    // The files as a killed ob leaves them.
+    await cp(f.state, path.join(f.base, "killed"), { recursive: true });
+    db.close();
+    await rm(f.state, { recursive: true });
+    await rename(path.join(f.base, "killed"), f.state);
+    assert.ok(existsSync(path.join(f.state, "state.db-wal")));
+    await f.refused("server_copy_missing_files", "a row not yet in the main database file");
   },
 
   async "fuse"() {

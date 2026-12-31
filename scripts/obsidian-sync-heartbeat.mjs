@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { jsonLine, writeSynced } from "./semantic-index/generation.mjs";
 import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
-import { serverCopyRefusal } from "./obsidian-sync-server-copy.mjs";
+import { cursorRefusal, keepCursor, serverCopyRefusal } from "./obsidian-sync-server-copy.mjs";
 
 async function main() {
   const { values } = parseArgs({ options: {
@@ -74,12 +74,16 @@ async function main() {
   // ob met a conflict it settles by sending this copy's version over the other one, which it now holds as received.
   // Every later receipt says so, until a pass from a fresh copy succeeds.
   let conflictStopped = false;
+  let lastPassComplete = false;
   try {
     const previous = JSON.parse(await readFile(filename, "utf8"));
     if (previous.version === 3 && previous.vaultBinding === vaultBinding) {
       if (typeof previous.vaultRoot === "string") lastRoot = previous.vaultRoot;
       conflictStopped = previous.conflictStopped === true;
-      if (previous.clientBinding === clientBinding) lastSuccessfulPull = previous.lastSuccessfulPull ?? null;
+      if (previous.clientBinding === clientBinding) {
+        lastSuccessfulPull = previous.lastSuccessfulPull ?? null;
+        lastPassComplete = previous.state === "ok";
+      }
     }
   } catch {
     // A missing or invalid prior receipt leaves freshness unknown.
@@ -108,11 +112,15 @@ async function main() {
   } else if (fresh && !serverCopy) {
     [refusal, detail] = ["server_copy_not_fresh", "the sync mode is not bidirectional"];
   } else if (serverCopy) {
+    const state = stateDirectory(client.vaultId);
+    const refused = error => error.refusal ?? (UNREADABLE.includes(error.code) ? "vault_unreadable" : "sync_state_unknown");
+    // Before any other refusal replaces the receipt, which may be all that tells that the last pass was complete.
+    const cursor = fresh ? null : await cursorRefusal(state, lastPassComplete).catch(refused);
     // The server writes only while the receipt is "ok": stop it before the copy is read.
     await publish("running", startedAt);
-    ({ refusal, detail } = rootChanged ? { refusal: "vault_root_changed" }
-      : await serverCopyRefusal(vault, stateDirectory(client.vaultId), client, { limit, newLimit, accepted, fresh })
-        .catch(error => ({ refusal: error.refusal ?? (UNREADABLE.includes(error.code) ? "vault_unreadable" : "sync_state_unknown") })) ?? {});
+    ({ refusal, detail } = rootChanged ? { refusal: "vault_root_changed" } : cursor ? { refusal: cursor }
+      : await serverCopyRefusal(vault, state, client, { limit, newLimit, accepted, fresh })
+        .catch(error => ({ refusal: refused(error) })) ?? {});
   } else {
     refusal = await guardRefusal(vault, client, rootChanged)
       .catch(error => error.vaultUnreadable ? "vault_unreadable" : "sync_state_unknown");
@@ -160,6 +168,7 @@ async function main() {
       child.once("close", code => resolve(failed || stopped || !complete || signal.aborted ? null : code));
     });
     if (exitCode === 0 && (await inspect(signal))?.binding !== clientBinding) exitCode = null;
+    if (exitCode === 0 && serverCopy) await keepCursor(stateDirectory(client.vaultId)).catch(() => { exitCode = null; });
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);

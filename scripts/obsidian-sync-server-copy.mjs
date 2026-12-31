@@ -104,6 +104,52 @@ function readState(filename) {
   return { local, server, pending, known: true };
 }
 
+// Change the state while nothing else has it open. ob keeps it open as long as it runs, even without its launcher, and
+// this lock is refused until then.
+function changeState(state, change) {
+  const filename = path.join(state, "state.db");
+  if (!existsSync(filename)) return null;
+  const database = new DatabaseSync(filename);
+  try {
+    database.exec("PRAGMA busy_timeout = 2000; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE");
+    const result = change(key => database.prepare("SELECT value FROM meta WHERE key = ?").get(key)?.value,
+      (key, value) => database.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(key, value));
+    database.exec("COMMIT");
+    return result;
+  } catch (error) {
+    throw (error.errcode & 255) === 5 ? Object.assign(error, { refusal: "server_copy_ob_running" }) : error;
+  } finally {
+    database.close();
+  }
+}
+
+// Once ob has treated an announcement, it erases every one it holds for the same path, even a newer one that it has not
+// applied, and its cursor ("version") is already past it: cut there, it never hears of the newer version again, and later
+// sends this copy's over it. So the state also keeps, under a key that ob ignores, its cursor after the last complete
+// pass. After any other pass, ob goes back to it, and the server announces again all that followed.
+const COMPLETE = "server_copy_cursor";
+
+/** Keep the cursor of a pass that has just ended complete. */
+export async function keepCursor(state) {
+  changeState(state, (get, set) => set(COMPLETE, get("version") ?? "0"));
+}
+
+/** Go back to the cursor of the last complete pass, or tell why a pass must not start from this state, or null. */
+export async function cursorRefusal(state, lastPassComplete) {
+  return changeState(state, (get, set) => {
+    const [version, complete] = [Number(get("version") ?? 0), get(COMPLETE)];
+    if (complete !== undefined) {
+      if (version > Number(complete)) set("version", complete);
+    } else if (lastPassComplete && get("initial") === "false") {
+      set(COMPLETE, String(version));
+    } else if (version) {
+      // A first download that was cut, or a pass from before this key: nothing tells what is missing.
+      return "server_copy_incomplete";
+    }
+    return null;
+  });
+}
+
 // Take and release the lock of the server's write worker, once the receipt refuses new writes: a write it had already
 // admitted is then over. Only a producer with the same system account, home folder and vault path shares that lock.
 async function writeInProgress(vault) {
