@@ -83,7 +83,14 @@ test('installer replaces an earlier add-on without its receipt, and gives back w
     assert.equal(install().state, 'current'); assert.equal(readdirSync(backups).length, kept);
     assert.deepEqual(present(), [...others, folderNamedAlike].sort());
     writeFileSync(path.join(dir, leftover), 'x');
-    assert.equal(runFdmInstaller(['rollback', '--receipt', done.receipt, '--apply', '--confirm-obsidian-closed'], audited).state, 'rolled_back');
+    // A rollback writes main.js only: settings changed since the installation neither stop it nor change. Another manifest does.
+    const rollback = () => runFdmInstaller(['rollback', '--receipt', done.receipt, '--apply', '--confirm-obsidian-closed'], audited);
+    const manifest = path.join(dir, 'manifest.json'), settings = '{"changed":"since the installation"}', installed = readFileSync(main);
+    writeFileSync(manifest, '{"version":"1.6.0","name":"other"}');
+    assert.throws(rollback, /Manifest drift/); assert.ok(readFileSync(main).equals(installed));
+    writeFileSync(manifest, '{"version":"1.6.0"}'); writeFileSync(data, settings);
+    assert.equal(rollback().state, 'rolled_back');
+    assert.equal(readFileSync(data, 'utf8'), settings);
     assert.ok(readFileSync(main).equals(original));
     assert.deepEqual(present(), [...others, folderNamedAlike].sort());
 
