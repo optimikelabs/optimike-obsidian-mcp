@@ -415,30 +415,34 @@ export function compileTextPatch(
   let body = markdown.body;
   const authorizedRanges: TextPatchAuthorizedRange[] = [];
   const noteLineEnding = detectLineEnding(content);
+  // An agent reads a note and sends its lines back with plain line feeds. In a note whose every line ends with CRLF,
+  // what it sends is read in the note's own line endings: a search finds its lines, and no write mixes the note.
+  const inNoteLineEnding = (text: string) => noteLineEnding === "crlf" ? text.replace(/\r?\n/gu, "\r\n") : text;
 
   for (const [operationIndex, operation] of canonicalOperations.entries()) {
     const stepBeforeBody = body;
     const stepBeforeBodySha256 = sha256(body);
     if (operation.op === "append_body") {
+      const text = inNoteLineEnding(operation.text);
       if (
         bodyEndsWithTaskLine(body) &&
-        !operation.text.startsWith("\n") &&
-        !operation.text.startsWith("\r\n")
+        !text.startsWith("\n") &&
+        !text.startsWith("\r\n")
       ) {
         fail("P4 refuses to extend a Markdown task or Operon task line.", "task_line_touched");
       }
       const start = markdown.bodyStart + body.length;
-      const candidate = body + operation.text;
+      const candidate = body + text;
       if (
-        !operation.text.startsWith("\n") &&
-        !operation.text.startsWith("\r\n")
+        !text.startsWith("\n") &&
+        !text.startsWith("\r\n")
       ) {
         assertNoTaskRange(candidate, body.length, body.length);
       }
       assertTaskIdentityPreserved(body, candidate, [{
         start: body.length,
         end: body.length,
-        replacement: operation.text,
+        replacement: text,
       }]);
       body = candidate;
       authorizedRanges.push({
@@ -448,7 +452,7 @@ export function compileTextPatch(
         start,
         end: start,
         beforeSha256: sha256(""),
-        afterSha256: sha256(operation.text),
+        afterSha256: sha256(text),
         stepBeforeBodySha256,
         stepAfterBodySha256: sha256(body),
       });
@@ -456,20 +460,21 @@ export function compileTextPatch(
     }
 
     if (operation.op === "prepend_body") {
+      const text = inNoteLineEnding(operation.text);
       if (
         bodyStartsWithTaskLine(body) &&
-        !operation.text.endsWith("\n")
+        !text.endsWith("\n")
       ) {
         fail("P4 refuses to extend a Markdown task or Operon task line.", "task_line_touched");
       }
-      const candidate = operation.text + body;
-      if (!operation.text.endsWith("\n")) {
-        assertNoTaskRange(candidate, operation.text.length, operation.text.length);
+      const candidate = text + body;
+      if (!text.endsWith("\n")) {
+        assertNoTaskRange(candidate, text.length, text.length);
       }
       assertTaskIdentityPreserved(body, candidate, [{
         start: 0,
         end: 0,
-        replacement: operation.text,
+        replacement: text,
       }]);
       body = candidate;
       authorizedRanges.push({
@@ -479,22 +484,16 @@ export function compileTextPatch(
         start: markdown.bodyStart,
         end: markdown.bodyStart,
         beforeSha256: sha256(""),
-        afterSha256: sha256(operation.text),
+        afterSha256: sha256(text),
         stepBeforeBodySha256,
         stepAfterBodySha256: sha256(body),
       });
       continue;
     }
 
-    let { search, replacement } = operation;
-    let matches = occurrences(body, search);
-    // An agent reads a note and sends its lines back with plain line feeds. In a note whose every line ends with CRLF
-    // such a search can never match: it is then read, with its replacement, in the note's own line endings.
-    if (matches.length === 0 && noteLineEnding === "crlf" && search.includes("\n") && !search.includes("\r")) {
-      search = search.replace(/\n/gu, "\r\n");
-      replacement = replacement.replace(/\r?\n/gu, "\r\n");
-      matches = occurrences(body, search);
-    }
+    const search = inNoteLineEnding(operation.search);
+    const replacement = inNoteLineEnding(operation.replacement);
+    const matches = occurrences(body, search);
     if (matches.length === 0) {
       fail("The literal replacement target was not found in the note body.", "literal_not_found");
     }

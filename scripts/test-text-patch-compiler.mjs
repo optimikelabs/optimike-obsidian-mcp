@@ -490,9 +490,16 @@ assert.equal(
   const twice = compileTextPatch("a\r\nb\r\n\r\na\r\nb\r\n", [{ op: "replace_literal", search: "a\nb", replacement: "c", occurrence: "all", intent: "replace_all" }]);
   assert.equal(twice.nextContent, "c\r\n\r\nc\r\n");
   assert.equal(reason(() => compileTextPatch("a\r\nb\r\n\r\na\r\nb\r\n", [{ op: "replace_literal", search: "a\nb", replacement: "c" }])), "literal_not_unique");
-  // Which line ending a mixed note wants is not the server's to guess; a search that matches as sent stays as sent.
+  // Which line ending a mixed note wants is not the server's to guess; a mixed note keeps what is sent as it is.
   assert.equal(reason(() => compileTextPatch("a\r\nb\nc\n", [{ op: "replace_literal", search: "a\nb", replacement: "x" }])), "literal_not_found");
-  assert.equal(compileTextPatch("a\r\nb\r\n", [{ op: "replace_literal", search: "a", replacement: "x\ny" }]).nextContent, "x\ny\r\nb\r\n");
+  assert.equal(compileTextPatch("a\r\nb\r\n", [{ op: "replace_literal", search: "a", replacement: "x\ny" }]).nextContent, "x\r\ny\r\nb\r\n");
+  // Every text written into a CRLF note takes its line endings, so the next patch still finds its lines.
+  const grown = compileTextPatch("a\r\nb\r\n", [{ op: "append_body", text: "c\nd\r\n" }, { op: "prepend_body", text: "y\nz\n" },
+    { op: "replace_literal", search: "z\na\nb", replacement: "b" }]);
+  assert.equal(grown.nextContent, "y\r\nb\r\nc\r\nd\r\n");
+  assert.equal(compileTextPatch("a\r\nb\r\nc\r\n", [{ op: "replace_literal", search: "\nb", replacement: "" }]).nextContent, "a\r\nc\r\n");
+  assert.equal(compileTextPatch("a\nb\n", [{ op: "append_body", text: "c\r\nd\n" }]).nextContent, "a\nb\nc\r\nd\n", "only a CRLF note is concerned");
+  assert.equal(reason(() => compileTextPatch("- [ ] t\r\nb\r\n", [{ op: "replace_literal", search: "\nb", replacement: "" }])), "task_line_touched");
 }
 
 const failures = [
