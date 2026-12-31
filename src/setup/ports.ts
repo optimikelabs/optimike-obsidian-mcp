@@ -12,7 +12,9 @@ export function portAnswers(port: number): Promise<boolean> {
   });
 }
 
-export function portIsFree(port: number): Promise<boolean> {
+export async function portIsFree(port: number): Promise<boolean> {
+  // macOS lets us take 127.0.0.1 while another program holds the same port on every address.
+  if (await portAnswers(port)) return false;
   return new Promise((resolve) => {
     const server = net.createServer();
     server.once("error", () => resolve(false));

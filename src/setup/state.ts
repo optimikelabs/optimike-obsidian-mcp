@@ -14,6 +14,8 @@ export type VaultRecord = {
   created: string[];
   /** Local REST API values before the first change; null means absent. */
   localRestBefore?: Record<string, unknown>;
+  /** Write switches of the plugin before the first change; null means absent. */
+  writesBefore?: Record<string, unknown>;
 };
 
 export type ClientRecord = { id: string; file: string; replacedFrom?: string; addedFile?: boolean; addedSection?: boolean };
@@ -29,7 +31,7 @@ export type InstallState = {
   vaults: VaultRecord[];
   clients: ClientRecord[];
   /** Present only while an update is in flight; a crash leaves it behind. */
-  pendingUpdate?: { from: InstalledVersion };
+  pendingUpdate?: { from: InstalledVersion; worked: boolean };
 };
 
 export const statePath = (): string => path.join(installRoot(), "install.json");

@@ -31,7 +31,9 @@ async function main(): Promise<number> {
     const options = parse(rest);
     if (typeof options === "string") throw new SetupStop("UNKNOWN_OPTION", options, "Use only the options of the guide: npx -y optimike-obsidian-mcp@latest guide", 2);
     const commands = await import("./setup.js");
-    return await commands[command as "setup" | "update" | "rollback" | "uninstall"](options);
+    const run = (): Promise<number> => commands[command as "setup" | "update" | "rollback" | "uninstall"](options);
+    const { withSetupLock } = await import("./lock.js");
+    return await (options.dryRun ? run() : withSetupLock(run));
   } catch (error) {
     if (error instanceof SetupStop) {
       console.log(`\n${error.message}\n\nRESULT: ${error.code}\nNEXT: ${error.next}`);

@@ -3,12 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { chooseBackendPort, stopBackend } from "./backend.js";
-import { CLIENT_NAMES, connectClient, detectClients, disconnectClient, type ClientTarget } from "./clients.js";
+import { CLIENT_NAMES, connectClient, detectClients, disconnectClient, planClient, type ClientTarget } from "./clients.js";
 import { editFile, readIfPresent, setJson, writeAtomic } from "./files.js";
 import { LOCAL_REST_ID, localRestSettingsFile, pluginDirectory } from "./localRest.js";
 import * as obsidian from "./obsidian.js";
-import { backupsDirectory, installRoot, launcherPath, packageRoot, packageVersion, SERVER_NAME, serverEntryPath, stableNodePath, stateBase } from "./paths.js";
-import { bridgesMatch, enabledPlugins, installBridges, planVault, setEnabledPlugins, WRITE_BRIDGE } from "./plugins.js";
+import { backupsDirectory, installRoot, launcherPath, PACKAGE_NAME, packageRoot, packageVersion, SERVER_NAME, serverEntryPath, stableNodePath, stateBase } from "./paths.js";
+import { BRIDGES, bridgesMatch, editEnabledPlugins, installBridges, planVault, WRITE_BRIDGE } from "./plugins.js";
 import { prove } from "./proof.js";
 import { EXIT, Reporter, SetupStop } from "./report.js";
 import { readState, statePath, writeState, type InstalledVersion, type InstallState, type VaultRecord } from "./state.js";
@@ -153,6 +153,8 @@ export async function setup(options: SetupOptions): Promise<number> {
   if (state && state.current.version !== packageVersion()) {
     throw new SetupStop("UPDATE_FIRST", `Version ${state.current.version} is installed and this command is version ${packageVersion()}.`, `Run the update command first: npx -y optimike-obsidian-mcp@latest update. If the user went back to ${state.current.version} on purpose, use optimike-obsidian-mcp@${state.current.version} instead of @latest in this command.`, EXIT.needsAnswer);
   }
+  // Before the first change: a configuration we must not touch stops everything, not half of it.
+  for (const target of clients) planClient(target, serverCommand(), options.replace === true);
 
   const sameVault = state !== undefined && obsidian.samePath(state.vault, chosen.path);
   const writes = options.writes ?? (sameVault ? undefined : chosen.practice ? "on" : "off");
@@ -192,12 +194,15 @@ export async function setup(options: SetupOptions): Promise<number> {
     vaults,
     clients: state?.clients ?? [],
   };
+  const save = (): void => {
+    if (next && !report.dryRun) writeState(next);
+  };
   if (changes.length === 0) report.ok("Plugins and settings are already in place");
   else {
     await withQuietObsidian(chosen.path, "Changing the plugins of this vault", report, async () => {
       for (const change of changes) {
-        await report.change(change.text, change.run);
-        if (next && !report.dryRun) writeState(next);
+        await report.change(change.text, () => change.run(save));
+        save();
       }
     });
   }
@@ -272,13 +277,14 @@ function finish(state: InstallState, current: InstalledVersion, previous: Instal
 }
 
 async function recoverInterruptedUpdate(state: InstallState, report: Reporter, seconds: number): Promise<InstallState> {
-  const { from } = state.pendingUpdate!;
+  const { from, worked } = state.pendingUpdate!;
   if (report.dryRun) {
     report.note("An update was interrupted. The real run first puts the previous version back.");
     return state;
   }
-  await switchTo(state, from, seconds);
-  report.ok(`An update was interrupted: version ${from.version} is back and checked`);
+  // A version that already failed before the update must not block the update that repairs it.
+  await switchTo(state, from, seconds, worked !== false);
+  report.ok(`An update was interrupted: version ${from.version} is back${worked === false ? "" : " and checked"}`);
   return finish(state, from, state.previous?.directory === from.directory ? undefined : state.previous);
 }
 
@@ -333,7 +339,7 @@ export async function update(options: SetupOptions): Promise<number> {
 /** Moves to another version, or comes back on its own when the check fails. */
 async function change(state: InstallState, next: InstalledVersion, worked: boolean, seconds: number, report: Reporter): Promise<"done" | "undone"> {
   const from = state.current;
-  const working: InstallState = { ...state, pendingUpdate: { from } };
+  const working: InstallState = { ...state, pendingUpdate: { from, worked } };
   writeState(working);
   try {
     for (const proof of await switchTo(working, next, seconds)) report.ok(proof);
@@ -374,7 +380,7 @@ export async function rollback(options: SetupOptions): Promise<number> {
   if (state.pendingUpdate) await recoverInterruptedUpdate(state, report, options.waitSeconds);
   else {
     await waitForVault(state.vault, options.waitSeconds, report);
-    if ((await change(state, target, true, options.waitSeconds, report)) === "undone") {
+    if ((await change(state, target, false, options.waitSeconds, report)) === "undone") {
       report.result("ROLLED_BACK", `Version ${target.version} does not pass the check either: version ${state.current.version} stays in place.`);
       return EXIT.rolledBack;
     }
@@ -387,6 +393,7 @@ export async function uninstall(options: SetupOptions): Promise<number> {
   const report = new Reporter(options.dryRun === true);
   const state = requireState();
   report.title("Uninstall");
+  let replacedPlugins = false;
   for (const record of state.vaults.filter((vault) => fs.existsSync(vault.path))) {
     const names = record.enabled.join(", ") || "none";
     // Vaults that are not open need no reload; the open one is reloaded by its own command.
@@ -394,22 +401,21 @@ export async function uninstall(options: SetupOptions): Promise<number> {
     if (obsidian.obsidianIsRunning() && !isOpen && !report.dryRun) throw obsidian.quitRequired("Removing the plugins");
     await report.change(`In ${record.path}: disable what setup enabled (${names}), delete the plugin folders it created, put Local REST API settings back`, async () => {
       const settings = isOpen ? readRest(record.path) : undefined;
-      setEnabledPlugins(record.path, enabledPlugins(record.path).filter((id) => !record.enabled.includes(id)));
+      editEnabledPlugins(record.path, (current) => current.filter((id) => !record.enabled.includes(id)));
       const writeBridge = path.join(pluginDirectory(record.path, WRITE_BRIDGE), "data.json");
-      if (!record.created.includes(WRITE_BRIDGE) && state.writeMode === "guarded" && fs.existsSync(writeBridge)) {
-        editFile(writeBridge, backupsDirectory(), (text) => setJson(setJson(text, writeBridge, ["allowWrites"], false), writeBridge, ["allowNoteCreates"], false));
-      }
-      if (!record.created.includes(LOCAL_REST_ID) && record.localRestBefore) {
-        const file = localRestSettingsFile(record.path);
-        editFile(file, undefined, (text) =>
-          Object.entries(record.localRestBefore!).reduce((next, [key, value]) => setJson(next, file, [key], value ?? undefined), text),
-        );
-      }
+      const restore = (file: string, before: Record<string, unknown> | undefined): void => {
+        if (!before || !fs.existsSync(file)) return;
+        editFile(file, undefined, (text) => Object.entries(before).reduce((next, [key, value]) => setJson(next, file, [key], value ?? undefined), text));
+      };
+      if (!record.created.includes(WRITE_BRIDGE)) restore(writeBridge, record.writesBefore);
+      if (!record.created.includes(LOCAL_REST_ID)) restore(localRestSettingsFile(record.path), record.localRestBefore);
       if (settings) await reloadWith(settings);
+      replacedPlugins ||= BRIDGES.some((id) => !record.created.includes(id) && fs.existsSync(pluginDirectory(record.path, id)));
       for (const id of record.created) fs.rmSync(pluginDirectory(record.path, id), { recursive: true, force: true });
       record.enabled = [];
       record.created = [];
       delete record.localRestBefore;
+      delete record.writesBefore;
       writeState(state);
     });
   }
@@ -422,6 +428,13 @@ export async function uninstall(options: SetupOptions): Promise<number> {
   }
   await report.change(`Stop the server and delete ${installRoot()}`, async () => {
     await stopBackend(state.backendPort);
+    const replaced = path.join(installRoot(), "bridge-backups");
+    if (replacedPlugins && fs.existsSync(replaced)) {
+      // The only copy of the plugin files a manual installation had.
+      const kept = path.join(stateBase(), PACKAGE_NAME, `bridge-backups-${Date.now()}`);
+      fs.renameSync(replaced, kept);
+      report.note(`Plugins that were there before setup keep their new version. Their old files are in ${kept}.`);
+    }
     try {
       fs.rmSync(installRoot(), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     } catch {

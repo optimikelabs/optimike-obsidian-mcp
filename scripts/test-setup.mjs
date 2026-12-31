@@ -188,3 +188,110 @@ test("a session opened before an update starts the current server, with the sett
     return serverEnvironment({ vault: ${JSON.stringify(vault)}, writeMode: "readonly", backendPort: 3199 }).MCP_WRITE_MODE;`);
   assert.equal(mode, "readonly");
 });
+
+const manifests = (vault) => {
+  const plugins = path.join(vault, ".obsidian", "plugins");
+  for (const [id, version] of [["obsidian-local-rest-api", "5.6.0"], ["obsidian-atomic-write-bridge", "0.10.0"]]) {
+    fs.mkdirSync(path.join(plugins, id), { recursive: true });
+    fs.writeFileSync(path.join(plugins, id, "manifest.json"), JSON.stringify({ id, version }));
+  }
+  return plugins;
+};
+const emptyPackage = (home) => {
+  const bundle = path.join(home, "paquet", "bridge-bundle", "bridge-bundle.json");
+  fs.mkdirSync(path.dirname(bundle), { recursive: true });
+  fs.writeFileSync(bundle, '{"bundle":{"version":"0","sourceCommit":"0"},"bridges":[]}');
+  return path.join(home, "paquet");
+};
+const pluginsModule = JSON.stringify(new URL(`file:///${path.join(root, "dist", "setup", "plugins.js").replaceAll("\\", "/").replace(/^\//u, "")}`).href);
+
+test("a manual Codex entry stops setup in every TOML spelling, before anything changes", (t) => {
+  for (const text of [
+    '[mcp_servers]\noptimike-obsidian = { command = "mine" }\n',
+    '[mcp_servers]\noptimike-obsidian.command = "mine"\n',
+    'mcp_servers.optimike-obsidian.command = "mine"\n',
+    '["mcp_servers"."optimike-obsidian"]\ncommand = "mine"\n',
+    '[mcp_servers.optimike-obsidian-mcp-stdio]\ncommand = "node"\n',
+  ]) {
+    const { home, env, codex } = profile(t);
+    fs.writeFileSync(codex, text);
+    const before = snapshot(home);
+    assert.equal(result(run(env, "setup", "--vault", "1")), "EXISTING_ENTRY", text);
+    assert.deepEqual(snapshot(home), before);
+  }
+});
+
+test("another program's write during the flush is kept, and a full disk leaves no copy", (t) => {
+  const { home, env, claude } = profile(t);
+  fs.writeFileSync(claude, '{"projects":{"/a":{"mcpServers":{}}}}');
+  const original = fs.readFileSync(claude, "utf8");
+  const file = JSON.stringify(claude);
+  const outcome = inProfile(env, `
+    const target = { id: "claude-code", file: ${file} }; const records = []; const flush = fs.default.fsyncSync; let once = true;
+    await clients.connectClient(target, server, records, false, report); clients.disconnectClient(records[0]);
+    const back = fs.readFileSync(${file}, "utf8");
+    fs.default.fsyncSync = (handle) => { flush(handle); if (once) { once = false; fs.writeFileSync(${file}, '{"theirs":1}'); } };
+    files.editFile(${file}, undefined, (text) => files.setJson(text, ${file}, ["ours"], 1));
+    const both = JSON.parse(fs.readFileSync(${file}, "utf8"));
+    fs.default.fsyncSync = () => { throw Object.assign(new Error("full"), { code: "ENOSPC" }); };
+    let stop; try { files.editFile(${file}, undefined, () => "{}"); } catch (error) { stop = error.code; }
+    return { back, both, stop };`);
+  assert.deepEqual(outcome, { back: original, both: { theirs: 1, ours: 1 }, stop: "ENOSPC" });
+  assert.deepEqual(fs.readdirSync(home).filter((name) => name.includes(".optimike-")), []);
+});
+
+test("uninstall gives a manual installation its write switches back and keeps its old plugin files", (t) => {
+  const { home, vault, env } = profile(t);
+  const plugins = manifests(vault);
+  const switches = path.join(plugins, "obsidian-atomic-write-bridge", "data.json");
+  const enabled = path.join(vault, ".obsidian", "community-plugins.json");
+  fs.writeFileSync(switches, '{"allowWrites":true}');
+  const saved = inProfile(env, `
+    const { planVault } = await import(${pluginsModule}); const installed = paths.installRoot();
+    const record = { path: ${JSON.stringify(vault)}, practice: false, enabled: [], created: [] }; const seen = [];
+    const changes = await planVault(${JSON.stringify(emptyPackage(home))}, record, true);
+    fs.writeFileSync(${JSON.stringify(enabled)}, '["calendar","later"]');
+    for (const change of changes) await change.run(() => seen.push(fs.readFileSync(${JSON.stringify(enabled)}, "utf8").includes("bases")));
+    fs.mkdirSync(path.join(installed, "bridge-backups"), { recursive: true }); fs.writeFileSync(path.join(installed, "bridge-backups", "old.js"), "old");
+    fs.writeFileSync(path.join(installed, "install.json"), JSON.stringify({ schemaVersion: 1, stateBase: "", current: { version: "0", directory: "x" }, vault: record.path, writeMode: "guarded", backendPort: 3198, vaults: [record], clients: [] }));
+    return { seen, on: JSON.parse(fs.readFileSync(${JSON.stringify(switches)}, "utf8")) };`);
+  assert.deepEqual(saved.on, { allowWrites: true, allowNoteCreates: true });
+  assert.deepEqual(saved.seen, [false, false, true], "the record is saved before each change");
+  assert.ok(JSON.parse(fs.readFileSync(enabled, "utf8")).includes("later"), "a plugin enabled meanwhile stays enabled");
+  assert.equal(result(run(env, "uninstall")), "UNINSTALLED");
+  assert.deepEqual(JSON.parse(fs.readFileSync(switches, "utf8")), { allowWrites: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(enabled, "utf8")), ["calendar", "later"]);
+  assert.ok(snapshot(home).some((line) => /bridge-backups-\d+.old\.js /u.test(line)));
+});
+
+test("one run at a time, and a lock left by a dead run does not block", (t) => {
+  const { home, vault, env } = profile(t);
+  const state = path.join(env.LOCALAPPDATA, "optimike-obsidian-mcp");
+  fs.mkdirSync(state, { recursive: true });
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+  fs.writeFileSync(path.join(state, "setup.lock"), String(process.pid));
+  assert.equal(result(run(env, "setup")), "ALREADY_RUNNING");
+  fs.writeFileSync(path.join(state, "setup.lock"), String(dead));
+  assert.equal(result(run(env, "setup")), "CHOOSE_VAULT");
+  const lock = path.join(manifests(vault), ".optimike-bridge-install.lock");
+  fs.writeFileSync(lock, JSON.stringify({ schemaVersion: 1, transactionId: "11111111-1111-4111-8111-111111111111", pid: dead, startedAt: new Date().toISOString() }));
+  inProfile(env, `const { installBridges } = await import(${pluginsModule}); await installBridges(${JSON.stringify(emptyPackage(home))}, ${JSON.stringify(vault)});`);
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test("a port held on every address is not free, and Homebrew's node@22 gets its stable path", (t) => {
+  const { home, env } = profile(t);
+  const node = path.join(fs.realpathSync(home), "Cellar", "node@22", "22.20.0", "bin", "node");
+  fs.mkdirSync(path.dirname(node), { recursive: true });
+  fs.writeFileSync(node, "");
+  fs.mkdirSync(path.join(home, "opt"));
+  fs.symlinkSync(path.join(home, "Cellar", "node@22", "22.20.0"), path.join(home, "opt", "node@22"), "junction");
+  const outcome = inProfile(env, `
+    const net = await import("node:net"); const { portIsFree } = await import(${pluginsModule.replace("plugins.js", "ports.js")});
+    const other = net.createServer(); await new Promise((resolve) => other.listen(0, "0.0.0.0", resolve));
+    const free = await portIsFree(other.address().port); other.close();
+    Object.defineProperty(process, "execPath", { value: ${JSON.stringify(node)} });
+    return { free, node: paths.stableNodePath() };`);
+  assert.equal(outcome.free, false);
+  if (process.platform !== "win32") assert.equal(outcome.node, path.join(fs.realpathSync(home), "opt", "node@22", "bin", "node"));
+});

@@ -79,11 +79,12 @@ export function onPath(command: string): string | undefined {
 
 /**
  * The path written in the AI configurations must survive a Node update:
- * Homebrew keeps a stable link beside its versioned directory.
+ * Homebrew keeps a stable link beside its versioned directory, also for node@22 and the like.
  */
 export function stableNodePath(): string {
   const running = fs.realpathSync(process.execPath);
-  for (const candidate of ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]) {
+  const keg = /^(.*)\/Cellar\/([^/]+)\//u.exec(running);
+  for (const candidate of ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node", ...(keg ? [`${keg[1]}/opt/${keg[2]}/bin/node`] : [])]) {
     try {
       if (process.platform !== "win32" && fs.realpathSync(candidate) === running) return candidate;
     } catch {

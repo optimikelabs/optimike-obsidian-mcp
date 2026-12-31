@@ -33,13 +33,17 @@ const END = `# <<< ${SERVER_NAME}`;
 const escaped = (text: string): string => text.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 const MANAGED = new RegExp(`\\r?\\n?${escaped(START)}[\\s\\S]*?${escaped(END)}(?:\\r?\\n)?`, "u");
 
+/**
+ * Every TOML spelling of our key, and the name the README gave until 4.1.0.
+ * A second definition of one table would stop Codex from starting.
+ */
+const CODEX_ENTRY = new RegExp(`(?:^|[\\s.\\["'{,])${SERVER_NAME}(?:-mcp-stdio)?["']?\\s*[=.\\]]`, "u");
+
 /** Our block goes at the very end: every existing byte stays where it was. */
 export function addCodexBlock(text: string, file: string, server: ServerCommand): string {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const rest = removeCodexBlock(text);
-  if (new RegExp(`^\\s*\\[\\s*mcp_servers\\s*\\.\\s*["']?${SERVER_NAME}["']?\\s*[\\].]`, "mu").test(rest)) {
-    throw existingEntry(file);
-  }
+  if (CODEX_ENTRY.test(rest.replaceAll(/^\s*#.*$/gmu, ""))) throw existingEntry(file);
   if (/^\s*mcp_servers\s*=/mu.test(rest)) {
     throw new SetupStop(
       "CONFIG_UNSUPPORTED",
@@ -71,7 +75,7 @@ export function removeCodexBlock(text: string): string {
 function existingEntry(file: string): SetupStop {
   return new SetupStop(
     "EXISTING_ENTRY",
-    `${file} already has a server named ${SERVER_NAME} that this installer did not write. It was left untouched.`,
+    `${file} already has a server named ${SERVER_NAME} (or ${SERVER_NAME}-mcp-stdio) that this installer did not write. It was left untouched.`,
     "Tell the user it probably comes from a manual installation. For a JSON file, with their agreement, run the same command with --replace: the old entry is kept and uninstall puts it back. For Codex, ask them to remove that block first.",
     2,
   );
@@ -79,16 +83,11 @@ function existingEntry(file: string): SetupStop {
 
 const isOurs = (entry: unknown): boolean => JSON.stringify(entry ?? "").includes(JSON.stringify(launcherPath()).slice(1, -1));
 
-export async function connectClient(
-  target: ClientTarget,
-  server: ServerCommand,
-  records: ClientRecord[],
-  replace: boolean,
-  report: Reporter,
-): Promise<void> {
+type ClientEdit = { text: string; edit: (current: string) => string; foreign: boolean };
+
+/** Throws when this configuration cannot be edited. Setup asks before it changes anything. */
+export function planClient(target: ClientTarget, server: ServerCommand, replace: boolean): ClientEdit {
   const text = readIfPresent(target.file)?.toString("utf8") ?? "";
-  let record = records.find((candidate) => candidate.file === target.file);
-  const name = CLIENT_NAMES[target.id]!;
   let edit: (current: string) => string;
   let foreign = false;
   if (target.id === "codex") {
@@ -105,6 +104,20 @@ export async function connectClient(
         ? current
         : setJson(current, target.file, ["mcpServers", SERVER_NAME], value);
   }
+  edit(text);
+  return { text, edit, foreign };
+}
+
+export async function connectClient(
+  target: ClientTarget,
+  server: ServerCommand,
+  records: ClientRecord[],
+  replace: boolean,
+  report: Reporter,
+): Promise<void> {
+  const { text, edit, foreign } = planClient(target, server, replace);
+  let record = records.find((candidate) => candidate.file === target.file);
+  const name = CLIENT_NAMES[target.id]!;
   if (edit(text) === text) {
     // Our own entry, but the record of it was lost: uninstall must still find it.
     if (!record && !report.dryRun) records.push({ ...target, addedFile: false, addedSection: false });
@@ -113,7 +126,7 @@ export async function connectClient(
     await report.change(`Add the server "${SERVER_NAME}" to ${name}: ${target.file} (a backup is kept, nothing else changes)`, () => {
       const { backup } = editFile(target.file, backupsDirectory(), edit);
       if (!record) {
-        record = { ...target, addedFile: text === "", addedSection: target.id !== "codex" && !/"mcpServers"/u.test(text) };
+        record = { ...target, addedFile: text === "", addedSection: target.id !== "codex" && !("mcpServers" in parseJsonObject(text, target.file)) };
         records.push(record);
       }
       if (foreign && backup) record.replacedFrom = backup;

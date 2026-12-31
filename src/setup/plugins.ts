@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { editFile, parseJsonObject, readIfPresent, setJson, sha256, writeAtomic } from "./files.js";
+import { processIsAlive } from "./lock.js";
 import { LOCAL_REST_ID, LOCAL_REST_RELEASE, localRestSettingsFile, pluginDirectory, readLocalRest } from "./localRest.js";
 import { knownVaults, samePath } from "./obsidian.js";
 import { backupsDirectory, installRoot } from "./paths.js";
@@ -15,8 +16,10 @@ const run = promisify(execFile);
 export const WRITE_BRIDGE = "obsidian-atomic-write-bridge";
 const BASES_BRIDGE = "obsidian-bases-bridge";
 const OPERON_BRIDGE = "optimike-operon-bridge";
+export const BRIDGES = [WRITE_BRIDGE, BASES_BRIDGE, OPERON_BRIDGE];
 
-export type Change = { text: string; run: () => Promise<void> | void };
+/** `save` keeps the record on disk before the change it describes: a run cut in between can still be undone. */
+export type Change = { text: string; run: (save?: () => void) => Promise<void> | void };
 
 type Bundle = {
   bundle: { version: string; sourceCommit: string };
@@ -65,12 +68,26 @@ export async function installBridges(packageDirectory: string, vault: string): P
   const backupRoot = path.join(installRoot(), "bridge-backups");
   fs.mkdirSync(pluginRoot, { recursive: true });
   fs.mkdirSync(backupRoot, { recursive: true, mode: 0o700 });
-  const lock = readIfPresent(path.join(pluginRoot, ".optimike-bridge-install.lock"));
+  const lockFile = path.join(pluginRoot, ".optimike-bridge-install.lock");
+  const lock = readIfPresent(lockFile);
   if (lock) {
-    // A run was cut in the middle: its own receipt puts the files back first.
-    const { transactionId } = JSON.parse(lock.toString("utf8")) as { transactionId?: string };
-    const receipt = fs.readdirSync(backupRoot).find((name) => transactionId && name.endsWith(transactionId));
-    if (receipt) await bridgeTool(packageDirectory, ["rollback", "--vault", vault, "--backup", path.join(backupRoot, receipt), CONFIRMED]);
+    let owner: { transactionId?: string; pid?: number } = {};
+    try {
+      owner = JSON.parse(lock.toString("utf8")) as typeof owner;
+    } catch {
+      // Cut while the lock itself was written.
+    }
+    const receipt = fs.readdirSync(backupRoot).find((name) => owner.transactionId && name.endsWith(owner.transactionId));
+    if (receipt && fs.existsSync(path.join(backupRoot, receipt, "state.json"))) {
+      // A run was cut in the middle: its own receipt puts the files back first.
+      await bridgeTool(packageDirectory, ["rollback", "--vault", vault, "--backup", path.join(backupRoot, receipt), CONFIRMED]);
+    } else if (owner.pid ? !processIsAlive(owner.pid) : Date.now() - fs.statSync(lockFile).mtimeMs > 60_000) {
+      // state.json is written once the receipt is complete: without it, no plugin file had been replaced yet.
+      if (owner.transactionId && /^[0-9a-f-]{36}$/u.test(owner.transactionId)) {
+        fs.rmSync(path.join(pluginRoot, `.optimike-bridge-stage-${owner.transactionId}`), { recursive: true, force: true });
+      }
+      fs.rmSync(lockFile, { force: true });
+    }
   }
   await bridgeTool(packageDirectory, [
     "install",
@@ -117,9 +134,11 @@ function compareVersions(left: string, right: string): number {
 
 const enabledFile = (vault: string): string => path.join(vault, ".obsidian", "community-plugins.json");
 
-export function enabledPlugins(vault: string): string[] {
-  const file = enabledFile(vault);
-  const text = readIfPresent(file)?.toString("utf8").replace(/^\uFEFF/u, "").trim();
+export const enabledPlugins = (vault: string): string[] =>
+  parseEnabled(readIfPresent(enabledFile(vault))?.toString("utf8") ?? "", enabledFile(vault));
+
+function parseEnabled(content: string, file: string): string[] {
+  const text = content.replace(/^\uFEFF/u, "").trim();
   if (!text) return [];
   try {
     const list: unknown = JSON.parse(text);
@@ -134,8 +153,13 @@ export function enabledPlugins(vault: string): string[] {
   );
 }
 
-export function setEnabledPlugins(vault: string, list: string[]): void {
-  editFile(enabledFile(vault), backupsDirectory(), () => `${JSON.stringify(list, null, 2)}\n`);
+/** Works on the list as it is now: the user may have changed it since the plan was made. */
+export function editEnabledPlugins(vault: string, edit: (current: string[]) => string[]): void {
+  editFile(enabledFile(vault), backupsDirectory(), (text) => {
+    const current = parseEnabled(text, enabledFile(vault));
+    const next = edit(current);
+    return next.join("\n") === current.join("\n") ? text : `${JSON.stringify(next, null, 2)}\n`;
+  });
 }
 
 /** A port no other known vault uses and nothing listens on. */
@@ -167,9 +191,10 @@ export async function planVault(packageDirectory: string, record: VaultRecord, w
   if (!installedManifest) {
     changes.push({
       text: `Download Local REST API ${LOCAL_REST_RELEASE.version} from its GitHub release, check its SHA-256 and copy it to ${restDirectory}`,
-      run: async () => {
+      run: async (save) => {
         const files = await downloadLocalRest();
         if (!fs.existsSync(restDirectory)) record.created.push(LOCAL_REST_ID);
+        save?.();
         for (const [name, data] of files) writeAtomic(path.join(restDirectory, name), data, 0o644);
       },
     });
@@ -193,10 +218,11 @@ export async function planVault(packageDirectory: string, record: VaultRecord, w
     const values = "port" in settings ? { insecurePort: ports.insecurePort } : ports;
     changes.push({
       text: `Turn on the local HTTP server of Local REST API at 127.0.0.1:${ports.insecurePort} (this computer only) in ${settingsFile}`,
-      run: () => {
+      run: (save) => {
         record.localRestBefore ??= Object.fromEntries(
           ["enableInsecureServer", ...Object.keys(values)].map((key) => [key, settings[key] ?? null]),
         );
+        save?.();
         // No backup copy: this file holds the key, and `localRestBefore` is enough to go back.
         editFile(settingsFile, undefined, (text) => {
           let next = setJson(text, settingsFile, ["enableInsecureServer"], true);
@@ -213,10 +239,11 @@ export async function planVault(packageDirectory: string, record: VaultRecord, w
     const bundle = readBundle(packageDirectory);
     changes.push({
       text: `Copy the plugins of version ${bundle.bundle.version} to ${path.join(vault, ".obsidian", "plugins")}: ${bundle.bridges.map((bridge) => bridge.id).join(", ")}`,
-      run: async () => {
+      run: async (save) => {
         const missing = bundle.bridges.filter((bridge) => !fs.existsSync(pluginDirectory(vault, bridge.id)));
+        record.created.push(...missing.map((bridge) => bridge.id).filter((id) => !record.created.includes(id)));
+        save?.();
         await installBridges(packageDirectory, vault);
-        record.created.push(...missing.map((bridge) => bridge.id));
       },
     });
   }
@@ -227,9 +254,10 @@ export async function planVault(packageDirectory: string, record: VaultRecord, w
   if (added.length > 0) {
     changes.push({
       text: `Enable in this vault: ${added.join(", ")}`,
-      run: () => {
-        setEnabledPlugins(vault, [...enabled, ...added]);
-        record.enabled.push(...added);
+      run: (save) => {
+        record.enabled.push(...added.filter((id) => !record.enabled.includes(id)));
+        save?.();
+        editEnabledPlugins(vault, (current) => [...current, ...added.filter((id) => !current.includes(id))]);
       },
     });
   }
@@ -241,7 +269,9 @@ export async function planVault(packageDirectory: string, record: VaultRecord, w
     if (switches.some((key) => (settings[key] === true) !== writes)) {
       changes.push({
         text: `${writes ? "Allow" : "Forbid"} note edits and note creation in ${file}`,
-        run: () => {
+        run: (save) => {
+          record.writesBefore ??= Object.fromEntries(switches.map((key) => [key, settings[key] ?? null]));
+          save?.();
           editFile(file, backupsDirectory(), (text) => switches.reduce((next, key) => setJson(next, file, [key], writes), text));
         },
       });

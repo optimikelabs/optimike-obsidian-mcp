@@ -16,33 +16,44 @@ export function readIfPresent(file: string): Buffer | undefined {
   }
 }
 
-/** A symlinked configuration (dotfiles repository) stays a symlink. */
+/** A symlinked configuration (dotfiles repository) stays a symlink, even when its target is missing. */
 function writeTarget(file: string): string {
   try {
     return fs.realpathSync(file);
   } catch {
-    return file;
+    try {
+      return path.resolve(path.dirname(file), fs.readlinkSync(file));
+    } catch {
+      return file;
+    }
   }
 }
 
-/** Writes beside the target, flushes, then renames: a reader sees old or new, never half. */
-export function writeAtomic(file: string, data: Buffer | string, mode = 0o600): void {
+/**
+ * Writes beside the target, flushes, then renames: a reader sees old or new, never half.
+ * `unchanged` is asked last: the flush can take long enough for another program to write.
+ */
+export function writeAtomic(file: string, data: Buffer | string, mode = 0o600, unchanged = (): boolean => true): boolean {
   const target = writeTarget(file);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const existing = fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : mode;
   const temporary = `${target}.optimike-${randomUUID()}`;
   const handle = fs.openSync(temporary, "wx", existing);
   try {
-    fs.writeFileSync(handle, data);
-    fs.fsyncSync(handle);
-  } finally {
-    fs.closeSync(handle);
-  }
-  try {
+    try {
+      fs.writeFileSync(handle, data);
+      // The umask may have removed rights the file had.
+      fs.fchmodSync(handle, existing);
+      fs.fsyncSync(handle);
+    } finally {
+      fs.closeSync(handle);
+    }
+    if (!unchanged()) return false;
     renameWithRetry(temporary, target);
-  } catch (error) {
+    return true;
+  } finally {
+    // Full disk, refused rename: never leave a copy of the settings behind.
     fs.rmSync(temporary, { force: true });
-    throw error;
   }
 }
 
@@ -88,11 +99,11 @@ export function editFile(
       backup = path.join(backupDirectory, `${stamp}-${sha256(file).slice(0, 8)}-${path.basename(file)}`);
       fs.writeFileSync(backup, before, { mode: 0o600 });
     }
-    const now = readIfPresent(file);
-    if (before ? now?.equals(before) : now === undefined) {
-      writeAtomic(file, after);
-      return { changed: true, backup };
-    }
+    const unchanged = (): boolean => {
+      const now = readIfPresent(file);
+      return before ? now?.equals(before) === true : now === undefined;
+    };
+    if (writeAtomic(file, after, 0o600, unchanged)) return { changed: true, backup };
   }
   throw new SetupStop(
     "CONFIG_BUSY",
