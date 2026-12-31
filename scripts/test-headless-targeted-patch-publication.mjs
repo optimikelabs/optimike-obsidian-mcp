@@ -475,7 +475,9 @@ try {
         return { ...plan, headlessMarkdown: { ...seal,
           digest: operationDigest({ version: 1, ...seal, binding: plan.bindingFingerprint, result: plan.afterSha256 }) } };
       });
-      await using(root, {}, async instance => {
+      const asked = [];
+      await using(root, { MCP_PROTOCOL_MODE: "dual", MCP_APPLY_CONFIRMATION: "elicit",
+        onElicit: async request => { asked.push(request.params.message); return { action: "accept", content: {} }; } }, async instance => {
         await freshReceipt();
         const replayed = await call(instance, SHAPES[shape].tool + "_plan", { path: relative, idempotencyKey: old.id, ...SHAPES[shape].input });
         for (const answer of [await old.act("status", instance), replayed]) {
@@ -483,7 +485,8 @@ try {
             ["planned", false, "headless_markdown_plan_outdated", false], shape + " " + JSON.stringify(answer));
         }
         const refused = await old.act("apply", instance);
-        assert.deepEqual([refused.outcome, refused.refusal?.mutationMayHaveApplied], ["conflict", false], JSON.stringify(refused));
+        assert.deepEqual([refused.outcome, refused.refusal?.mutationMayHaveApplied, asked.length], ["conflict", false, 0],
+          "nobody is asked to confirm a patch that cannot be applied: " + JSON.stringify(refused));
         sameBytes(await note(relative), before);
         const again = await planned(instance, shape, relative, before);
         assert.equal((await again.act("apply")).outcome, "committed");
@@ -492,7 +495,7 @@ try {
     }
   });
 
-  await check("P13 with a confirmation, a running Sync asks nothing and says to send the same apply again; a changed note is still a changed target", async id => {
+  await check("P13 with a confirmation, a running Sync asks nothing and says to send the same apply again, a stale one names Sync; a changed note is still a changed target", async id => {
     const asked = [];
     await using(await newRoot(id), { MCP_PROTOCOL_MODE: "dual", MCP_APPLY_CONFIRMATION: "elicit",
       onElicit: async request => { asked.push(request.params.message); return { action: "accept", content: {} }; } }, async instance => {
@@ -503,6 +506,15 @@ try {
       assert.deepEqual([reasonOf(waiting), waiting.error?.details?.retryable, waiting.error?.details?.mutationMayHaveApplied, asked.length],
         ["headless_markdown_sync_running_retry", true, false, 0], JSON.stringify(waiting));
       sameBytes(await note(relative), before);
+      const ago = seconds => new Date(Date.now() - seconds * 1_000).toISOString();
+      for (const [label, evidence] of [["pull too old", { lastSuccessfulPull: { startedAt: ago(600), completedAt: ago(599) } }], ["error", { state: "error" }]]) {
+        await freshReceipt(evidence);
+        const blocked = await plan.act("apply");
+        assert.deepEqual([reasonOf(blocked), blocked.error?.details?.mutationMayHaveApplied, asked.length],
+          ["upstream_sync_write_blocked", false, 0], label + " " + JSON.stringify(blocked));
+        assert.equal((await plan.act("status")).applyAllowed, true, label);
+        sameBytes(await note(relative), before);
+      }
       await freshReceipt();
       const applied = await plan.act("apply");
       assert.deepEqual([applied.outcome, asked.length], ["committed", 1], JSON.stringify(applied));

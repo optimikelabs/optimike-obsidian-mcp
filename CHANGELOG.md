@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A text patch could break a character next to the change when a value it was given held half of a surrogate pair (half of an emoji, for example): the other half was written as `U+FFFD`. A text or frontmatter patch with such a value is now refused at the plan (`text_patch_value_not_well_formed`, `frontmatter_value_not_well_formed`).
 - Without Obsidian, a replacement whose date could not be set at the application (a note with a property outside the editable subset, saved just before the plan) answered `outcome_unknown` at every attempt although nothing was written. It is now refused once, with `headless_markdown_seal_dates` and `mutationMayHaveApplied: false`.
+- Without Obsidian and with `MCP_APPLY_CONFIRMATION=elicit`, a text patch apply no longer answers that the note changed when only the Sync evidence is running or stale, and no longer asks to confirm a patch that cannot be applied.
 
 ## [4.1.0] - 2026-12-31
 

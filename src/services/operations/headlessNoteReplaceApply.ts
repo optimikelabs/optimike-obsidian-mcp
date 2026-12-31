@@ -188,6 +188,13 @@ export function headlessSyncRunning(): McpError {
     { reasonCode: SYNC_RUNNING_RETRY, mutationMayHaveApplied: false, retryable: true });
 }
 
+/** The same check when the Sync evidence is stale, in error or no longer the one the seal admits: the note was not
+ * compared, and the plan is left as it is. */
+export function headlessSyncBlocked(): McpError {
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Fresh Sync evidence that admits this plan is required, so the note was not changed. The plan is unchanged: once Sync has completed a new pull, send the same apply again. If it is refused again, plan the change again.",
+    { reasonCode: "upstream_sync_write_blocked", mutationMayHaveApplied: false, retryable: false });
+}
+
 /** Public refusal of a headless replacement or patch receipt, if any. */
 export function headlessNoteReplaceRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure" | "path" | "operationId">) {
   const family = plan.headlessMarkdown?.family;

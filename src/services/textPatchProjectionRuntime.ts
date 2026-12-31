@@ -597,7 +597,8 @@ export class GovernedTextPatchRuntime {
       planDigest: receipt.planDigest,
       target: before.path,
       changes,
-      pending: before.status === "planned",
+      // A plan that apply will refuse (a patch sealed by an earlier version) asks nobody: apply gives the refusal.
+      pending: before.status === "planned" && receipt.applyAllowed,
       beforeStateMatches: () =>
         this.noteRuntime.applyPreflightMatches(childPlanRef),
     };

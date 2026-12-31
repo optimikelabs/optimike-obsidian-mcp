@@ -104,6 +104,7 @@ n’accepte de nouveau que ce même plan.
 | réponse absente, expirée, altérée ou d’un autre plan, ou acceptation sans la capacité déclarée | `apply_confirmation_invalid`, rien n’est écrit |
 | erreur du client, erreur de relais ou délai dépassé | `apply_confirmation_unavailable`, rien n’est écrit |
 | note modifiée depuis le plan | `apply_confirmation_target_changed`, pas de question, rien n’est écrit |
+| sans Obsidian, Sync en cours ou preuve Sync périmée | `headless_markdown_sync_running_retry` ou `upstream_sync_write_blocked`, pas de question, rien n’est écrit |
 
 Les refus sont des erreurs avec `mutationMayHaveApplied: false`, jamais des
 succès. Le plan reste `planned` : l’appliquer de nouveau repose la question.

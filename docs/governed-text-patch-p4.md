@@ -101,6 +101,7 @@ decline or cancel. Because the message names one plan, a host that remembers an
 | missing, expired, tampered or other-plan answer, or an accept without the declared capability | `apply_confirmation_invalid`, nothing written |
 | client error, relay error or timeout | `apply_confirmation_unavailable`, nothing written |
 | note changed since planning | `apply_confirmation_target_changed`, not asked, nothing written |
+| without Obsidian, Sync is running or its evidence is stale | `headless_markdown_sync_running_retry` or `upstream_sync_write_blocked`, not asked, nothing written |
 
 Refusals are errors with `mutationMayHaveApplied: false`, never successes. The
 plan stays `planned`: applying it again asks again. After
