@@ -32,6 +32,7 @@ import {
   type ObsidianNoteReplacePlan,
   type ObsidianNoteReplaceProjection,
 } from "./obsidianNoteReplaceJournal.js";
+import { UNDO_CAPTURE_FAILED, undoCaptureRefusal } from "./undoRecorder.js";
 import {
   resolveModifiedTimeSettlement,
   type ModifiedTimeSettlementEvidence,
@@ -584,6 +585,7 @@ function receipt(
           },
         }
       : {}),
+    ...undoCaptureRefusal(plan),
     backend: {
       kind: plan.headlessMarkdown ? "headless-filesystem" : profile.backendKind,
       bindingFingerprint: plan.bindingFingerprint,
@@ -1298,6 +1300,12 @@ export class ObsidianNoteReplaceOperationAdapter
           NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED,
           executionAttemptId,
         );
+      }
+      if (!casDispatched && error instanceof McpError && error.details?.reasonCode === UNDO_CAPTURE_FAILED) {
+        // An earlier uncertain attempt may have written: this refusal then settles nothing.
+        return recoveredFromUnknown
+          ? this.uncertain(plan, UNDO_CAPTURE_FAILED, executionAttemptId)
+          : this.transitionOrReload(plan, ["applying"], "rejected", UNDO_CAPTURE_FAILED, executionAttemptId);
       }
       const rejected =
         error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN;

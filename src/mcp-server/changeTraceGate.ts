@@ -1,0 +1,106 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { McpServer } from "@modelcontextprotocol/server";
+import { changeTrace, type ChangeTrace } from "../services/operations/changeTrace.js";
+import type { UndoRecorder } from "../services/operations/undoRecorder.js";
+import { normalizeVaultPath } from "../services/vaultInstructions.js";
+import { currentVaultInstructionsCall, isReadOnlyWriteCall, vaultInstructionsToolRole } from "./vaultInstructionsGate.js";
+
+/**
+ * Lists the writes that undo does not cover, so "undo what you just did" never points at an older change.
+ *
+ * The covered writes describe themselves to the recorder with their previous text. This gate adds the connection to
+ * them, and records every other write that ended or may have ended.
+ */
+
+/** Families whose apply keeps its own previous text. */
+const COVERED = new Set(["obsidian_text_patch", "obsidian_frontmatter_patch", "obsidian_note_replace", "obsidian_note_create",
+  "obsidian_note_delete", "obsidian_note_move", "bases_rows_patch"]);
+
+type Callback = (...args: any[]) => any;
+type Payload = Record<string, any>;
+
+function payloadOf(result: any): Payload | undefined {
+  if (result?.structuredContent && typeof result.structuredContent === "object") return result.structuredContent;
+  try {
+    const parsed = JSON.parse(result?.content?.[0]?.text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : undefined;
+  } catch { return undefined; }
+}
+
+/** Every vault path named by the call or its receipt, closest first. */
+function pathsOf(...sources: unknown[]): string[] {
+  const found = new Set<string>();
+  const keys = /^(?:path|file|filePath|targetPath|targetIdentifier|sourcePath|destinationPath|base_id|affectedPaths)$/u;
+  const visit = (value: unknown, depth: number): void => {
+    if (!value || typeof value !== "object" || depth > 4 || found.size >= 50) return;
+    for (const [key, item] of Object.entries(value)) {
+      if (keys.test(key)) for (const one of Array.isArray(item) ? item : [item]) {
+        const normalized = typeof one === "string" ? normalizeVaultPath(one) : undefined;
+        if (normalized) found.add(normalized);
+      } else visit(item, depth + 1);
+    }
+  };
+  for (const source of sources) visit(source, 0);
+  return [...found];
+}
+
+/** Refusals made before any effect. Every other failure may have written. */
+const REFUSED = new Set(["VALIDATION_ERROR", "PARSING_ERROR", "FORBIDDEN", "UNAUTHORIZED", "NOT_FOUND", "CONFLICT", "RATE_LIMITED", "CONFIGURATION_ERROR"]);
+function outcomeOfFailure(error: { code?: unknown; details?: { mutationMayHaveApplied?: unknown } } | undefined): "uncertain" | undefined {
+  const may = error?.details?.mutationMayHaveApplied;
+  return may === true || (may !== false && !REFUSED.has(String(error?.code))) ? "uncertain" : undefined;
+}
+
+/** `undefined`: this call proved it wrote nothing. */
+function outcomeOf(result: any, payload: Payload | undefined): "committed" | "uncertain" | undefined {
+  if (result?.isError === true) return outcomeOfFailure(payload?.error);
+  const outcome = payload?.outcome ?? payload?.receipt?.outcome;
+  if (["conflict", "rejected", "failed", "expired"].includes(outcome)) return undefined;
+  if (outcome === "outcome_unknown") return "uncertain";
+  const phase = payload?.phase ?? payload?.receipt?.phase;
+  return phase === "applying" ? "uncertain" : "committed";
+}
+
+/** A stdio server serves one connection: its process is the connection. */
+const PROCESS = randomUUID();
+/** Undefined when the caller cannot be told apart from another one. */
+export function connectionOf(readerKey: string): string | undefined {
+  if (readerKey === "identity:unverified") return undefined;
+  return createHash("sha256").update(readerKey === "process" ? `process:${PROCESS}` : readerKey).digest("hex");
+}
+
+export function installChangeTraceGate(server: McpServer, recorder: UndoRecorder | undefined,
+  settings: Parameters<typeof currentVaultInstructionsCall>[0] | undefined): void {
+  if (!recorder?.enabled) return;
+  const register = server.registerTool.bind(server) as (...args: any[]) => any;
+  server.registerTool = ((name: string, configuration: unknown, callback: Callback) => {
+    const role = vaultInstructionsToolRole(name);
+    const family = role?.kind === "apply" ? role.family : undefined;
+    // An undo describes itself, step by step, through the writes it launches.
+    if ((role?.kind !== "direct" && !family && name !== "obsidian_undo_apply") || typeof callback !== "function")
+      return register(name, configuration, callback);
+    return register(name, configuration, async (...args: any[]) => {
+      const reader = settings ? currentVaultInstructionsCall(settings, args[1]).reader.key : "process";
+      const connection = connectionOf(reader);
+      const trace: ChangeTrace = { connection, recorded: false };
+      return changeTrace.run(trace, async () => {
+        const params: Payload = args[0] && typeof args[0] === "object" ? args[0] : {};
+        const reads = role?.kind === "direct" && (params.dryRun === true || isReadOnlyWriteCall(name, params));
+        const reference = family && typeof params.planRef === "string" ? params.planRef : undefined;
+        let result: any;
+        try { result = await callback(...args); }
+        catch (error) {
+          if (!reads && !trace.recorded && !(family && COVERED.has(family)) && outcomeOfFailure(error as never))
+            recorder.other(family ?? name, pathsOf(params), "uncertain", reference);
+          throw error;
+        }
+        if (name === "obsidian_undo_apply" || (family && COVERED.has(family)) || trace.recorded) return result;
+        if (reads) return result;
+        const payload = payloadOf(result);
+        const outcome = outcomeOf(result, payload);
+        if (outcome) recorder.other(family ?? name, pathsOf(params, payload), outcome, reference);
+        return result;
+      });
+    });
+  }) as typeof server.registerTool;
+}

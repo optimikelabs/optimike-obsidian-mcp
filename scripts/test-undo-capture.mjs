@@ -1,0 +1,177 @@
+// The previous text is kept before every covered write, and a write that cannot keep it does not happen.
+// Sections can run apart: `writes`, `cuts` (or `cuts before`, `cuts after`), `settings`, `store`.
+import { startServer, sha256, UndoVault } from "./test-support/undo-vault.mjs";
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+const { UndoStore } = await import("../dist/services/operations/undoStore.js");
+
+const vault = await new UndoVault().listen();
+const read = (file, sql, ...args) => { const db = new DatabaseSync(file, { readOnly: true }); try { return db.prepare(sql).all(...args).map((row) => ({ ...row })); } finally { db.close(); } };
+const reset = () => { vault.notes.clear(); vault.before = vault.after = undefined; vault.effects = [];
+  vault.set("Edit.md", "\uFEFF---\r\nstatut: actif\r\n---\r\nancien 🌿\r\nfin sans saut"); vault.set("Move.md", "corps\n"); vault.set("Link.md", "voir [[Move|x]]\n");
+  vault.set("Drop.md", "à supprimer\n"); vault.folders.add("Dossier"); };
+/** One write of each covered kind, with the path it touches. */
+const writes = {
+  text: ["obsidian_text_patch", { path: "Edit.md", operations: [{ op: "replace_literal", search: "ancien", replacement: "nouveau" }] }, "Edit.md"],
+  frontmatter: ["obsidian_frontmatter_patch", { path: "Edit.md", operations: [{ op: "set", key: "statut", value: "clos" }] }, "Edit.md"],
+  replace: ["obsidian_note_replace", { path: "Drop.md", nextContent: "tout neuf\n" }, "Drop.md"],
+  create: ["obsidian_note_create", { path: "Neuve.md", content: "neuve\n" }, "Neuve.md"],
+  move: ["obsidian_note_move", { sourcePath: "Move.md", destinationPath: "Dossier/Move 2.md" }, "Move.md"],
+  delete: ["obsidian_note_delete", { path: "Drop.md" }, "Drop.md"],
+};
+
+const sections = process.argv.slice(2);
+const runs = (section) => sections.length === 0 || sections.includes(section);
+const name = `capture-${process.pid}`;
+let server;
+try {
+  if (runs("writes") || runs("cuts") || runs("settings")) server = await startServer(vault, { name });
+  if (runs("writes")) {
+  // --- Kept texts: exact, before the effect, and settled ------------------------------------------------------------
+  for (const [kind, [family, args]] of Object.entries(writes)) {
+    reset();
+    const before = vault.bytes();
+    let keptBeforeEffect;
+    vault.before = () => { keptBeforeEffect = read(server.undoFile, "SELECT count(*) AS n FROM changes WHERE outcome = 'prepared'")[0].n; };
+    const receipt = await server.write(family, args);
+    assert.equal(receipt.refusal, undefined, kind);
+    assert.equal(keptBeforeEffect, 1, `${kind}: the text is durable before the effect`);
+    const store = new UndoStore(server.undoFile, { retentionDays: 30, maxBytes: 1e9 });
+    const change = store.getChange(receipt.planRef.split(":").at(-1));
+    assert.equal(change.changeRef, receipt.planRef);
+    assert.equal(change.tool, family);
+    assert.equal(change.outcome, "committed", kind);
+    const kept = store.imagePaths(change.operationId);
+    assert.deepEqual(kept.map((image) => image.path), kind === "create" ? [] : kind === "move" ? ["Link.md", "Move.md"] : [args.path]);
+    for (const image of kept) assert.equal(store.imageText(change.operationId, image.path), before[image.path], `${kind}: exact bytes`);
+    store.close();
+  }
+
+  // --- Another program holds the undo file: refused before the effect, then it heals by itself ----------------------
+  for (const [kind, [family, args]] of Object.entries(writes)) {
+    reset();
+    const before = vault.bytes(), key = randomUUID();
+    const planned = await server.call(`${family}_plan`, { ...args, idempotencyKey: key });
+    const holder = new DatabaseSync(server.undoFile);
+    holder.exec("BEGIN IMMEDIATE");
+    const started = Date.now();
+    const receipt = await server.call(`${family}_apply`, { planRef: planned.planRef, idempotencyKey: key });
+    const waited = Date.now() - started;
+    holder.exec("ROLLBACK"); holder.close();
+    assert.equal(receipt.outcome, "rejected", `${kind}: ${JSON.stringify(receipt)}`);
+    assert.equal(receipt.refusal.reasonCode, "undo_capture_failed", kind);
+    assert.equal(receipt.refusal.mutationMayHaveApplied, false);
+    assert.deepEqual(vault.bytes(), before, `${kind}: not one byte written`);
+    assert.deepEqual(vault.effects, [], `${kind}: no effect was requested`);
+    assert.ok(waited < 6000, `${kind}: bounded wait, ${waited} ms`);
+    assert.equal((await server.write(family, args)).refusal, undefined, `${kind}: works again once the file is free`);
+  }
+
+  // --- The disk refuses the kept text (simulated inside SQLite) -------------------------------------------------------
+  reset();
+  const full = new DatabaseSync(server.undoFile);
+  full.exec("CREATE TRIGGER full BEFORE INSERT ON images BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END");
+  for (const kind of ["text", "move", "delete"]) {
+    const [family, args] = writes[kind], before = vault.bytes();
+    const receipt = await server.write(family, args);
+    assert.equal(receipt.refusal?.reasonCode, "undo_capture_failed", kind);
+    assert.deepEqual(vault.bytes(), before, kind);
+  }
+  full.exec("DROP TRIGGER full"); full.close();
+
+  }
+  if (runs("cuts")) {
+  // --- The server is cut just before and just after the effect ------------------------------------------------------
+  for (const when of ["before", "after"]) if (runs("cuts") && (sections.length === 0 || !sections.includes(when === "before" ? "after" : "before"))) for (const kind of ["text", "move", "delete", "create"]) {
+    if (when === "after" && kind === "create") continue;
+    reset();
+    const [family, args, touched] = writes[kind], before = vault.bytes(), key = randomUUID();
+    const planned = await server.call(`${family}_plan`, { ...args, idempotencyKey: key });
+    let cut;
+    const reached = new Promise((resolve) => { vault[when] = async () => { vault[when] = undefined; await server.kill(); resolve(); return when === "before" ? new Promise(() => {}) : "drop"; }; });
+    server.call(`${family}_apply`, { planRef: planned.planRef, idempotencyKey: key }).catch(() => { cut = true; });
+    await reached;
+    if (when === "before") assert.deepEqual(vault.bytes(), before);
+    else assert.notDeepEqual(vault.bytes(), before);
+    const operationId = planned.planRef.split(":").at(-1);
+    assert.equal(read(server.undoFile, "SELECT outcome FROM changes WHERE operation_id = ?", operationId)[0].outcome, "prepared");
+    if (kind !== "create") {
+      const store = new UndoStore(server.undoFile, { retentionDays: 30, maxBytes: 1e9 });
+      assert.equal(store.imageText(operationId, touched), before[touched], `${kind} cut ${when}: the text is on disk`);
+      store.close();
+    }
+    server = await startServer(vault, { name });
+  }
+
+  }
+  if (runs("settings")) {
+  // --- Uncovered writes are listed ------------------------------------------------------------------------------------
+  reset();
+  await server.call("obsidian_update_note", { targetType: "filePath", targetIdentifier: "Directe.md", content: "x", modificationType: "wholeFile", wholeFileMode: "overwrite", createIfNeeded: true });
+  const last = read(server.undoFile, "SELECT * FROM changes ORDER BY seq DESC LIMIT 1")[0];
+  assert.equal(last.kind, "other");
+  assert.equal(last.tool, "obsidian_update_note");
+  assert.deepEqual(JSON.parse(last.other_paths), ["Directe.md"]);
+  assert.equal(last.unavailable_reason, "undo_not_recorded");
+  assert.match(last.connection, /^[a-f0-9]{64}$/u);
+  const listed = read(server.undoFile, "SELECT count(*) AS n FROM changes")[0].n;
+  await server.call("obsidian_manage_tags", { filePath: "Edit.md", operation: "list", tags: [] });
+  await server.call("obsidian_text_patch_plan", { ...writes.text[1], idempotencyKey: randomUUID() });
+  assert.equal(read(server.undoFile, "SELECT count(*) AS n FROM changes")[0].n, listed, "reads and plans are not changes");
+
+  // --- Retention 0: 4.1.0 behaviour, and what was kept is erased -----------------------------------------------------
+  const secret = randomBytes(24).toString("hex");
+  vault.set("Secret.md", `${secret}\n`);
+  await server.write("obsidian_note_replace", { path: "Secret.md", nextContent: "remplacé\n" });
+  const [{ body }] = read(server.undoFile, "SELECT body FROM images WHERE path = 'Secret.md'");
+  const holds = () => ["", "-wal"].some((suffix) => { try { return readFileSync(server.undoFile + suffix).includes(Buffer.from(body)); } catch { return false; } });
+  assert.equal(holds(), true);
+  await server.close();
+  server = await startServer(vault, { name, env: { MCP_OBSIDIAN_UNDO_RETENTION_DAYS: "0" } });
+  reset();
+  for (const [family, args] of [writes.text, writes.move, writes.create]) assert.equal((await server.write(family, args)).outcome, "committed");
+  assert.equal(read(server.undoFile, "SELECT (SELECT count(*) FROM changes) + (SELECT count(*) FROM images) AS n")[0].n, 0);
+  assert.equal(holds(), false, "the erased bytes are gone from the file");
+  assert.equal((await server.client.listTools()).tools.some((tool) => tool.name.startsWith("obsidian_undo")), false);
+
+  }
+  if (runs("store")) {
+  // --- Store: size limit, retention, damaged file --------------------------------------------------------------------
+  const folder = mkdtempSync(path.join(os.tmpdir(), "undo-store-"));
+  try {
+    let now = 1_800_000_000_000;
+    const file = path.join(folder, "store.sqlite"), noise = () => randomBytes(30_000).toString("hex");
+    const change = (operationId) => ({ operationId, changeRef: operationId, kind: "edit", tool: "t", path: "N.md", newPath: null, otherPaths: [], connection: null, client: null,
+      runId: null, runIndex: null, outcome: "committed", binding: null, dateKeys: [], afterUndatedSha256: null, unavailableReason: null });
+    let store = new UndoStore(file, { retentionDays: 30, maxBytes: 80_000, now: () => now });
+    for (const id of ["a", "b", "c", "d"]) store.putChange(change(id), [{ path: "N.md", text: noise(), role: "self" }]);
+    assert.deepEqual([...store.changes()].map((item) => [item.operationId, item.unavailableReason]),
+      [["d", null], ["c", null], ["b", "undo_text_expired"], ["a", "undo_text_expired"]], "the oldest texts leave first and say so");
+    assert.equal(store.imageText("a", "N.md"), undefined);
+    const big = randomBytes(200_000).toString("hex");
+    store.putChange(change("e"), [{ path: "N.md", text: big, role: "self" }]);
+    assert.equal(store.imageText("e", "N.md"), big, "the write in progress always keeps its text");
+    now += 31 * 86_400_000;
+    store.putChange(change("f"), []);
+    assert.deepEqual([...store.changes()].map((item) => item.operationId), ["f"]);
+    store.close();
+    const damaged = new DatabaseSync(file); damaged.exec("PRAGMA wal_checkpoint(TRUNCATE)"); damaged.close();
+    const { writeFileSync, readdirSync } = await import("node:fs");
+    writeFileSync(file, randomBytes(8192));
+    store = new UndoStore(file, { retentionDays: 30, maxBytes: 1e6, now: () => now });
+    store.putChange(change("g"), []);
+    assert.equal(store.getChange("g").operationId, "g", "a damaged file never blocks the writes");
+    assert.ok(readdirSync(folder).some((entry) => entry.includes(".damaged-")), "its bytes are set aside");
+    store.close();
+  } finally { try { rmSync(folder, { recursive: true, force: true }); } catch { /* A failed check left the store open. */ } }
+  }
+  console.log("test-undo-capture: ok");
+} finally {
+  await server?.close().catch(() => {});
+  await vault.close();
+}
+process.exit(process.exitCode ?? 0);

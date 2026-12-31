@@ -306,7 +306,7 @@ export function describeAppliedDates(policy: Pick<FilesystemDatePolicy, "keys">,
 
 /** The content with the frontmatter lines of the managed fields removed
  * (a field's own line and its indented or list continuation lines). */
-function withoutManagedFields(content: string, managed: Set<string>): string {
+export function withoutManagedFields(content: string, managed: Set<string>): string {
   const envelope = frontmatterEnvelope(content);
   if (!envelope) return content;
   let omit = false;

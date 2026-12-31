@@ -129,6 +129,8 @@ export type ObsidianNoteReplaceJournalOptions = {
   sqliteBusyTimeoutMs?: number;
   startupRetryWindowMs?: number;
   startupRetryDelayMs?: number;
+  /** Told once an operation has settled, whichever caller settled it. Must not throw. */
+  onSettled?: (operationId: string, outcome: "committed" | "not_applied" | "uncertain") => void;
 };
 
 export type PendingOperationKind =
@@ -254,6 +256,7 @@ export class ObsidianNoteReplaceJournal {
   private readonly sqliteBusyTimeoutMs: number;
   private readonly startupRetryWindowMs: number;
   private readonly startupRetryDelayMs: number;
+  private readonly onSettled: ObsidianNoteReplaceJournalOptions["onSettled"];
   private readonly executionOwner = { instanceId: randomUUID() };
   private nextPurgeAt = 0;
   private nextExecutionSweepAt = 0;
@@ -265,6 +268,7 @@ export class ObsidianNoteReplaceJournal {
     options: ObsidianNoteReplaceJournalOptions = {},
   ) {
     this.now = options.now ?? Date.now;
+    this.onSettled = options.onSettled;
     this.terminalRetentionMs =
       options.terminalRetentionMs ?? 30 * 24 * 60 * 60 * 1000;
     this.plannedRetentionMs = options.plannedRetentionMs ?? 30 * 24 * 60 * 60 * 1000;
@@ -1029,6 +1033,9 @@ export class ObsidianNoteReplaceJournal {
       this.walCheckpointRequired = true;
       this.checkpointSensitiveFrames();
     }
+    if (next === "committed") this.onSettled?.(operationId, "committed");
+    else if (next === "outcome_unknown") this.onSettled?.(operationId, "uncertain");
+    else if (STABLE_TERMINAL.has(next)) this.onSettled?.(operationId, "not_applied");
     return updated;
   }
 

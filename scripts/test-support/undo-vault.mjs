@@ -1,0 +1,295 @@
+// A disposable vault behind the REST routes the governed note tools use, and an MCP server over it.
+// Links follow Obsidian's rule: rewriting on rename uses the format chosen by `linkFormat`.
+import "./isolated-state.mjs";
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import http from "node:http";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { nativeFormatFixture } from "../fixtures/native-frontmatter-format.mjs";
+import { isolatedStateDirectory, isolatedStateEnv } from "./isolated-state.mjs";
+const { sealNativeMove, nativeGraphDigest } = await import("../../dist/services/nativeNoteMoveContract.js");
+const { sealNoteDelete } = await import("../../dist/services/noteDeleteContract.js");
+const { createPolicyDigest } = await import("../../dist/services/noteCreateContract.js");
+
+export const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+const PREFIX = "/extensions/obsidian-atomic-write-bridge";
+const LINK = /\[\[([^\[\]|#\n]+)((?:#[^\[\]|\n]*)?)((?:\|[^\[\]\n]*)?)\]\]/gu;
+const bare = (note) => note.replace(/\.md$/u, "");
+const refuse = (status, code, reasonCode = code) => { throw Object.assign(new Error(code), { status, code, reasonCode }); };
+
+export class UndoVault {
+  notes = new Map();
+  folders = new Set([""]);
+  trash = [];
+  binding = sha256("undo-fixture-vault");
+  allow = { edit: true, create: true, move: true, delete: true };
+  trashOption = "local";
+  linkFormat = "shortest";
+  bridgeVersion = "0.12.0";
+  /** Date plugin: `{ created, modified }` property names, applied by the plugin after each write. */
+  dates = undefined;
+  tick = 0;
+  receipts = new Map();
+  /** Hooks awaited around each effect: `(route, body) => void`; `drop` in `after` loses the reply. */
+  before = undefined;
+  after = undefined;
+  effects = [];
+  requests = [];
+
+  set(note, content) {
+    this.notes.set(note, content);
+    const parts = note.split("/").slice(0, -1);
+    parts.forEach((_, i) => this.folders.add(parts.slice(0, i + 1).join("/")));
+  }
+  bytes() { return Object.fromEntries([...this.notes].sort()); }
+
+  resolve(target) {
+    const wanted = bare(target.replace(/^\/+/u, "")).toLowerCase();
+    const all = [...this.notes.keys()];
+    return all.find((note) => bare(note).toLowerCase() === wanted) ??
+      all.filter((note) => bare(note).toLowerCase().endsWith("/" + wanted)).sort((a, b) => a.length - b.length || (a < b ? -1 : 1))[0] ?? null;
+  }
+  links(note) { return [...this.notes.get(note).matchAll(LINK)].map(([, target, subpath]) => ({ target, subpath, to: this.resolve(target) })); }
+  backlinks(note) {
+    const found = [];
+    for (const source of this.notes.keys()) {
+      const count = source === note ? 0 : this.links(source).filter((link) => link.to === note).length;
+      if (count) found.push({ sourcePath: source, count });
+    }
+    return found;
+  }
+  semantic(note) {
+    const links = this.links(note), unresolved = new Map();
+    for (const link of links) if (!link.to) unresolved.set(link.target, (unresolved.get(link.target) ?? 0) + 1);
+    return { path: note, sha256: sha256(this.notes.get(note)), backlinks: this.backlinks(note),
+      references: links.map((link) => ({ kind: "link", targetPath: link.to, unresolvedPath: link.to ? null : link.target, subpath: link.subpath,
+        anchor: link.subpath ? "valid:heading" : "not_requested" })),
+      unresolved: [...unresolved].map(([linkText, count]) => ({ linkText, count })) };
+  }
+  neighborhood(source) {
+    const paths = new Set([source, ...this.backlinks(source).map((link) => link.sourcePath), ...this.links(source).map((link) => link.to).filter(Boolean)]);
+    if (paths.size > 17) refuse(400, "move_neighborhood_limit");
+    return [...paths].map((note) => this.semantic(note));
+  }
+  preflightMove(sourcePath, destinationPath) {
+    if (!this.allow.move) refuse(400, "native_moves_disabled");
+    if (!this.notes.has(sourcePath)) refuse(400, "metadata_snapshot_unavailable");
+    if (this.notes.has(destinationPath)) refuse(400, "destination_not_free");
+    if (!this.folders.has(destinationPath.split("/").slice(0, -1).join("/"))) refuse(400, "destination_parent_missing");
+    return sealNativeMove({ bindingFingerprint: sha256(this.binding + "move"), sourcePath, destinationPath, updateLinks: true, notes: this.neighborhood(sourcePath) });
+  }
+  form(note, source) {
+    if (this.linkFormat === "absolute") return bare(note);
+    if (this.linkFormat === "relative") return bare(path.posix.relative(path.posix.dirname(source), note));
+    const name = bare(note.split("/").at(-1));
+    return [...this.notes.keys()].filter((other) => bare(other.split("/").at(-1)).toLowerCase() === name.toLowerCase()).length > 1 ? bare(note) : name;
+  }
+  rename(from, to) {
+    const sources = [...this.notes.keys()].filter((note) => this.links(note).some((link) => link.to === from));
+    const linked = new Map(sources.map((note) => [note, this.links(note).map((link) => link.to === from)]));
+    const content = this.notes.get(from);
+    this.notes.delete(from);
+    this.notes.set(to, content);
+    for (const [source, hits] of linked) {
+      const at = source === from ? to : source;
+      let index = 0;
+      this.notes.set(at, this.notes.get(at).replace(LINK, (all, target, subpath, alias) =>
+        hits[index++] ? `[[${this.form(to, at)}${subpath}${alias}]]` : all));
+    }
+  }
+  stamp(note) {
+    if (!this.dates || !this.notes.has(note)) return;
+    const value = `2026-12-31T10:00:${String(this.tick++ % 60).padStart(2, "0")}`, text = this.notes.get(note), key = this.dates.modified;
+    if (!/^\uFEFF?---\r?\n/u.test(text)) { this.notes.set(note, `---\n${key}: ${value}\n---\n${text}`); return; }
+    this.notes.set(note, new RegExp(`^${key}:`, "mu").test(text) ? text.replace(new RegExp(`^${key}:[^\\r\\n]*`, "mu"), `${key}: ${value}`)
+      : text.replace(/^(\uFEFF?---\r?\n)/u, `$1${key}: ${value}\n`));
+  }
+
+  status() {
+    const createBinding = sha256(this.binding + "create");
+    return { ok: true, contractVersion: 1, plugin: { id: "obsidian-atomic-write-bridge", version: this.bridgeVersion },
+      frontmatterFormat: { contractVersion: 1, supported: true },
+      backend: { kind: "obsidian-vault-process", bindingFingerprint: this.binding, atomicCas: true, writeEnabled: this.allow.edit },
+      limits: { markdownOnly: true },
+      noteCreate: { supported: true, enabled: this.allow.create, exclusiveCreate: true, bindingFingerprint: createBinding, ...(this.oldBridge ? {} : { restore: true }) },
+      nativeNoteMove: { supported: true, enabled: this.allow.move, bindingFingerprint: sha256(this.binding + "move") },
+      noteDelete: { supported: true, enabled: this.allow.delete, bindingFingerprint: sha256(this.binding + "delete") },
+      ...(this.dates ? {
+        protection: { contractVersion: 1, frontmatterDateProperties: { integrations: [{ pluginId: "update-time-on-edit", modifiedPropertyName: this.dates.modified,
+          ...(this.dates.created ? { createdPropertyName: this.dates.created } : {}) }] } },
+        settlement: { contractVersion: 1, modifiedTimeFrontmatter: { integrations: [{ pluginId: "update-time-on-edit", propertyName: this.dates.modified,
+          settlementObservationDelayMs: 50 }], utcOffsetMinutes: 0 } } } : {}) };
+  }
+
+  async effect(route, body, work) {
+    await this.before?.(route, body);
+    const result = work();
+    this.effects.push({ route, body });
+    if (await this.after?.(route, body) === "drop") return "drop";
+    return result;
+  }
+
+  async route(method, url, body) {
+    const route = url.pathname.startsWith(PREFIX) ? url.pathname.slice(PREFIX.length) : undefined;
+    if (route) this.requests.push(route);
+    if (route === "/status") return this.status();
+    if (route === "/frontmatter/format") return nativeFormatFixture(this.binding).inspectFrontmatterFormat(body.yaml);
+    if (route === "/notes/read") {
+      const content = this.notes.get(body.path);
+      if (content === undefined) refuse(404, "note_not_found");
+      return { ok: true, contractVersion: 1, path: body.path, content, sha256: sha256(content), size: Buffer.byteLength(content), bindingFingerprint: this.binding };
+    }
+    if (route === "/notes/cas") return this.effect(route, body, () => {
+      if (!this.allow.edit) refuse(403, "writes_disabled");
+      const content = this.notes.get(body.path);
+      if (content === undefined) refuse(404, "note_not_found");
+      if (sha256(content) !== body.expectedSha256) refuse(409, "hash_conflict");
+      this.notes.set(body.path, body.nextContent);
+      if (this.dates) setTimeout(() => this.stamp(body.path), 10);
+      return { ok: true, contractVersion: 1, path: body.path, beforeSha256: body.expectedSha256, afterSha256: sha256(body.nextContent),
+        size: Buffer.byteLength(body.nextContent), bindingFingerprint: this.binding };
+    });
+    if (route === "/notes/links/resolve") return { ok: true, contractVersion: 1, path: body.path, targets: body.links.map((link) => this.resolve(link)) };
+    if (route === "/note-create/preflight") {
+      if (!this.allow.create) refuse(403, "note_create_disabled");
+      if (this.notes.has(body.path)) refuse(409, "note_create_target_exists");
+      if (!this.folders.has(body.path.split("/").slice(0, -1).join("/"))) refuse(500, "note_create_failed");
+      const fields = this.dates && !body.restore ? [{ pluginId: "update-time-on-edit", propertyName: this.dates.modified, role: "modified", delayMs: 50 }] : [];
+      const policy = { version: 1, utcOffsetMinutes: 0, fields };
+      return { contractVersion: 1, path: body.path, bindingFingerprint: sha256(this.binding + "create"), absent: true, enabled: true, policy, policyDigest: createPolicyDigest(policy) };
+    }
+    if (route === "/note-create/inspect") {
+      const content = this.notes.get(body.path);
+      return { contractVersion: 1, path: body.path, bindingFingerprint: sha256(this.binding + "create"),
+        ...(content === undefined ? { exists: false } : { exists: true, content, sha256: sha256(content) }) };
+    }
+    if (route === "/note-create/apply") return this.effect(route, body, () => {
+      const common = { contractVersion: 1, operationId: body.operationId, path: body.path, bindingFingerprint: body.bindingFingerprint,
+        policyDigest: body.policyDigest, contentSha256: body.contentSha256 };
+      if (!this.allow.create || this.notes.has(body.path)) return { ...common, outcome: "conflict", reason: "create_precondition_failed" };
+      this.set(body.path, body.content);
+      if (this.dates) setTimeout(() => this.stamp(body.path), 10);
+      return { ...common, outcome: "created", reason: "exclusive_create_fsynced" };
+    });
+    if (route === "/note-delete/preflight") {
+      if (!this.allow.delete) refuse(400, "note_deletes_disabled", "note_delete_disabled");
+      const content = this.notes.get(body.path);
+      if (content === undefined) refuse(400, "note_not_found");
+      try {
+        return sealNoteDelete({ bindingFingerprint: sha256(this.binding + "delete"), path: body.path, sha256: sha256(content), byteLength: Buffer.byteLength(content),
+          backlinks: this.backlinks(body.path), acknowledgeBacklinks: body.acknowledgeBacklinks, trashOption: this.trashOption });
+      } catch (error) { refuse(400, error.message); }
+    }
+    if (route === "/note-delete/apply" || route === "/native-note-move/apply") return this.effect(route, body, () => {
+      const move = route.startsWith("/native"), common = { contractVersion: 1, operationId: body.operationId, bindingFingerprint: body.bindingFingerprint,
+        preconditionDigest: body.preconditionDigest, replayAllowed: false };
+      const seal = () => move ? this.preflightMove(body.sourcePath, body.destinationPath)
+        : sealNoteDelete({ bindingFingerprint: body.bindingFingerprint, path: body.path, sha256: sha256(this.notes.get(body.path)),
+          byteLength: Buffer.byteLength(this.notes.get(body.path)), backlinks: this.backlinks(body.path), acknowledgeBacklinks: true, trashOption: this.trashOption });
+      let plan;
+      try { plan = seal(); } catch { /* below */ }
+      if (!plan || (move && plan.preconditionDigest !== body.preconditionDigest) || (!move && !this.allow.delete)) {
+        const refused = move ? { ...common, outcome: "conflict", reason: "precondition_changed", graphPostflight: "indeterminate", scope: "sealed_neighborhood_only" }
+          : { ...common, outcome: "conflict", reason: "precondition_changed", trashOption: this.trashOption, trashPostflight: "indeterminate" };
+        this.receipts.set(body.operationId, refused);
+        return refused;
+      }
+      let result;
+      if (move) {
+        this.rename(body.sourcePath, body.destinationPath);
+        result = { ...common, outcome: "committed", reason: "native_rename_returned", afterSha256: sha256(this.notes.get(body.destinationPath)),
+          graphPostflight: "verified", observedGraphDigest: plan.expectedGraphDigest, scope: "sealed_neighborhood_only" };
+      } else {
+        this.trash.push({ path: body.path, content: this.notes.get(body.path) });
+        this.notes.delete(body.path);
+        result = { ...common, outcome: "committed", reason: "native_trash_returned", trashOption: this.trashOption, trashPostflight: this.trashOption === "local" ? "verified" : "path_absent_only" };
+      }
+      this.receipts.set(body.operationId, result);
+      return result;
+    });
+    if (route === "/native-note-move/preflight") return this.preflightMove(body.sourcePath, body.destinationPath);
+    if (route === "/note-delete/status" || route === "/native-note-move/status") {
+      const known = this.receipts.get(body.operationId);
+      if (known) return known;
+      const common = { contractVersion: 1, operationId: body.operationId, preconditionDigest: body.preconditionDigest, outcome: "outcome_unknown",
+        reason: "backend_receipt_unavailable", replayAllowed: false };
+      return route.startsWith("/native") ? { ...common, bindingFingerprint: sha256(this.binding + "move"), graphPostflight: "indeterminate", scope: "sealed_neighborhood_only" }
+        : { ...common, bindingFingerprint: sha256(this.binding + "delete"), trashOption: this.trashOption, trashPostflight: "indeterminate" };
+    }
+    if (url.pathname === "/") return { service: "Obsidian Local REST API", authenticated: true, versions: { obsidian: "fixture", self: "5.0.2" } };
+    if (url.pathname.startsWith("/vault/")) {
+      const name = decodeURIComponent(url.pathname.slice("/vault/".length));
+      if (method === "GET" && (name === "" || name.endsWith("/"))) {
+        const folder = name.replace(/\/$/u, "");
+        if (!this.folders.has(folder)) refuse(404, "not_found");
+        return { files: [...this.notes.keys()].filter((note) => note.split("/").slice(0, -1).join("/") === folder).map((note) => note.split("/").at(-1)) };
+      }
+      if (method === "GET") {
+        if (!this.notes.has(name)) refuse(404, "not_found");
+        return { raw: this.notes.get(name), note: name };
+      }
+      if (method === "PUT") { this.set(name, body); this.effects.push({ route: "PUT", body: name }); return null; }
+      if (method === "POST") { this.set(name, (this.notes.get(name) ?? "") + body); this.effects.push({ route: "POST", body: name }); return null; }
+    }
+    refuse(404, "fixture_not_found");
+  }
+
+  async listen() {
+    this.server = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const text = Buffer.concat(chunks).toString("utf8");
+      const send = (status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
+      try {
+        const json = /json/u.test(req.headers["content-type"] ?? "");
+        const result = await this.route(req.method, new URL(req.url, "http://127.0.0.1"), text && json ? JSON.parse(text) : text);
+        if (result === "drop") return req.socket.destroy();
+        if (result === null) { res.writeHead(204); return res.end(); }
+        if (result.raw !== undefined && !/note\+json/u.test(req.headers.accept ?? "")) {
+          res.writeHead(200, { "content-type": "text/markdown; charset=utf-8" });
+          return res.end(Buffer.from(result.raw, "utf8"));
+        }
+        return send(200, result.raw === undefined ? result
+          : { content: result.raw, frontmatter: {}, path: result.note, stat: { ctime: 1, mtime: 1, size: Buffer.byteLength(result.raw) }, tags: [] });
+      } catch (error) {
+        send(error.status ?? 500, { ok: false, contractVersion: 1, error: { code: error.code ?? "fixture_error", reasonCode: error.reasonCode, message: error.message } });
+      }
+    });
+    await new Promise((resolve) => this.server.listen(0, "127.0.0.1", resolve));
+    this.url = `http://127.0.0.1:${this.server.address().port}`;
+    return this;
+  }
+  async close() { this.server.closeAllConnections(); await new Promise((resolve) => this.server.close(resolve)); }
+}
+
+/** One stdio server on the vault. `kill()` cuts it without warning; the same `name` reuses its files. */
+export async function startServer(vault, { name = "undo", env = {}, entry = path.resolve("dist/index.js") } = {}) {
+  const journal = path.join(isolatedStateDirectory, `${name}.sqlite`);
+  const transport = new StdioClientTransport({ command: process.execPath, args: [entry], stderr: "pipe", env: {
+    ...isolatedStateEnv(), PATH: process.env.PATH, SystemRoot: process.env.SystemRoot ?? "", OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: vault.url,
+    OBSIDIAN_VERIFY_SSL: "false", OBSIDIAN_ENABLE_CACHE: "false", OBSIDIAN_RUNTIME_MODE: "live", MCP_TRANSPORT_TYPE: "stdio", MCP_WRITE_MODE: "full",
+    MCP_TOOL_PROFILE: "full", MCP_LOG_LEVEL: "error", MCP_OBSIDIAN_NOTE_REPLACE_JOURNAL_PATH: journal, ...env } });
+  let stderr = "";
+  transport.stderr?.on("data", (chunk) => { stderr += chunk; });
+  const client = new Client({ name: "undo-test", version: "1.0.0" });
+  await client.connect(transport);
+  const call = async (tool, args) => {
+    const result = await client.callTool({ name: tool, arguments: args });
+    const text = result.content?.[0]?.text ?? "";
+    let value;
+    try { value = JSON.parse(text); } catch { value = { text }; }
+    return Object.assign(value, { isError: result.isError === true });
+  };
+  /** Plan then apply; returns the final receipt and its planRef. */
+  const write = async (family, args, key = randomUUID()) => {
+    const planned = await call(`${family}_plan`, { ...args, idempotencyKey: key });
+    assert.equal(planned.isError, false, `${family}_plan: ${JSON.stringify(planned)}`);
+    const receipt = await call(`${family}_apply`, { planRef: planned.planRef, idempotencyKey: key });
+    return Object.assign(receipt, { planRef: planned.planRef, key });
+  };
+  return { client, call, write, journal, undoFile: path.join(isolatedStateDirectory, `${name}-undo.sqlite`), pid: transport.pid, stderr: () => stderr,
+    close: () => client.close(),
+    async kill() { const gone = new Promise((resolve) => { transport.onclose = resolve; }); process.kill(transport.pid, "SIGKILL"); await gone; } };
+}

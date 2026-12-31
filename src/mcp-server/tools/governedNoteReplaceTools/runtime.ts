@@ -79,6 +79,8 @@ import { NOTE_CREATE_PREFIX } from "../../../services/noteCreateContract.js";
 import { NATIVE_MOVE_PREFIX } from "../../../services/nativeNoteMoveContract.js";
 import type { EffectFenceResolveRequest } from "../../../services/obsidianRestAPI/types.js";
 import type { OperationReceipt } from "../../../services/operations/contract.js";
+import { UndoCapture, UndoRecorder } from "../../../services/operations/undoRecorder.js";
+import { textSha256 } from "../../../services/operations/undoStore.js";
 import {
   assertWriteAllowed,
   type WriteOperation,
@@ -98,7 +100,15 @@ type CallContext =
       callerExpectedBeforeSha256?: string;
       atomicWriteStatus?: unknown;
     }
-  | { kind: "apply" | "recover"; path: string; requireNativeFormat?: boolean; atomicWriteStatus?: unknown };
+  | { kind: "apply" | "recover"; path: string; requireNativeFormat?: boolean; atomicWriteStatus?: unknown; plan: ObsidianNoteReplacePlan };
+
+/** Public tool family and reference of the plans of this journal, by projection. */
+const CHANGE_FAMILIES: Readonly<Record<string, readonly [tool: string, prefix: string]>> = {
+  "obsidian.note.replace": ["obsidian_note_replace", PLAN_REF_PREFIX],
+  "obsidian.frontmatter.patch": ["obsidian_frontmatter_patch", "obsidian-frontmatter-patch:v1:"],
+  "obsidian.text.patch": ["obsidian_text_patch", "obsidian-text-patch:v1:"],
+  "obsidian.base.rows.patch": ["bases_rows_patch", "obsidian-base-rows-patch:v1:"],
+};
 
 type FrontmatterRecord = Record<string, unknown>;
 
@@ -397,7 +407,26 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
   private readonly callContext = new AsyncLocalStorage<CallContext>();
   private readonly preparationFences = new WeakMap<object, { key: string; attempt: string }>();
 
-  constructor(private readonly delegate: AtomicWriteBackend, private readonly journal: ObsidianNoteReplaceJournal) {}
+  constructor(private readonly delegate: AtomicWriteBackend, private readonly journal: ObsidianNoteReplaceJournal,
+    private readonly recorder?: UndoRecorder) {}
+
+  /** Date properties a plugin rewrites by itself, as the Bridge reports them now. */
+  static dateKeys(status: Awaited<ReturnType<AtomicWriteBackend["status"]>>): string[] {
+    return [...new Set((status.protection?.frontmatterDateProperties.integrations ?? []).flatMap((item) =>
+      [item.createdPropertyName, item.modifiedPropertyName, item.viewedPropertyName].filter((key): key is string => !!key)))];
+  }
+
+  /** The last step before the effect: the text just read and checked is the text about to be replaced. */
+  private keepPreviousText(plan: ObsidianNoteReplacePlan, current: PlanningRead, status: unknown): void {
+    if (!this.recorder?.enabled) return;
+    if (textSha256(current.content) !== plan.beforeSha256)
+      throw new McpError(BaseErrorCode.CONFLICT, "The note changed after the sealed plan was admitted.");
+    const [tool, prefix] = CHANGE_FAMILIES[plan.projection?.kind ?? "obsidian.note.replace"] ?? CHANGE_FAMILIES["obsidian.note.replace"];
+    this.recorder.prepare({ operationId: plan.operationId, changeRef: prefix + plan.operationId, kind: "edit", tool, path: plan.path,
+      bindingFingerprint: plan.bindingFingerprint, afterText: plan.nextContent,
+      dateKeys: current.dateManagement?.managed === false ? [] : GovernedAtomicWriteBackend.dateKeys(status as never),
+    }, [{ path: plan.path, text: current.content, role: "self" }]);
+  }
 
   get headlessPlanner() { return this.delegate instanceof HeadlessMarkdownPlanner ? this.delegate : undefined; }
 
@@ -765,6 +794,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
         ),
         current.dateManagement?.managed === false ? undefined : effectiveAtomicWriteDateProtection(context.atomicWriteStatus),
       );
+      this.keepPreviousText(context.plan, current, context.atomicWriteStatus);
     } catch (error) {
       throw markAtomicWritePreDispatchError(error);
     }
@@ -853,16 +883,19 @@ export class GovernedNoteReplaceRuntime {
     noteCreateBackend?: NoteCreateBackend,
     noteDeleteBackend?: NoteDeleteBackend,
     fileCreateBackends: readonly VaultFileCreateBackend[] = [],
+    readonly undoRecorder?: UndoRecorder,
   ) {
-    this.noteCreate = noteCreateBackend ? new NoteCreateOperationAdapter(noteCreateBackend, journal, undefined, undefined, backend.headlessPlanner) : undefined;
+    const undo = undoRecorder && new UndoCapture(undoRecorder, (path) => backend.read({ contractVersion: 1, path }),
+      async () => GovernedAtomicWriteBackend.dateKeys(await backend.status()));
+    this.noteCreate = noteCreateBackend ? new NoteCreateOperationAdapter(noteCreateBackend, journal, undefined, undefined, backend.headlessPlanner, undefined, undo) : undefined;
     const fileCreate = (kind: "base" | "canvas") => {
       const found = fileCreateBackends.find((item) => item.kind === kind);
       return found ? new VaultFileCreateOperationAdapter(found, journal) : undefined;
     };
     this.baseCreate = fileCreate("base");
     this.canvasCreate = fileCreate("canvas");
-    this.noteDelete = noteDeleteBackend ? new NoteDeleteOperationAdapter(noteDeleteBackend, journal) : undefined;
-    this.nativeMove = nativeMoveBackend ? new NativeNoteMoveOperationAdapter(nativeMoveBackend, journal) : undefined;
+    this.noteDelete = noteDeleteBackend ? new NoteDeleteOperationAdapter(noteDeleteBackend, journal, undefined, undo) : undefined;
+    this.nativeMove = nativeMoveBackend ? new NativeNoteMoveOperationAdapter(nativeMoveBackend, journal, undefined, undo) : undefined;
     const profiles = this.closureProfiles(noteCreateBackend, fileCreateBackends);
     this.unsettledObserver = new UnsettledOperationObserver(journal, () => backend.status(),
       new Map(profiles.map((profile) => [profile.operationKind, profile])));
@@ -1125,7 +1158,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     if (plan.status === "planned") {
       assertCurrentWritePolicy("apply", plan.path, plan.nextContent);
     }
-    const operation = this.backend.withContext({ kind: "apply", path: plan.path, requireNativeFormat: !!plan.frontmatterFormat }, () =>
+    const operation = this.backend.withContext({ kind: "apply", path: plan.path, requireNativeFormat: !!plan.frontmatterFormat, plan }, () =>
       this.adapter.apply(reference, idempotencyKey, completionMode),
     );
     return this.refreshCacheAfterCommit(plan, operation, true);
@@ -1242,7 +1275,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     if (plan.status === "outcome_unknown") {
       assertCurrentWritePolicy("recover", plan.path, plan.nextContent);
     }
-    const operation = this.backend.withContext({ kind: "recover", path: plan.path, requireNativeFormat: !!plan.frontmatterFormat }, () =>
+    const operation = this.backend.withContext({ kind: "recover", path: plan.path, requireNativeFormat: !!plan.frontmatterFormat, plan }, () =>
       this.adapter.recover(reference, idempotencyKey, completionMode),
     );
     return this.refreshCacheAfterCommit(plan, operation, true);
@@ -1263,6 +1296,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     clearInterval(this.leaseHeartbeat);
     this.unsettledObserver.stop();
     this.journal.close();
+    this.undoRecorder?.close();
   }
 
   private required(reference: string): ObsidianNoteReplacePlan {
@@ -1375,13 +1409,18 @@ export function createGovernedNoteReplaceRuntime(
     }
   }
 
+  // Without Obsidian nothing can be undone yet, so no text is kept.
+  const undoRecorder = planner ? undefined : new UndoRecorder(config.obsidianUndoPath,
+    { retentionDays: config.obsidianUndoRetentionDays, maxBytes: config.obsidianUndoMaxBytes });
   const journal = new ObsidianNoteReplaceJournal(
     journalPath,
-    { executionLeaseMs: config.obsidianNoteReplaceExecutionLeaseMs, plannedRetentionMs: config.obsidianPlannedRetentionMs },
+    { executionLeaseMs: config.obsidianNoteReplaceExecutionLeaseMs, plannedRetentionMs: config.obsidianPlannedRetentionMs,
+      onSettled: (operationId, outcome) => undoRecorder?.settled(operationId, outcome) },
   );
   const backend = new GovernedAtomicWriteBackend(
     planner ?? new RestAtomicWriteBackend(obsidianService!),
     journal,
+    undoRecorder,
   );
   const adapter = new ObsidianNoteReplaceOperationAdapter(
     backend,
@@ -1405,6 +1444,7 @@ export function createGovernedNoteReplaceRuntime(
     obsidianService ? new RestNoteCreateBackend(obsidianService) : families.includes("note-create") ? planner : undefined,
     obsidianService ? new RestNoteDeleteBackend(obsidianService) : undefined,
     obsidianService ? [new RestVaultFileCreateBackend(obsidianService, "base"), new RestVaultFileCreateBackend(obsidianService, "canvas")] : [],
+    undoRecorder,
   );
 
   // The application lifecycle closes the runtime explicitly. This synchronous

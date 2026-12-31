@@ -1,0 +1,129 @@
+import { randomUUID } from "node:crypto";
+import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { logger } from "../../utils/internal/logger.js";
+import { requestContextService } from "../../utils/internal/requestContext.js";
+import { NOTE_CREATE_MAX_BYTES } from "../noteCreateContract.js";
+import { changeTrace, runTrace } from "./changeTrace.js";
+import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
+import type { ChangeImage, ChangeOutcome, ChangeRecorder, PreparedChange, UndoReasonCode } from "./undoContract.js";
+import { textSha256, UndoStore, type UndoStoreOptions } from "./undoStore.js";
+import { withoutDates } from "./undoText.js";
+
+export const UNDO_CAPTURE_FAILED = "undo_capture_failed" as const;
+const CAPTURE_MESSAGE = "The previous text could not be kept for undo, so nothing was written. Check the free disk space and whether another program holds the undo file, then plan again with a new idempotencyKey. Setting MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0 switches undo off.";
+
+/** The refusal shown in the receipt of a write stopped because its previous text could not be kept. */
+export function undoCaptureRefusal(plan: Pick<ObsidianNoteReplacePlan, "status" | "failure">) {
+  return plan.status === "rejected" && plan.failure === UNDO_CAPTURE_FAILED
+    ? { refusal: { reasonCode: UNDO_CAPTURE_FAILED, message: CAPTURE_MESSAGE, mutationMayHaveApplied: false as const } } : {};
+}
+
+/** Keeps the replaced texts. The store is opened again after a failure, so a passing problem heals by itself. */
+export class UndoRecorder implements ChangeRecorder {
+  private opened: UndoStore | undefined;
+  private closed = false;
+  readonly enabled: boolean;
+
+  constructor(private readonly file: string, private readonly options: UndoStoreOptions,
+    private readonly denied: (path: string) => boolean = () => false) {
+    this.enabled = options.retentionDays > 0;
+    // Erase what the settings no longer allow to keep, even if nothing is written today.
+    try { this.store.forget(this.denied); } catch (error) { this.warn("undoStoreOpen", error); }
+  }
+
+  get store(): UndoStore {
+    if (this.closed) throw new Error("The undo store is closed.");
+    return this.opened ??= new UndoStore(this.file, this.options);
+  }
+
+  isDenied(path: string): boolean { return this.denied(path); }
+
+  prepare(change: PreparedChange, images: readonly ChangeImage[]): void {
+    if (!this.enabled) return;
+    const trace = changeTrace.getStore(), run = runTrace.getStore();
+    try {
+      this.store.putChange({
+        operationId: change.operationId, changeRef: change.changeRef, kind: change.kind, tool: change.tool,
+        path: change.path, newPath: change.newPath ?? null, otherPaths: [], connection: trace?.connection ?? null, client: null,
+        runId: run?.runId ?? null, runIndex: run?.index ?? null, outcome: "prepared", binding: change.bindingFingerprint,
+        dateKeys: [...change.dateKeys],
+        afterUndatedSha256: change.afterText === undefined ? null : textSha256(withoutDates(change.afterText, change.dateKeys)),
+        unavailableReason: change.unavailableReason ?? null,
+      }, images.filter((image) => !this.denied(image.path)));
+    } catch (error) {
+      this.warn("undoCapture", error);
+      throw new McpError(BaseErrorCode.FORBIDDEN, CAPTURE_MESSAGE, { reasonCode: UNDO_CAPTURE_FAILED, mutationMayHaveApplied: false });
+    }
+    if (trace) trace.recorded = true;
+  }
+
+  settled(operationId: string, outcome: Exclude<ChangeOutcome, "prepared">): void {
+    if (!this.enabled || this.closed) return;
+    try { this.store.setOutcome(operationId, outcome); } catch (error) { this.warn("undoSettled", error); }
+  }
+
+  /** `reference`: the `planRef` of a governed write; the same operation is listed once. */
+  other(tool: string, paths: readonly string[], outcome: "committed" | "uncertain", reference?: string): void {
+    if (!this.enabled || this.closed) return;
+    try {
+      this.store.putOther({
+        operationId: reference ?? randomUUID(), changeRef: reference ?? null, kind: "other", tool, path: null, newPath: null,
+        otherPaths: paths.filter((path) => !this.denied(path)).slice(0, 50), connection: changeTrace.getStore()?.connection ?? null,
+        client: null, runId: null, runIndex: null, outcome, binding: null, dateKeys: [], afterUndatedSha256: null,
+        unavailableReason: "undo_not_recorded",
+      });
+    } catch (error) { this.warn("undoOther", error); }
+  }
+
+  close(): void {
+    this.closed = true;
+    this.opened?.close();
+  }
+
+  private warn(operation: string, error: unknown): void {
+    // SQLite messages carry no note text; the path of the file is not logged.
+    logger.warning(`Undo bookkeeping failed: ${error instanceof Error ? error.name : "error"} ${(error as { errcode?: number })?.errcode ?? ""}`.trim(),
+      requestContextService.createRequestContext({ operation }));
+  }
+}
+
+export type CapturedNote = { path: string; content: string; sha256: string };
+/** `undefined`: go on. Otherwise the write must stop before its effect, with this journal outcome and reason. */
+export type CaptureRefusal = { outcome: "rejected" | "conflict"; reason: string } | undefined;
+
+/** What the creation, move and deletion adapters call just before their effect. */
+export class UndoCapture {
+  constructor(private readonly recorder: ChangeRecorder, private readonly read: (path: string) => Promise<CapturedNote>,
+    private readonly dateKeys: () => Promise<readonly string[]>) {}
+
+  get enabled(): boolean { return this.recorder.enabled; }
+  tooLarge(byteLength: number): UndoReasonCode | undefined {
+    return this.enabled && byteLength > NOTE_CREATE_MAX_BYTES ? "undo_note_too_large" : undefined;
+  }
+
+  async before(row: ObsidianNoteReplacePlan, change: Pick<PreparedChange, "kind" | "changeRef" | "tool" | "newPath" | "afterText">,
+    sealed: ReadonlyArray<{ path: string; sha256: string; byteLength?: number }>): Promise<CaptureRefusal> {
+    if (!this.enabled) return undefined;
+    try {
+      const unavailableReason = change.kind === "delete" ? this.tooLarge(sealed[0].byteLength ?? 0) : undefined;
+      const images: ChangeImage[] = [];
+      if (!unavailableReason) {
+        for (let at = 0; at < sealed.length; at += 4) {
+          const notes = await Promise.all(sealed.slice(at, at + 4).map(({ path }) => this.read(path)));
+          for (const [index, note] of notes.entries()) {
+            const expected = sealed[at + index];
+            // What is kept must be exactly what the sealed operation is about to replace.
+            if (note.path !== expected.path || textSha256(note.content) !== expected.sha256)
+              return { outcome: "conflict", reason: "note_changed_before_effect" };
+            images.push({ path: note.path, text: note.content, role: note.path === row.path ? "self" : "neighbour" });
+          }
+        }
+      }
+      this.recorder.prepare({ operationId: row.operationId, path: row.path, bindingFingerprint: row.bindingFingerprint,
+        dateKeys: await this.dateKeys(), ...change, ...(unavailableReason ? { unavailableReason } : {}) }, images);
+      return undefined;
+    } catch {
+      return { outcome: "rejected", reason: UNDO_CAPTURE_FAILED };
+    }
+  }
+}

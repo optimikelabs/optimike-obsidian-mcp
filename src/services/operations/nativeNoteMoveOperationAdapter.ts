@@ -12,6 +12,7 @@ import {
   type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
 import { effectFenceEpoch } from "./obsidianNoteReplaceOperationAdapter.js";
+import { undoCaptureRefusal, type UndoCapture } from "./undoRecorder.js";
 
 const KIND = "obsidian.note.move";
 const KEY_PREFIX = "optimike:projection:v1:native-move:";
@@ -69,6 +70,7 @@ export class NativeNoteMoveOperationAdapter {
     private readonly authorize: (phase: "plan" | "apply", sourcePath: string) => void = (phase, sourcePath) =>
       assertWriteAllowed({ operation: phase === "plan" ? "obsidian_note_move_plan" : "obsidian_note_move_apply",
         action: phase, target: sourcePath, targetType: "filePath", destructive: true }),
+    private readonly undo?: UndoCapture,
   ) {}
 
   private sealed(row: ObsidianNoteReplacePlan): NativeMovePreflight {
@@ -164,6 +166,9 @@ export class NativeNoteMoveOperationAdapter {
     try {
       this.authorize("apply", row.path);
       const plan = this.sealed(row);
+      const refused = await this.undo?.before(row, { kind: "move", changeRef: NATIVE_MOVE_PREFIX + row.operationId, tool: "obsidian_note_move",
+        newPath: plan.destinationPath }, plan.notes);
+      if (refused) return this.receipt(this.journal.transition(row.operationId, ["applying"], refused.outcome, refused.reason, attemptId));
       // Durable effect-fence token before the request exists; a stale owner stops here.
       const fenceEpoch = this.backend.bridgeStatus ? effectFenceEpoch(await this.backend.bridgeStatus()) : undefined;
       try { row = this.journal.recordEffectAttempt(row.operationId, attemptId, fenceEpoch); }
@@ -226,6 +231,7 @@ export class NativeNoteMoveOperationAdapter {
       scope: "sealed_neighborhood_only", updateLinks: sealed.updateLinks,
       affectedPaths: sealed.notes.map(note => note.path),
       limitations: ["no_global_graph_transaction", "native_rename_is_not_source_content_CAS", "backend_acknowledgements_are_process_local"],
+      ...undoCaptureRefusal(row),
       applyAllowed: row.status === "planned", recoveryAllowed: false,
       nextAction: row.status === "planned" ? "apply" : ["applying", "outcome_unknown"].includes(row.status) ? "status" : "none",
       admittedAt: row.createdAt, updatedAt: row.updatedAt,

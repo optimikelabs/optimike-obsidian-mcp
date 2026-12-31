@@ -112,6 +112,7 @@ import {
   installVaultInstructionsGate,
   vaultInstructionsServerText,
 } from "./vaultInstructionsGate.js";
+import { installChangeTraceGate } from "./changeTraceGate.js";
 import { defaultVaultInstructionsRuntime } from "./vaultInstructionsRuntime.js";
 import { mcpSchema } from "./mcpSchema.js";
 
@@ -1902,6 +1903,7 @@ async function createMcpServerInstance(
     ...(publicationSession && { publicationSession: true }),
   });
   installVaultInstructionsGate(server, vaultInstructions);
+  installChangeTraceGate(server, governedNoteReplaceRuntime?.undoRecorder, vaultInstructions?.settings);
 
   try {
     logger.debug(

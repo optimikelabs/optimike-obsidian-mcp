@@ -16,6 +16,7 @@ import { normalizeDateKey, receiptDateRewrite } from "./filesystemDatePolicy.js"
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { effectFenceEpoch, type AtomicWriteBackend, type SettlementCompletionMode } from "./obsidianNoteReplaceOperationAdapter.js";
 import { ObsidianNoteReplaceJournal, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
+import { undoCaptureRefusal, type UndoCapture } from "./undoRecorder.js";
 
 /** Newly created user-authored frontmatter is a change from the empty document.
  * Parse YAML, including quoted and merged keys, instead of a regex key scan.
@@ -86,6 +87,7 @@ export class NoteCreateOperationAdapter {
     private readonly headlessPlanner?: HeadlessMarkdownPlanner,
     private readonly sleep: (milliseconds: number) => Promise<void> =
       milliseconds => new Promise<void>(resolve => setTimeout(resolve, milliseconds)),
+    private readonly undo?: UndoCapture,
   ) {}
   get planningOnly() { return Boolean(this.headlessPlanner); }
   get publishable() { return this.planningOnly && configuredHeadlessMarkdownPublications().includes("note-create"); }
@@ -210,6 +212,9 @@ export class NoteCreateOperationAdapter {
     try {
       const plan = this.sealed(row);
       this.authorize("apply", row.path, row.nextContent);
+      const refused = await this.undo?.before(row, { kind: "create", changeRef: NOTE_CREATE_PREFIX + row.operationId, tool: "obsidian_note_create",
+        afterText: row.nextContent }, []);
+      if (refused) return this.receipt(this.journal.transition(row.operationId, ["applying"], refused.outcome, refused.reason, attempt));
       // Durable effect-fence token before the request exists; a stale owner stops here.
       const fenceEpoch = effectFenceEpoch(await this.backend.status());
       row = this.journal.recordEffectAttempt(row.operationId, attempt, fenceEpoch);
@@ -306,7 +311,7 @@ export class NoteCreateOperationAdapter {
     // Same contract as the other governed writes: a pending settlement names when status can decide it.
     const checkAt = postflight === "pending" && row.settlementObservationStartedAtEpochMs !== undefined
       ? row.settlementObservationStartedAtEpochMs + observationDelay(plan) : undefined;
-    const refusal = headlessNoteCreateRefusal(row);
+    const refusal = headlessNoteCreateRefusal(row) ?? undoCaptureRefusal(row).refusal;
     const applyAllowed = row.status === "planned" && (!row.headlessMarkdown || headlessMarkdownPublishable(row.headlessMarkdown));
     return { contractVersion: 1, operationKind: KIND, operationId: row.operationId, planRef: NOTE_CREATE_PREFIX + row.operationId,
       planDigest: row.requestDigest, path: row.path, phase: row.status === "planned" ? "planned" : row.status === "applying" ? "applying" : "terminal",

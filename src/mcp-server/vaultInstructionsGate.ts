@@ -329,6 +329,10 @@ function directTargets(
   }
 }
 
+/** A direct write tool called in one of its reading or checking forms. */
+export const isReadOnlyWriteCall = (name: string, params: Record<string, any>): boolean =>
+  directTargets(name, params, {} as VaultInstructionsRuntime)?.kind === "read";
+
 type ToolRole =
   | { kind: "read-proof" }
   | { kind: "plan"; family: string }
