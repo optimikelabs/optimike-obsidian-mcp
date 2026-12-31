@@ -10,6 +10,30 @@ const PIECE = 8 * 1024;
 const TEXT_CHECKBOX = /\n[ \t>]*(?:[-*+]|\d+[.)])[ \t]+\[[^\r\n]\][^\n]*/gu;
 
 /**
+ * Whether a checkbox of this piece could be anything but a task. Reading the
+ * lines costs far less than parsing them, and plain task lists stop here.
+ * A numbered line that does not start at 1 is text when it follows a text line.
+ */
+function needsParser(piece: string): boolean {
+  if (/[`~<]|(?:^|\n)[ >]*(?: {4}|\t)/u.test(piece)) return true;
+  if (!/(?:^|\n)[ >]*\d+[.)][ \t]+\[/u.test(piece)) return false;
+  // True when a number at the start of the next line opens an item, whatever it is.
+  let opens = true;
+  for (const line of piece.split("\n")) {
+    const item = /^([ >]*)(?:[-*+]|(\d+)[.)])[ \t]+(\[)?/u.exec(line);
+    if (!item) {
+      opens = /^\s*$/u.test(line);
+      continue;
+    }
+    const [, indent, number, checkbox] = item;
+    const isItem = number === undefined || number === "1" || (opens && indent === "");
+    if (!isItem && checkbox) return true;
+    opens = isItem && indent === "";
+  }
+  return false;
+}
+
+/**
  * Code and HTML, as CommonMark reads them, and checkbox lines that are only
  * paragraph text (`texts`). The parser slows down much faster than the note
  * grows, so a long note is read in pieces: a heading at the start of a line
@@ -17,12 +41,17 @@ const TEXT_CHECKBOX = /\n[ \t>]*(?:[-*+]|\d+[.)])[ \t]+\[[^\r\n]\][^\n]*/gu;
  */
 function markdownSpans(body: string): { spans: Span[]; texts: Span[] } {
   const spans: Span[] = [], texts: Span[] = [];
-  if (!/[`~<]|(?:^|\n)[ >]*(?: {4}|\t|\d+[.)][ \t]+\[)/u.test(body)) return { spans, texts };
   let start = 0, size = PIECE;
   while (start < body.length) {
     const heading = body.slice(start + size).search(/\n#{1,6}[ \t]/u);
     const end = heading === -1 ? body.length : start + size + heading + 1;
-    const piece = body.slice(start, end), root = fromMarkdown(piece), last = root.children.at(-1);
+    const piece = body.slice(start, end);
+    if (!needsParser(piece)) {
+      start = end;
+      size = PIECE;
+      continue;
+    }
+    const root = fromMarkdown(piece), last = root.children.at(-1);
     const isOpen = (last?.type === "code" || last?.type === "html") && last.position!.end.offset! >= piece.trimEnd().length;
     if (isOpen && end < body.length) {
       size = (end - start) * 2;

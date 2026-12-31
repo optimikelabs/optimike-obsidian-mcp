@@ -555,6 +555,15 @@ for (const [before, after] of [
   });
 }
 assert.equal((await tickRefusal("Text\n2. [ ] Sample\n", { text: "Sample" })).reason, "task_not_shown", "only a list that starts at 1 can follow a text line");
+assert.equal((await tickRefusal("Text\n2. more\n3. [ ] Sample\n", { text: "Sample" })).reason, "task_not_shown", "nor can the numbers after it");
+assert.ok((await tick("1. [ ] a\n- [ ] b\n2. [ ] Sample\n", { text: "Sample" })).nextContent.endsWith("2. [x] Sample\n"));
+{
+  // A long numbered list has nothing to hide: parsing it would block the server for many seconds.
+  const note = "1. [ ] Numbered task\n".repeat(25_000) + "2. [ ] Sample\n", started = performance.now();
+  assert.ok((await tick(note, { text: "Sample" })).nextContent.endsWith("2. [x] Sample\n"));
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 4_000, `a 500 KB numbered list took ${Math.round(elapsed)} ms`);
+}
 // These look alike, and are real tasks.
 for (const before of [
   "```code```\n\n", "````\n```\n````\n", "> > ```\n> > x\n> ", "`$$` and `<!--`\n", "<!-- a -->\n", "<details>\n\n",
