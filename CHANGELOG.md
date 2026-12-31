@@ -7,10 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-31
+
+Update the MCP server. The Bridges are unchanged: Atomic Write Bridge 0.11.2, Bases Bridge 1.3.4 and Operon Bridge 0.9.10. See the [English](docs/releases/4.1.0.md) and [French](docs/releases/4.1.0.fr.md) release notes.
+
 ### Added
 
+- `OAUTH_ALLOWED_SUBJECTS` (optional) limits `MCP_AUTH_MODE=oauth` to the accounts you list. Only access tokens whose `sub` is exactly in the list pass; any other account gets `403` on `/mcp`, `/mcp/*`, `/statusz` and `/external-handoff`. Without the variable, nothing changes. A list without an account, or a list in another HTTP mode, stops startup with `oauth_allowed_subjects_invalid`. At each HTTP start in this mode, the log says whether the list is active: `operation: oauthAccountAllowlist`, `enabled: true` or `false`.
 - The Sync heartbeat has a `--server-copy` option, for a vault copy that only the server changes and that syncs both ways. Before each pass it waits for the server's current write, compares the whole copy with the state of obsidian-headless 0.0.14, and refuses to start Sync when one synced file is missing or has the type of the other (file or folder), when more than 5 files changed (`--max-changes`) or more than 50 are new (`--max-new-files`), when a file would replace a version it never received, when two names read as one, when the copy holds a link, or when the conflict strategy is not `conflict`. During the pass it stops `ob` at the first remote deletion. It also stops it at the first conflict that `ob` settles without keeping both versions (`Merge failed`, `Rejected server change`, or the upload of a file that also changed elsewhere since the pass began), and then refuses every pass until the copy is repaired. `--fresh-copy` runs that repair, and refuses unless the vault and the `ob` state are really empty. It counts a pass as successful only after `Fully synced`. After a pass that was cut, it puts `ob` back to where the last complete pass had read the server's announcements, because `ob` can forget a newer version of a note at that point. It refuses to start when it cannot take the exclusive lock of the state of `ob`, or when no complete pass with this option is known for that state: a copy that already synced without it must be repaired once. `--accept-changes` accepts one exact total of changed and new files for one run. Nothing changes without the option. See [Operations](OPERATIONS.md#copy-changed-only-by-the-server).
 - `scripts/notify-save-journal-alerts.mjs --sync-receipt <file>` also tells the owner that the Sync of a server copy was refused for safety, keeps failing, or gives no recent sign, then that it works again. It reads the receipt of `scripts/obsidian-sync-heartbeat.mjs`, with or without `--journal`. Without the option, nothing changes. See [Operations](OPERATIONS.md#being-told-that-sync-is-blocked-or-stopped).
+
+### Fixed
+
+- In OAuth mode without `OAUTH_RESOURCE_URL`, a refusal without an error code now sends `WWW-Authenticate: Bearer realm="mcp"`. It sent `Bearer` alone, but RFC 6750 requires at least one parameter.
+
+### Security
+
+- `js-yaml` 4.3.3 and `ws` 8.23.4 replace versions named in security advisories published on 30 December 2026. (PR #486)
 
 ## [4.0.3] - 2026-12-30
 

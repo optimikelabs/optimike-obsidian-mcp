@@ -284,6 +284,7 @@ OAUTH_ISSUER_URL=https://your-tenant.eu.auth0.com/
 OAUTH_AUDIENCE=https://your-computer.your-tailnet.ts.net/mcp/standard
 OAUTH_RESOURCE_URL=https://your-computer.your-tailnet.ts.net/mcp/standard
 MCP_AUTH_REQUIRED_SCOPES=vault:use
+OAUTH_ALLOWED_SUBJECTS=your-auth0-user-id
 MCP_ALLOWED_ORIGINS=https://claude.ai,https://claude.com,https://chatgpt.com
 MCP_TRUSTED_PROXIES=127.0.0.1/32,::1/128
 MCP_HTTP_CHATGPT_RESULT_COMPAT=auto
@@ -292,6 +293,12 @@ MCP_HTTP_CHATGPT_RESULT_COMPAT=auto
 `OAUTH_ISSUER_URL` ends with a slash; the two addresses below it do not. Keep
 `MCP_HTTP_HOST` on `127.0.0.1`: the server must never listen on your network
 directly.
+
+`OAUTH_ALLOWED_SUBJECTS` is a second lock: even with a valid token, any other account
+is refused. In Auth0, open **User Management → Users**, then your user, and copy its
+whole `user_id`, with the part before `|`. To allow several accounts, separate them
+with commas. Never leave the line empty: the server would not start. The exact rules
+are in [Operations](../OPERATIONS.md#limit-the-server-to-your-accounts).
 
 Start it from the server folder, and leave the window open:
 
@@ -310,6 +317,24 @@ curl -i http://127.0.0.1:3014/mcp/standard
 
 Expect `200`, then `200` with your server address in `resource`, then **`401`**. If
 the last one is not `401`, stop here.
+
+Then check that your account list is active, now and **after every start**. From the
+server folder, in PowerShell:
+
+```powershell
+Select-String -Path logs/combined.log -Pattern oauthAccountAllowlist | Select-Object -Last 1
+```
+
+On macOS and Linux:
+
+```bash
+grep oauthAccountAllowlist logs/combined.log | tail -n 1
+```
+
+The line must say **`"enabled":true`**, with the time of this start in `timestamp`
+(UTC). If it says `false`, or if there is no line, stop here: the server may accept
+every account of your Auth0 tenant. Check `OAUTH_ALLOWED_SUBJECTS` and the path of
+`remote.env`.
 
 ### B4. Open the address
 
@@ -502,6 +527,7 @@ delete the connector and the API in Auth0.
 | Auth0: no connection is enabled for the client                | **Promote Connection to Domain Level** (B2)                                                                                                    |
 | Auth0: access denied, or the client is not authorized         | Default permissions for third-party apps, and `vault:use` on your user (B2)                                                                    |
 | You sign in, then the connector still says 401                | **RFC 9068** profile, the final slash of `OAUTH_ISSUER_URL`, and the same server address in Auth0 and in `remote.env`                           |
+| You sign in, then the connector says 403                      | `OAUTH_ALLOWED_SUBJECTS` must contain the exact `user_id` of the account you signed in with (B3), and `vault:use` must be on that user (B2)    |
 | The sign-in comes back every hour                             | **Allow Offline Access** (B2)                                                                                                                  |
 | `429`                                                         | The limit is 100 requests per 15 minutes. Raise `MCP_HTTP_IDENTITY_RATE_LIMIT_MAX`, for example to `400`                                       |
 | The server does not start                                     | Its message names the setting. `EADDRINUSE` means the port is taken                                                                            |

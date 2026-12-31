@@ -2,7 +2,8 @@
  * @fileoverview Hono middleware for OAuth 2.1 Bearer Token validation.
  *
  * The middleware validates JWT bearer tokens against the configured issuer,
- * audience and JWKS. It retains only verified claims plus the token required by
+ * audience and JWKS, and the account against OAUTH_ALLOWED_SUBJECTS when that
+ * list is set. It retains only verified claims plus the token required by
  * downstream ticket binding. Raw tokens are never logged.
  *
  * @module src/mcp-server/transports/auth/strategies/oauth/oauthMiddleware
@@ -160,6 +161,24 @@ export async function oauthMiddleware(
       throw new McpError(
         BaseErrorCode.UNAUTHORIZED,
         "Invalid token, missing client identifier.",
+      );
+    }
+
+    // Exact match only: a missing, empty or non-string `sub` is never listed.
+    if (
+      config.oauthAllowedSubjects &&
+      !config.oauthAllowedSubjects.includes(payload.sub as string)
+    ) {
+      logger.warning(
+        "Authorization failed: OAuth token account is not allowed.",
+        { ...context, operation: "oauthAccountRejected" },
+      );
+      // No `error` code: the token is valid and no scope is missing. Both
+      // `invalid_token` and `insufficient_scope` make clients sign in again.
+      setOAuthChallenge(c);
+      throw new McpError(
+        BaseErrorCode.FORBIDDEN,
+        "This account is not allowed on this server.",
       );
     }
 

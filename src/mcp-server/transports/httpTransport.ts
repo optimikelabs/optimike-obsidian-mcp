@@ -767,6 +767,15 @@ export async function startHttpTransport(
     ...parentContext,
     component: "HttpTransportSetup",
   });
+  if (config.mcpAuthMode === "oauth") {
+    // Logged here because the logger is not ready when oauthMiddleware loads.
+    // Only `operation` and `enabled` stay readable in the log.
+    logger.info("OAuth account allowlist state.", {
+      ...transportContext,
+      operation: "oauthAccountAllowlist",
+      enabled: config.oauthAllowedSubjects !== undefined,
+    });
+  }
   const liveApiProbe = createLiveApiProbe(_obsidianService);
   const observability = createHttpObservability({
     vaultCacheService: _vaultCacheService,

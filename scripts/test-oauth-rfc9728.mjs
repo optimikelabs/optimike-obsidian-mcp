@@ -268,7 +268,8 @@ assert.equal(
   }),
   'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp", error="insufficient_scope"',
 );
-assert.equal(buildOAuthWwwAuthenticateHeader({}), "Bearer");
+// RFC 6750 section 3: the Bearer scheme carries at least one parameter.
+assert.equal(buildOAuthWwwAuthenticateHeader({}), 'Bearer realm="mcp"');
 assert.equal(
   buildOAuthWwwAuthenticateHeader({ error: "invalid_token" }),
   'Bearer error="invalid_token"',
@@ -385,6 +386,27 @@ assertConfigRejected(
   "loopback http issuer in production when PRM active",
   /oauth_issuer_url_invalid/u,
 );
+
+// OAUTH_ALLOWED_SUBJECTS: a list without an account is never read as "unset",
+// and a list that the active HTTP mode would ignore is refused.
+for (const emptyList of ["", "   ", ",", " ,\n, "]) {
+  assertConfigRejected(
+    { MCP_AUTH_MODE: "oauth", OAUTH_ALLOWED_SUBJECTS: emptyList },
+    `account list without an account: ${JSON.stringify(emptyList)}`,
+    /oauth_allowed_subjects_invalid: .*lists no account/u,
+  );
+}
+for (const mode of ["jwt", undefined]) {
+  assertConfigRejected(
+    {
+      MCP_TRANSPORT_TYPE: "http",
+      MCP_AUTH_MODE: mode,
+      OAUTH_ALLOWED_SUBJECTS: configSentinel,
+    },
+    `account list in HTTP mode ${mode ?? "none"}`,
+    /oauth_allowed_subjects_invalid: .*only when MCP_AUTH_MODE is 'oauth'/u,
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Helpers for live HTTP integration tests
@@ -695,6 +717,17 @@ async function readAllLogs(directory) {
   return chunks.join("\n");
 }
 
+// The startup line that tells an owner whether the account list is active.
+async function accountListStates(instance) {
+  const combined = await readFile(path.join(instance.logDir, "combined.log"), "utf8");
+  return combined
+    .split(/\r?\n/u)
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.operation === "oauthAccountAllowlist")
+    .map((entry) => entry.enabled);
+}
+
 async function waitForPersistedCompletion(instance, requestId, timeoutMs = 15_000) {
   if (!instance.completedRequestIds.has(requestId)) {
     await new Promise((resolve, reject) => {
@@ -735,6 +768,7 @@ let noneServer;
 let oauthServer;
 let oauthNoResourceServer;
 let oauthNoScopesServer;
+let oauthAccountsServer;
 
 try {
   const vaultPath = path.join(sandbox, "vault");
@@ -1027,6 +1061,7 @@ try {
     OAUTH_AUDIENCE: "api://optimike-no-prm",
     OAUTH_JWKS_URI: jwks.jwksUri,
     OAUTH_RESOURCE_URL: undefined,
+    OAUTH_ALLOWED_SUBJECTS: "auth0|Allowed-Account",
   });
   for (const prmPath of [
     "/.well-known/oauth-protected-resource",
@@ -1037,7 +1072,20 @@ try {
   }
   const noPrm401 = await protocolRequest({ baseUrl: oauthNoResourceServer.baseUrl, body: initBody });
   assert.equal(noPrm401.response.status, 401);
-  assert.equal(noPrm401.response.headers.get("www-authenticate"), "Bearer");
+  assert.equal(noPrm401.response.headers.get("www-authenticate"), 'Bearer realm="mcp"');
+  const noPrmOtherAccount = await protocolRequest({
+    baseUrl: oauthNoResourceServer.baseUrl,
+    token: await jwks.sign(
+      { client_id: "oauth-client-1", sub: "auth0|Other-Account", scope: "vault:read" },
+      { issuer, audience: "api://optimike-no-prm" },
+    ),
+    body: initBody,
+  });
+  assert.equal(noPrmOtherAccount.response.status, 403);
+  assert.equal(
+    noPrmOtherAccount.response.headers.get("www-authenticate"),
+    'Bearer realm="mcp"',
+  );
   const noPrmInvalid = await protocolRequest({
     baseUrl: oauthNoResourceServer.baseUrl,
     token: "bad.jwt.value",
@@ -1096,13 +1144,149 @@ try {
     401,
     "normalized issuer must not replace the exact configured issuer",
   );
+  await waitForPersistedCompletion(
+    oauthNoScopesServer,
+    normalizedIssuerStatusz.headers.get("x-request-id"),
+  );
+  assert.deepEqual(await accountListStates(oauthNoScopesServer), [false]);
   await stopServer(oauthNoScopesServer);
   oauthNoScopesServer = undefined;
 
+  // -------------------------------------------------------------------------
+  // 8. OAUTH_ALLOWED_SUBJECTS: only the listed accounts pass, on every route
+  // -------------------------------------------------------------------------
+  const accountsPort = await unusedPort();
+  const accountsResource = `http://127.0.0.1:${accountsPort}/mcp`;
+  const allowedSubjects = [
+    "auth0|Allowed-Account",
+    "https://idp.example.test/users/42?tenant=a;b",
+    "Allowed Account é",
+  ];
+  oauthAccountsServer = await startServer(
+    vaultPath,
+    {
+      MCP_AUTH_MODE: "oauth",
+      OAUTH_ISSUER_URL: issuer,
+      OAUTH_AUDIENCE: accountsResource,
+      OAUTH_JWKS_URI: jwks.jwksUri,
+      OAUTH_RESOURCE_URL: accountsResource,
+      MCP_AUTH_REQUIRED_SCOPES: "vault:read",
+      OAUTH_ALLOWED_SUBJECTS: ` ${allowedSubjects[0]} , ${allowedSubjects[1]}\n${allowedSubjects[2]},`,
+      MCP_LOG_LEVEL: "debug",
+    },
+    { port: accountsPort },
+  );
+  const accountsUrl = oauthAccountsServer.baseUrl;
+  const accountToken = (claims) =>
+    jwks.sign(
+      { client_id: "oauth-client-1", scope: "vault:read", ...claims },
+      { issuer, audience: accountsResource },
+    );
+  const statuszFor = async (claims) =>
+    fetch(new URL("/statusz", accountsUrl), {
+      headers: { Authorization: `Bearer ${await accountToken(claims)}` },
+    });
+
+  for (const sub of allowedSubjects) {
+    const res = await statuszFor({ sub });
+    assert.equal(res.status, 200, `listed account must pass: ${sub}`);
+    const text = await res.text();
+    for (const subject of allowedSubjects) {
+      assert.equal(text.includes(subject), false, "/statusz must not expose the account list");
+    }
+  }
+  const accountChallenge = `Bearer resource_metadata="http://127.0.0.1:${accountsPort}/.well-known/oauth-protected-resource/mcp"`;
+  const assertAccountRefused = async (res, label) => {
+    const text = await res.text();
+    assert.equal(res.status, 403, `${label}: ${text}`);
+    // An `error` code here would make MCP clients start a new sign-in.
+    assert.equal(res.headers.get("www-authenticate"), accountChallenge, label);
+    assert.equal(JSON.parse(text).error.data.applicationCode, "FORBIDDEN", label);
+    for (const subject of [...allowedSubjects, "Other-Account"]) {
+      assert.equal(text.includes(subject), false, `${label}: response must not name an account`);
+    }
+  };
+  for (const [label, claims] of [
+    ["other account", { sub: "auth0|Other-Account" }],
+    ["missing sub", {}],
+    ["empty sub", { sub: "" }],
+    ["numeric sub", { sub: 42 }],
+    ["array sub", { sub: [allowedSubjects[0]] }],
+    ["other case", { sub: allowedSubjects[0].toLowerCase() }],
+    ["prefix", { sub: allowedSubjects[0].slice(0, -1) }],
+    ["outer space", { sub: `${allowedSubjects[0]} ` }],
+    ["decomposed accent", { sub: allowedSubjects[2].normalize("NFD") }],
+    ["other account without the scope", { sub: "auth0|Other-Account", scope: "other:scope" }],
+  ]) {
+    await assertAccountRefused(await statuszFor(claims), label);
+  }
+
+  // Another account of the same client is refused on every route, including on
+  // a session that a listed account opened.
+  const listedToken = await accountToken({ sub: allowedSubjects[0] });
+  const otherToken = await accountToken({ sub: "auth0|Other-Account" });
+  const accountInit = await protocolRequest({
+    baseUrl: accountsUrl,
+    token: listedToken,
+    body: initBody,
+  });
+  assert.equal(accountInit.response.status, 200, accountInit.text);
+  const accountSession = accountInit.response.headers.get("mcp-session-id");
+  assert.ok(accountSession);
+  for (const [method, route, sessionId] of [
+    ["POST", "/mcp"],
+    ["POST", "/mcp", accountSession],
+    ["GET", "/mcp", accountSession],
+    ["DELETE", "/mcp", accountSession],
+    ["POST", "/mcp/standard"],
+    ["POST", "/mcp/full"],
+    ["GET", "/external-handoff"],
+  ]) {
+    const res = await fetch(new URL(route, accountsUrl), {
+      method,
+      headers: {
+        Accept: "application/json, text/event-stream",
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${otherToken}`,
+        ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
+      },
+      ...(method === "POST" ? { body: JSON.stringify(initBody) } : {}),
+    });
+    await assertAccountRefused(res, `${method} ${route}${sessionId ? " on an open session" : ""}`);
+  }
+  const accountStatus = await protocolRequest({
+    baseUrl: accountsUrl,
+    token: listedToken,
+    sessionId: accountSession,
+    body: {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "obsidian_runtime_status", arguments: {} },
+    },
+  });
+  assert.equal(accountStatus.response.status, 200, accountStatus.text);
+  assert.ok(accountStatus.payload?.result?.content?.length, accountStatus.text);
+
+  await waitForPersistedCompletion(
+    oauthAccountsServer,
+    accountStatus.response.headers.get("x-request-id"),
+  );
+  assert.deepEqual(await accountListStates(oauthAccountsServer), [true]);
+  const accountLogs = await readAllLogs(oauthAccountsServer.logDir);
+  assert.match(accountLogs, /"operation":"oauthAccountRejected"/u);
+  for (const sensitive of [...allowedSubjects, "Other-Account", listedToken, otherToken]) {
+    assert.equal(accountLogs.includes(sensitive), false, "logs must not name an account or a token");
+    assert.equal(accountStatus.text.includes(sensitive), false, "runtime status must not name an account");
+  }
+  await stopServer(oauthAccountsServer);
+  oauthAccountsServer = undefined;
+
   console.log(
-    "PASS: RFC 9728 OAuth Protected Resource Metadata, WWW-Authenticate challenges, strict URL validation, RFC 9068 client_id enforcement, JWKS verification, and jwt/none isolation verified",
+    "PASS: RFC 9728 OAuth Protected Resource Metadata, WWW-Authenticate challenges, strict URL validation, RFC 9068 client_id enforcement, JWKS verification, account allowlist, and jwt/none isolation verified",
   );
 } finally {
+  await stopServer(oauthAccountsServer);
   await stopServer(oauthNoScopesServer);
   await stopServer(oauthNoResourceServer);
   await stopServer(oauthServer);
