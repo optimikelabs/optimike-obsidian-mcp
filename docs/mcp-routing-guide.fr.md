@@ -29,7 +29,8 @@ surface complète et d’administration explicite. Voir
 | --------------------------------------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------- |
 | Lire, lister, rechercher, recherche sémantique                              | Profil `standard`                               | Petite surface généraliste avec routage canonique lecture/écriture.     |
 | Workflows Operon ou Markdown Tasks                                          | Profil `tasks`                                  | Contrat Operon complet + outils Markdown compatibles Tasks.             |
-| Authoring Bases, tags ou Canvas                                             | Profil `authoring`                              | Ajoute les surfaces d’authoring sans toute l’administration.            |
+| Filtres, tris, colonnes ou vues d’une Base existante | Profil `standard` | La famille gouvernée `bases_config_patch_*` est dans le profil par défaut. |
+| Nouvelles Bases, lignes de Base, tags ou Canvas                             | Profil `authoring`                              | Ajoute les surfaces d’authoring sans toute l’administration.            |
 | Lire un document explicitement configuré hors du coffre                     | `full` + outils external-roots                  | Les racines externes sont spécialisées et default-deny.                 |
 | Diagnostiquer un move externe planifié sans casser les liens ÉLYSIA         | `full` en stdio local                           | Inventaire, plan durable et reçu redacted ; mutation désactivée.        |
 | Comportement Obsidian complet, commandes, active file, Bases via plugin     | `live` ou `hybrid` avec Obsidian Desktop ouvert | Seul runtime avec sémantique Desktop/plugin.                            |

@@ -59,6 +59,54 @@ let groups = 0;
   assert.ok(proof.changedPaths.includes("views[Tous].groupBy"));
   groups++;
 }
+// A Base written by hand keeps its own layout: only the lines of the changed settings differ.
+{
+  const hand = `# My books
+
+filters: 'file.ext == "md"'   # notes only
+
+
+views:
+-   type: table
+    name: Active   # main
+
+    filters:
+        and:
+            -   'status != "done"'
+    sort:
+        -   property: due   # soonest first
+            direction: ASC
+    columnSize: {note.due: 120}
+
+# do not touch
+-   type: cards
+    name: "Covers"
+    order: [file.name,note.author]
+    image: 'note.cover'`;
+  const patched = hand
+    .replace(`-   'status != "done"'`, `-   'status != "done"'\n            - file.name == "Dune"`)
+    .replace("direction: ASC", "direction: DESC");
+  const edits = [
+    { op: "set_view_key", view: "Active", key: "filters", value: { and: ['status != "done"', 'file.name == "Dune"'] } },
+    { op: "set_view_key", view: "Active", key: "sort", value: [{ property: "due", direction: "DESC" }] },
+  ];
+  for (const eol of ["\n", "\r\n"]) {
+    const { nextYaml, proof } = compileBaseConfigPatch(hand.replaceAll("\n", eol), edits);
+    assert.equal(nextYaml, patched.replaceAll("\n", eol));
+    assert.equal(proof.formattingPreserved, true);
+    assert.equal(proof.commentsDropped, 0);
+  }
+  const added = compileBaseConfigPatch(hand, [{ op: "add_view", view: { type: "list", name: "All" } }]).nextYaml;
+  assert.equal(added, `${hand}\n- type: list\n  name: All`);
+  assert.equal(compileBaseConfigPatch(added, [{ op: "delete_view", view: "All" }]).nextYaml, `${hand}\n`);
+  const renamed = compileBaseConfigPatch(hand, [{ op: "set_view_key", view: "Active", key: "name", value: "Reading" }]).nextYaml;
+  assert.equal(renamed, hand.replace("name: Active", "name: Reading"));
+  const swapped = compileBaseConfigPatch(hand, [{ op: "delete_view", view: "Active" }, { op: "add_view", view: { type: "list", name: "All" } }]).nextYaml;
+  assert.ok(swapped.endsWith(`${hand.slice(hand.indexOf("-   type: cards"))}\n- type: list\n  name: All`), "the view that stays is untouched");
+  // Moving a view is not local: the file is written again, and the proof says so.
+  assert.equal(compileBaseConfigPatch(hand, [{ op: "move_view", view: "Covers", position: 0 }]).proof.formattingPreserved, false);
+  groups++;
+}
 {
   const crlf = BASE.replace(/\n/g, "\r\n");
   const { nextYaml, proof } = compileBaseConfigPatch(crlf, [{ op: "set_formula", name: "taille", expression: "file.size" }]);

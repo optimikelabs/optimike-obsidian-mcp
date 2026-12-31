@@ -187,6 +187,11 @@ for (const profile of ["standard", "authoring"]) {
   }
   assert.ok(!live.includes("obsidian_update_note"));
   assert.ok(!live.includes("obsidian_search_replace"));
+  // The default profile corrects an existing Base; whole-Base replacement stays out of it.
+  for (const role of ["plan", "apply", "status", "recover"]) {
+    assert.ok(live.includes(`bases_config_patch_${role}`), `${profile}/live lost bases_config_patch_${role}`);
+  }
+  assert.ok(!live.includes("bases_upsert_config"));
 }
 
 const fullLiveNames = compileToolProfileNames({

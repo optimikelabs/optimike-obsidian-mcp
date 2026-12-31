@@ -9,6 +9,9 @@ gouvernée d'une Base existante, en entier. Avant elle, seules les formules
 pouvaient changer sans passer par `bases_upsert_config`, la réécriture complète
 que le Bases Bridge refuse tant que l'écriture historique est coupée.
 
+La famille est dans le profil par défaut, `standard`. Pour appliquer un plan, les
+écritures gouvernées de Bases doivent être activées dans les réglages du Bases Bridge.
+
 ## Opérations
 
 Un plan reçoit 1 à 64 opérations ordonnées, selon la
@@ -44,8 +47,12 @@ section retirée passe à la clé suivante ; les commentaires attachés à une e
 supprimée partent avec elle, et la preuve les compte dans `commentsDropped`. Le résultat doit passer
 `obsidian_validate_format` `kind: base` sans erreur. La preuve du reçu indique
 `semantic-identical-outside-authorized-paths`, liste les chemins modifiés et
-signale `formattingPreserved: false` quand le fichier ne se relisait pas à
-l'octet près avant la modification. Un fichier CRLF reste en CRLF. Les ancres,
+donne `formattingPreserved`. Il vaut `true` quand seules les lignes des réglages
+modifiés diffèrent : ailleurs, retraits, guillemets, lignes vides et commentaires
+restent tels quels, même dans une Base écrite à la main. Quand la modification
+n'est pas locale (vue déplacée, ou plusieurs changements de structure à la fois),
+le fichier est réécrit ; la valeur est alors `false`, sauf si le fichier avait
+déjà la mise en forme de l'outil YAML. Un fichier CRLF reste en CRLF. Les ancres,
 alias, tags personnalisés, clés de fusion et fins de ligne mélangées sont refusés.
 
 Apply, status et recover suivent le cycle des formules : même journal, même

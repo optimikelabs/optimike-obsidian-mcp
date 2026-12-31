@@ -24,7 +24,7 @@ Skills already explicitly published to `full` remain visible to `operational` wi
 
 | Profile     | Intended use                                                                | Full live/hybrid surface |
 | ----------- | --------------------------------------------------------------------------- | -----------------------: |
-| `standard`  | General vault reading/search and common governed note/Frontmatter work      |                 32 tools |
+| `standard`  | General vault reading/search, common governed note/Frontmatter work, and governed Base settings (filters, sorts, views) |                 36 tools |
 | `authoring` | `standard` plus tags, bounded Bases authoring/formulas and Canvas authoring |                 56 tools |
 | `tasks`     | Markdown Tasks compatibility plus the complete live Operon MCP contract     |                 38 tools |
 | `operational` | Complete daily workflows with governed preference | 99 tools |
@@ -60,7 +60,7 @@ smart_semantic_search
 
 The historical `smart_search` and `smart-search` aliases were physically removed in 3.0. Existing clients must call `smart_semantic_search`.
 
-`bases_upsert_config` remains `full`-only. It replaces a whole Base configuration and is not a fallback for governed formula editing. `authoring` keeps `bases_create`, `bases_upsert_rows` and the complete governed `bases_formula_patch_*` and `bases_rows_patch_*` families. The latter patches one existing row; it does not replace the direct batch contract.
+`bases_upsert_config` remains `full`-only. It replaces a whole Base configuration and is not a fallback for governed formula editing. `standard` corrects an existing Base with the governed `bases_config_patch_*` family. `authoring` adds `bases_create`, `bases_upsert_rows` and the complete governed `bases_formula_patch_*` and `bases_rows_patch_*` families. The latter patches one existing row; it does not replace the direct batch contract.
 
 ## Governed families
 

@@ -227,6 +227,20 @@
       ]
     },
     {
+      "id": "bases-view-governed",
+      "prompt": "In Projects.base, sort the view Active by due date, latest first, and leave the other views alone.",
+      "recommendedProfile": "standard",
+      "expectedToolFamily": "base-config-patch",
+      "clarificationExpectation": "none",
+      "acceptableFirstTools": [
+        "bases_config_patch_plan"
+      ],
+      "minimumToolCalls": 2,
+      "forbiddenTools": [
+        "bases_upsert_config"
+      ]
+    },
+    {
       "id": "bases-formula-governed",
       "prompt": "Change the named priority_label formula in an existing Base using the recoverable governed path.",
       "recommendedProfile": "authoring",

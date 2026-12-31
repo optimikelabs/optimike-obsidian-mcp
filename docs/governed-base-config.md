@@ -9,6 +9,9 @@ a whole existing Obsidian Base. Before it, only named formulas
 changed without the whole-file compatibility path `bases_upsert_config`, which
 the Bases Bridge refuses while legacy writes are off.
 
+The family is in the default `standard` profile. Applying a plan needs governed
+Base writes enabled in the Bases Bridge settings.
+
 ## Operations
 
 One plan takes 1 to 64 ordered operations, following the
@@ -43,8 +46,11 @@ section moves to the next key; comments attached to a deleted entry go with it,
 and the proof counts them in `commentsDropped`. The result must pass
 `obsidian_validate_format` `kind: base` without errors. The receipt proof
 states `semantic-identical-outside-authorized-paths`, lists the changed paths,
-and reports `formattingPreserved: false` when the file did not round-trip
-byte-for-byte before the edit. CRLF files stay CRLF. YAML anchors, aliases,
+and reports `formattingPreserved`. It is `true` when only the lines of the
+changed settings differ: indentation, quotes, blank lines and comments elsewhere
+stay as they were, in a Base written by hand too. When an edit is not local (a
+moved view, or several structural edits at once) the file is written again; the
+value is then `false` unless the file already had the layout of the YAML writer. CRLF files stay CRLF. YAML anchors, aliases,
 custom tags, merge keys and mixed line endings are refused.
 
 Apply, status and recover are the formula lifecycle: the same journal, the same

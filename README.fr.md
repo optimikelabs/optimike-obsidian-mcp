@@ -53,7 +53,7 @@ Le runtime répond à ce que le backend peut exécuter. Il ne décide pas combie
 
 | Besoin                                               | Profil      | Taille live/hybrid complète |
 | ---------------------------------------------------- | ----------- | --------------------------: |
-| Travail général sur le coffre                        | `standard`  |                          32 |
+| Travail général, filtres, tris et vues des Bases     | `standard`  |                          36 |
 | Notes, tags, Bases et Canvas                         | `authoring` |                          56 |
 | Workflows Tasks / Operon                             | `tasks`     |                          38 |
 | Usage courant complet, préférence gouvernée | `operational` | 99 |

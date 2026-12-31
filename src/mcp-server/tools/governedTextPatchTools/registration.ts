@@ -1,4 +1,5 @@
 import {
+  CompletionModeField,
   GovernedResponseFields,
   governedResponse,
 } from "../../../services/governedResponse.js";
@@ -79,12 +80,7 @@ const PlanSchema = z.object({
 
 const ApplySchema = z.object({
   ...GovernedResponseFields,
-  completionMode: z
-    .enum(["deferred", "verified"])
-    .optional()
-    .describe(
-      "Default deferred: return after the CAS attempt, with postflight.checkAfter when date settlement is pending. Call status at or after that time; only committed/verified certifies success. verified waits within the sealed observation window and can exceed client timeouts; a still-pending completion signal returns applying for later status.",
-    ),
+  completionMode: CompletionModeField,
   planRef: z
     .string()
     .min(1)
