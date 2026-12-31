@@ -34,13 +34,13 @@ const LINKS_LIMIT = 1_000;
 
 const refuse = (): never => { throw deniedFolderRefusal(); };
 
-/** The bridges decode an identifier once more than the HTTP layer does. */
-function spellingsOf(value: string): string[] {
+/** The bridges decode an identifier once more than the HTTP layer does. Each spelling is checked on the disk: a repeated one is not. */
+function spellingsOf(value: string): Set<string> {
   const found = [value];
   for (let index = 0; index < 2; index += 1) {
     try { found.push(decodeURIComponent(found.at(-1)!)); } catch { break; }
   }
-  return found;
+  return new Set(found);
 }
 
 /** Obsidian and its plugins keep closed titles, and deleted closed notes, in `.obsidian`, `.trash` or `.smart-env`. */
