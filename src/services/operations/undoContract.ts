@@ -49,6 +49,8 @@ export type PreparedChange = {
   /** Tool family of the write, for example `obsidian_text_patch`. */
   tool: string;
   path: string;
+  /** Vault identity sealed by the operation: a change is never undone in another vault. */
+  bindingFingerprint: string;
   /** Moves only: the destination. */
   newPath?: string;
   /** Date properties a plugin may rewrite after the write, as configured when it happened. */
