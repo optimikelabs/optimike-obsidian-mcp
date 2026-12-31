@@ -33,7 +33,11 @@ protégées ; les exemples placés dans un bloc de code fenced restent du texte.
 
 ## Représentation du texte et protection des tâches
 
-Les fins de ligne LF, CRLF et mixtes sont supportées. Un CR nu est refusé avant
+Les fins de ligne LF, CRLF et mixtes sont supportées. Dans une note dont
+toutes les lignes finissent en CRLF, une recherche `replace_literal` de plusieurs
+lignes envoyée avec de simples LF, et introuvable telle quelle, est cherchée de
+nouveau en CRLF, et son remplacement est écrit en CRLF. Le reçu garde l'opération
+telle qu'elle a été envoyée. Un CR nu est refusé avant
 le plan. Le patch conserve un BOM UTF-8 existant et refuse d’en ajouter un.
 Le plan exige Atomic Write Bridge 0.10.1 ou plus récent. Une note avec BOM qui
 nécessite une date de création doit être datée dans Obsidian avant le plan.

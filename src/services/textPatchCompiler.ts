@@ -414,6 +414,7 @@ export function compileTextPatch(
   const canonicalOperations = canonicalizeOperations(operations);
   let body = markdown.body;
   const authorizedRanges: TextPatchAuthorizedRange[] = [];
+  const noteLineEnding = detectLineEnding(content);
 
   for (const [operationIndex, operation] of canonicalOperations.entries()) {
     const stepBeforeBody = body;
@@ -485,7 +486,15 @@ export function compileTextPatch(
       continue;
     }
 
-    const matches = occurrences(body, operation.search);
+    let { search, replacement } = operation;
+    let matches = occurrences(body, search);
+    // An agent reads a note and sends its lines back with plain line feeds. In a note whose every line ends with CRLF
+    // such a search can never match: it is then read, with its replacement, in the note's own line endings.
+    if (matches.length === 0 && noteLineEnding === "crlf" && search.includes("\n") && !search.includes("\r")) {
+      search = search.replace(/\n/gu, "\r\n");
+      replacement = replacement.replace(/\r?\n/gu, "\r\n");
+      matches = occurrences(body, search);
+    }
     if (matches.length === 0) {
       fail("The literal replacement target was not found in the note body.", "literal_not_found");
     }
@@ -503,33 +512,33 @@ export function compileTextPatch(
       );
     }
     for (const start of selected) {
-      assertNoTaskRange(body, start, start + operation.search.length);
+      assertNoTaskRange(body, start, start + search.length);
     }
     const sourceEdits = selected.map((start) => ({
       start,
-      end: start + operation.search.length,
-      replacement: operation.replacement,
+      end: start + search.length,
+      replacement: replacement,
     }));
     const stepRanges = selected.map((start) => ({
       operationIndex,
       coordinateSpace: "operation-input-content" as const,
       op: operation.op,
       start: markdown.bodyStart + start,
-      end: markdown.bodyStart + start + operation.search.length,
-      beforeSha256: sha256(operation.search),
-      afterSha256: sha256(operation.replacement),
+      end: markdown.bodyStart + start + search.length,
+      beforeSha256: sha256(search),
+      afterSha256: sha256(replacement),
       occurrenceCount: operation.occurrence === "all" ? matches.length : undefined,
     }));
     for (const start of [...selected].sort((left, right) => right - left)) {
       const candidate =
         body.slice(0, start) +
-        operation.replacement +
-        body.slice(start + operation.search.length);
-      if (operation.replacement.length > 0) {
+        replacement +
+        body.slice(start + search.length);
+      if (replacement.length > 0) {
         assertNoTaskRange(
           candidate,
           start,
-          start + operation.replacement.length,
+          start + replacement.length,
         );
       }
       body = candidate;
@@ -572,7 +581,7 @@ export function compileTextPatch(
       contractVersion: 1,
       compilerVersion: 1,
       sourcePreservation: "byte-identical-outside-authorized-body-ranges",
-      lineEnding: detectLineEnding(content),
+      lineEnding: noteLineEnding,
       patchDigest: patchDigest(canonicalOperations),
       operationCount: canonicalOperations.length,
       authorizedRanges,

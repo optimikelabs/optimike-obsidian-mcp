@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Without Obsidian, a replacement whose date could not be set at the application (a note with a property outside the editable subset, saved just before the plan) answered `outcome_unknown` at every attempt although nothing was written. It is now refused once, with `headless_markdown_seal_dates` and `mutationMayHaveApplied: false`.
 - Without Obsidian and with `MCP_APPLY_CONFIRMATION=elicit`, a text patch apply no longer answers that the note changed when only the Sync evidence is running or stale, and no longer asks to confirm a patch that cannot be applied.
 - Without Obsidian, a change of a note that has no creation date no longer adds one. The server used the file's birth time, which on a Sync copy is the time Sync downloaded it, and that wrong date then reached every device. The field now stays absent or empty, the modification date is set as before, and a new note still gets its creation date. A plan sealed by 4.1.0 or earlier that adds one is refused without any effect: plan the change again with a new key.
+- In a note whose every line ends with CRLF, a text patch that searched for several lines sent with plain line feeds, as agents do, was refused with `literal_not_found`. It is now found, with or without Obsidian, and its replacement is written with the note's own line endings.
 
 ## [4.1.0] - 2026-12-31
 

@@ -479,6 +479,22 @@ assert.equal(
   "P4 must prepend to an existing zero-byte Markdown note",
 );
 
+{
+  // An agent sends the lines it read back with plain line feeds: in a CRLF note they are read as that note's lines.
+  const crlfNote = "---\r\nkey: value\r\n---\r\nFirst.\r\nSecond.\r\nLast.\r\n";
+  const lines = { op: "replace_literal", search: "First.\nSecond.", replacement: "One.\nTwo.\nThree." };
+  const patched = compileTextPatch(crlfNote, [lines]);
+  assert.equal(patched.nextContent, crlfNote.replace("First.\r\nSecond.", "One.\r\nTwo.\r\nThree."), "no line feed alone enters a CRLF note");
+  assert.equal(patched.proof.authorizedRanges[0].end - patched.proof.authorizedRanges[0].start, "First.\r\nSecond.".length);
+  assert.deepEqual(patched.operations, compileTextPatch(crlfNote.replaceAll("\r\n", "\n"), [lines]).operations, "the sealed intention is the caller's own");
+  const twice = compileTextPatch("a\r\nb\r\n\r\na\r\nb\r\n", [{ op: "replace_literal", search: "a\nb", replacement: "c", occurrence: "all", intent: "replace_all" }]);
+  assert.equal(twice.nextContent, "c\r\n\r\nc\r\n");
+  assert.equal(reason(() => compileTextPatch("a\r\nb\r\n\r\na\r\nb\r\n", [{ op: "replace_literal", search: "a\nb", replacement: "c" }])), "literal_not_unique");
+  // Which line ending a mixed note wants is not the server's to guess; a search that matches as sent stays as sent.
+  assert.equal(reason(() => compileTextPatch("a\r\nb\nc\n", [{ op: "replace_literal", search: "a\nb", replacement: "x" }])), "literal_not_found");
+  assert.equal(compileTextPatch("a\r\nb\r\n", [{ op: "replace_literal", search: "a", replacement: "x\ny" }]).nextContent, "x\ny\r\nb\r\n");
+}
+
 const failures = [
   ["markdown_note_missing", () => compileTextPatch(undefined, [{ op: "append_body", text: "x" }])],
   ["markdown_path_invalid", () => compileTextPatch("body", [{ op: "append_body", text: "x" }], "Notes/not-markdown.txt")],

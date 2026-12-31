@@ -33,7 +33,10 @@ blocks remain ordinary body text.
 
 ## Text representation and task protection
 
-LF, CRLF, and mixed line endings are supported. A bare CR is refused before
+LF, CRLF, and mixed line endings are supported. In a note whose every line
+ends with CRLF, a multi-line `replace_literal` search sent with plain LF and not
+found as sent is searched again with CRLF, and its replacement is written with
+CRLF. The receipt keeps the operation as it was sent. A bare CR is refused before
 planning. The patch preserves an existing UTF-8 BOM and refuses to add one.
 The plan requires Atomic Write Bridge 0.10.1 or later. A BOM-bearing note that
 needs a creation date must be dated in Obsidian before planning.
