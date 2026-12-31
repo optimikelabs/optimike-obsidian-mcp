@@ -63,6 +63,8 @@ export type AtomicResourceProfile = {
   backendKind: string;
   requiredExtension: string;
   targetLabel: string;
+  /** Public reason when the Bridge setting that allows these writes is off. */
+  writesDisabledReason?: "base_writes_disabled";
 };
 
 const NOTE_PROFILE: AtomicResourceProfile = {
@@ -770,9 +772,9 @@ export class ObsidianNoteReplaceOperationAdapter
     if (!status.backend.writeEnabled && !this.options.headlessPlanner) {
       const replay = this.replayIfDurableWinner(input, afterSha256);
       if (replay) return replay;
-      throw new Error(
-        `Atomic ${this.profile.targetLabel} writes are disabled in the bridge settings.`,
-      );
+      const message = `Atomic ${this.profile.targetLabel} writes are disabled in the bridge settings.`;
+      if (!this.profile.writesDisabledReason) throw new Error(message);
+      throw new McpError(BaseErrorCode.FORBIDDEN, message, { reasonCode: this.profile.writesDisabledReason });
     }
     let read;
     try {

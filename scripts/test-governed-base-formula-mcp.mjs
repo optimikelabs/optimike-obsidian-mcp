@@ -24,6 +24,7 @@ let filterVersion;
 // Replay of the Bases Bridge engine routes. Statuses follow the live check of
 // 2026-11-20; an older Bridge (engine off) answers 404.
 let engineEnabled = false;
+let writeEnabled = true;
 // The Bases list itself fails when the Bases Bridge is absent (404) or broken.
 let basesListStatus = 200;
 const ENGINE_RESULTS = new Map([
@@ -51,6 +52,8 @@ const REGISTRY = [
 );
 
 function engineEvaluate(source) {
+  // Obsidian refuses to parse the whole Base.
+  if (source.includes("unclosed(")) return { available: false, reason: "invalid_yaml", formulas: {} };
   const formulas = {};
   for (const [name, expression] of Object.entries(parseYaml(source)?.formulas ?? {})) {
     const [status, message] = ENGINE_RESULTS.get(String(expression)) ?? ["ok"];
@@ -103,7 +106,7 @@ const server = http.createServer((req, res) => {
           kind: "obsidian-vault-process-base",
           bindingFingerprint,
           atomicCas: true,
-          writeEnabled: true,
+          writeEnabled,
         },
         limits: { baseOnly: true, sourcePreservingCompilerRequired: true },
         migration: { legacyConfigWritesEnabled: false },
@@ -452,6 +455,30 @@ try {
     "an Object.prototype key is not a file property type",
   );
 
+  // A Base that Obsidian could read and no longer reads.
+  const refusedError = async (tool, operations, key) => {
+    const result = await plan(tool, operations, key);
+    assert.equal(result.isError, true, `${key} must be refused`);
+    return parsed(result).error;
+  };
+  const breaking = [{ op: "set_view_key", view: "Préservée", key: "filters", value: "unclosed(" }];
+  const unreadable = await refusedError("bases_config_patch_plan", breaking, "engine-unreadable");
+  assert.deepEqual([unreadable.details.reasonCode, unreadable.details.nextAction], ["base_unreadable_after_edit", "fix_request"]);
+  assert.match(unreadable.message, /Correct the filters/u);
+
+  // The switch of the Bases Bridge, off by default: say which one, and where.
+  writeEnabled = false;
+  for (const [tool, operation] of [
+    ["bases_config_patch_plan", { op: "set_view_key", view: "Préservée", key: "limit", value: 3 }],
+    ["bases_formula_patch_plan", { op: "set_formula", name: "score", expression: "1" }],
+  ]) {
+    const off = await refusedError(tool, [operation], `switch-off-${tool}`);
+    assert.deepEqual([off.code, off.details.reasonCode, off.details.nextAction, off.details.mutationMayHaveApplied],
+      ["FORBIDDEN", "base_writes_disabled", "ask_person", false]);
+    assert.match(off.message, /Community plugins → Bases Bridge \(REST\).*“Allow Base edits”/u);
+  }
+  writeEnabled = true;
+
   assert.equal(writes, 1, "a refused plan writes nothing");
   assert.equal(yaml, before);
   assert.equal(await pendingCount(), pendingBefore, "a refused plan seals nothing");
@@ -470,6 +497,13 @@ try {
     obsidianVersion: "1.15.1",
     warnings: [{ formula: "score", status: "all_null" }],
   });
+
+  // A Base that was already unreadable can still be repaired.
+  const readable = yaml;
+  yaml += "filters: unclosed(\n";
+  const repair = parsed(await plan("bases_config_patch_plan", [{ op: "set_view_key", view: "Préservée", key: "limit", value: 3 }], "engine-already-unreadable"));
+  assert.deepEqual([repair.phase, repair.engineCheck], ["planned", { status: "unverified", reason: "invalid_yaml" }]);
+  yaml = readable;
 
   // A replayed plan reports the check sealed with it, not a fresh one.
   engineEnabled = false;

@@ -4,7 +4,9 @@
  * Governed Base plans evaluate the stored Base and the compiled candidate with
  * the Bases Bridge engine route before sealing. A formula that the candidate
  * turns into a syntax or runtime error is refused with a bounded diagnosis;
- * errors already present in the stored Base do not block. When the engine is
+ * errors already present in the stored Base do not block. A Base that Obsidian
+ * could read and no longer reads is refused too. Filters are not evaluated:
+ * the engine route probes formulas only. When the engine is
  * unavailable the plan proceeds and says "unverified": it is never reported as
  * verified without a successful evaluation of both versions.
  */
@@ -223,7 +225,8 @@ function unverified(reason: BaseEngineUnavailableReason): BaseEngineCheck {
 
 /**
  * Evaluates the stored Base and the candidate YAML. Returns the check to seal
- * with the plan, or throws a refusal when the candidate adds a formula error.
+ * with the plan, or throws a refusal when the candidate adds a formula error
+ * or can no longer be read.
  */
 export async function checkBaseFormulasBeforeSealing(
   engine: BaseEngine | undefined,
@@ -235,8 +238,12 @@ export async function checkBaseFormulasBeforeSealing(
     engine.evaluate({ path }),
     engine.evaluate({ path, yaml: candidateYaml }),
   ]);
-  if (!after.available) return unverified(after.reason);
   if (!before.available) return unverified(before.reason);
+  if (!after.available) {
+    if (after.reason !== "invalid_yaml") return unverified(after.reason);
+    throw new McpError(BaseErrorCode.VALIDATION_ERROR,
+      "Obsidian reads the stored Base but not the planned one.", { reasonCode: "base_unreadable_after_edit" });
+  }
 
   const introduced = Object.entries(after.formulas).filter(([name, result]) =>
     ERROR_STATUSES.has(result.status) && before.formulas[name]?.status !== result.status,

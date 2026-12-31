@@ -29,6 +29,7 @@ import { OBSIDIAN_CONNECTION_MESSAGES, isObsidianConnectionReason } from "../../
 import {
   OPERON_REFUSAL_CODES, OPERON_REFUSAL_MESSAGES, isOperonRefusalCode,
 } from "../../services/operon/refusalCodes.js";
+import { BASE_REFUSAL_MESSAGES, isBaseRefusalCode } from "../../services/baseRefusals.js";
 import {
   TEXT_PATCH_REFUSAL_CODES, TEXT_PATCH_REFUSAL_MESSAGES, isPublicTaskCandidates, isTextPatchRefusalCode, type PublicTaskCandidates,
 } from "../../services/textPatchRefusals.js";
@@ -379,29 +380,9 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   ...NATIVE_MOVE_PUBLIC_REASON_CODES,
   ...OPERON_REFUSAL_CODES,
   ...TEXT_PATCH_REFUSAL_CODES,
+  ...Object.keys(BASE_REFUSAL_MESSAGES),
   ...APPLY_CONFIRMATION_REFUSAL_CODES,
   "atomic_bridge_version_unsupported",
-  "base_config_filter_invalid",
-  "base_config_last_view",
-  "base_config_name_invalid",
-  "base_config_operation_unsupported",
-  "base_config_patch_size",
-  "base_config_plan_not_found",
-  "base_config_projection_conflict",
-  "base_config_projection_mismatch",
-  "base_config_reference_invalid",
-  "base_config_result_invalid",
-  "base_config_section_invalid",
-  "base_config_source_too_large",
-  "base_config_target_missing",
-  "base_config_value_invalid",
-  "base_config_view_ambiguous",
-  "base_config_view_exists",
-  "base_config_view_invalid",
-  "base_config_view_missing",
-  "base_config_view_type_unknown",
-  "base_config_yaml_invalid",
-  "base_config_yaml_unsupported",
   "canvas_field_invalid",
   "canvas_field_unsupported",
   "canvas_node_type_invalid",
@@ -437,21 +418,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "atomic_write_status_not_sealed",
   "backend_binding_changed",
   "base_changed_during_selection",
-  "base_formula_expression_size",
-  "base_formula_layout_unsupported",
-  "base_formula_name_unsupported",
-  "base_formula_not_found",
-  "base_formula_operation_count",
-  "base_formula_plan_not_found",
-  "base_formula_projection_conflict",
-  "base_formulas_mapping_ambiguous",
-  "base_last_formula_delete_unsupported",
-  "base_mixed_line_endings",
   "base_or_selection_changed",
-  "base_yaml_extension_unsupported",
-  "base_yaml_invalid",
-  "base_yaml_reference_unsupported",
-  "base_yaml_root_not_mapping",
   "body_drift",
   "canvas_compiled_content_too_large",
   "canvas_edge_changed_before_incident_removal",
@@ -497,8 +464,6 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "create_result_identity_mismatch",
   "create_seal_mismatch",
   "date_preparation_failed",
-  "duplicate_base_formula",
-  "duplicate_base_formula_operation",
   "duplicate_frontmatter_key",
   "duplicate_patch_target",
   "empty_patch",
@@ -999,6 +964,7 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (isApplyConfirmationRefusalCode(reasonCode)) return APPLY_CONFIRMATION_REFUSAL_MESSAGES[reasonCode];
   if (code === BaseErrorCode.VALIDATION_ERROR && isTextPatchRefusalCode(reasonCode))
     return TEXT_PATCH_REFUSAL_MESSAGES[reasonCode];
+  if (isBaseRefusalCode(reasonCode)) return BASE_REFUSAL_MESSAGES[reasonCode];
   if (typeof reasonCode === "string" && NATIVE_MOVE_PUBLIC_REASON_CODES.includes(reasonCode))
     return "The note move was refused. See reasonCode and hint.";
   if (code === BaseErrorCode.VALIDATION_ERROR && isNoteNameReasonCode(reasonCode))

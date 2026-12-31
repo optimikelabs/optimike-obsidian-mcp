@@ -9,8 +9,12 @@ a whole existing Obsidian Base. Before it, only named formulas
 changed without the whole-file compatibility path `bases_upsert_config`, which
 the Bases Bridge refuses while legacy writes are off.
 
-The family is in the default `standard` profile. Applying a plan needs governed
-Base writes enabled in the Bases Bridge settings.
+The family is in the default `standard` profile. Planning and applying need one
+switch, off by default: in Obsidian, Settings → Community plugins → Bases Bridge
+(REST) → **Allow Base edits**. While it is off, a plan is refused with
+`base_writes_disabled`. If the switch is already on, every client in `standard`
+can change Base settings; `MCP_TOOL_ALLOWLIST` without these four tools prevents
+it.
 
 ## Operations
 
@@ -48,14 +52,16 @@ and the proof counts them in `commentsDropped`. The result must pass
 states `semantic-identical-outside-authorized-paths`, lists the changed paths,
 and reports `formattingPreserved`. It is `true` when only the lines of the
 changed settings differ: indentation, quotes, blank lines and comments elsewhere
-stay as they were, in a Base written by hand too. When an edit is not local (a
+stay as they were, in a Base written by hand too. Changing a list (columns,
+sorts, filters) can lose the comments inside that list; `commentsDropped` counts
+them. When an edit is not local (a
 moved view, or several structural edits at once) the file is written again; the
 value is then `false` unless the file already had the layout of the YAML writer. CRLF files stay CRLF. YAML anchors, aliases,
 custom tags, merge keys and mixed line endings are refused.
 
 Apply, status and recover are the formula lifecycle: the same journal, the same
 atomic compare-and-replace on the exact SHA-256 and backend binding, the same
-`allowAtomicBaseWrites` grant. No Bridge change is needed. Recovery replays only
+**Allow Base edits** switch (`allowAtomicBaseWrites`). No Bridge change is needed. Recovery replays only
 the sealed plan; it is not undo.
 
 Before sealing, the plan runs the same Obsidian engine check as the formula
@@ -63,10 +69,16 @@ family ([Obsidian engine check](governed-base-formula-p2.md#obsidian-engine-chec
 every formula is evaluated as stored and as planned, a newly broken formula
 refuses the plan, and the receipt carries `engineCheck` (`verified`, or
 `unverified` with a reason). Deleting a formula that another one uses is caught
-this way.
+this way. A Base that Obsidian could read and could no longer read after the edit
+is refused with `base_unreadable_after_edit`.
 
-Refusals return closed `base_config_*` reason codes and never echo the
-submitted values. The engine refusal `base_formula_engine_error` is the
+Filters are not checked. The engine check evaluates formulas, not the filters of
+the Base or of its views: a filter with a wrong function or property is sealed
+without an error, and the view can then be empty or wrong. Read the view after
+the change.
+
+Refusals return closed `base_*` reason codes with a sentence that says what is
+wrong, and never echo the submitted values. The engine refusal `base_formula_engine_error` is the
 exception: its `formulaCheck` names the broken formulas and quotes Obsidian's
 bounded messages so the caller can fix them.
 

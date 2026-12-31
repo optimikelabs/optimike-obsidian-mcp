@@ -51,6 +51,12 @@ const { VALIDATION_ERROR, CONFLICT, FORBIDDEN, TIMEOUT, SERVICE_UNAVAILABLE, INT
     .map(([code, sites]) => `${code} (${[...sites].join(", ")})`), [], "classify these reasons in src/services/refusalGuidance.ts");
   assert.deepEqual([...unresolved].filter((expression) => !relayed.has(expression)), [], "these reasons are not a closed set");
   assert.deepEqual([...SAFE_PUBLIC_REASON_CODES].filter((code) => !REFUSAL_CLASSES.has(code)), [], "classify these public reasons");
+  // A Base refusal says what is wrong, and never names a tool the client may not have.
+  for (const code of [...codes.keys()].filter((code) => code.startsWith("base_config_"))) {
+    const { message, details } = refuse("bases_config_patch_plan", VALIDATION_ERROR, { reasonCode: code }).error;
+    assert.equal(details.reasonCode, code);
+    assert.doesNotMatch(message, /could not be validated|\b(?:bases|obsidian|operon)_[a-z_]+/u, code);
+  }
 }
 
 // The scan reads every way a reason is written. One unclassified code each.
