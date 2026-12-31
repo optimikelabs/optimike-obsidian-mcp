@@ -8,9 +8,11 @@ Some folders of a vault are not for an AI: a diary, health notes, client files. 
 OBSIDIAN_DENIED_FOLDERS=Diary, Clients/Health
 ```
 
-- Write each folder from the root of the vault, separated by commas. No quotes around the names, no wildcards. A folder closes everything inside it. A folder whose name contains a comma cannot be listed: name its parent, or rename it.
+- Write each folder from the root of the vault, separated by commas. No quotes around the names, no wildcards. A folder closes everything inside it.
+- For a folder whose name contains a comma, write the whole value as a JSON list: `["Clients, old", "Diary"]`. In the simple form, the server refuses to start when a comma could belong to the name of a real folder.
 - `OBSIDIAN_VAULT` must also give the vault folder, even when Obsidian is open: the server checks the names against it.
-- Restart the server after a change. Set the same value on every process that serves this vault: the shared HTTP server, and the stdio proxy when it has `MCP_EXTERNAL_ROOTS_FILE`.
+- Restart the server after a change. It then prints `Protection active: 2 folders closed to AI access.`, and `obsidian_runtime_status` says the same: the number, never the names.
+- Set the same value on every process that serves this vault: the shared HTTP server, and each stdio proxy in front of it. See [One shared server, several clients](#one-shared-server-several-clients).
 
 Without the setting, nothing changes. `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` keeps its meaning: it keeps noise out of the scans, and it does not close a note to a direct read or write.
 
@@ -26,19 +28,28 @@ Letter case, Unicode forms, `..`, backslashes, trailing dots, symbolic links and
 
 An open note that contains `[[My diary of May]]` contains that title in its own text. The server returns the text of the note as it is, and adds nothing: the link looks like a link to a note that does not exist. If a title is sensitive, do not write it in an open note.
 
+### One shared server, several clients
+
+The stdio proxy asks the shared server whether it closes folders, and compares:
+
+- **Only the server has the setting**: the proxy refuses every external root that contains the vault or is inside it, and every external root when it does not know the same vault (`EXTERNAL_ROOT_PATH_NOT_ALLOWED`). Other roots still answer.
+- **Only the client has it, or the two differ**: the proxy does not start, and says why. If the server changes later, every tool answers `denied_folders_mismatch` until both have the same value.
+
+Two servers with different settings can share one cache file (`OBSIDIAN_SHARED_CACHE_DB_PATH`), but should not: the closed one still serves nothing, while the other keeps writing the text of the closed notes in that file, and loses them from its own answers each time the closed one removes them. Give both the same setting, or each its own cache.
+
 ## When the setting is wrong
 
-The server does not start, and says why on its error output (`denied_folders_invalid`): a folder that does not exist, a wildcard, a quote, `..`, a disk path, a value without any name, or no `OBSIDIAN_VAULT`. It also refuses to start when `MCP_ASSET_FOLDER` is inside a closed folder.
+The server does not start, and says why on its error output (`denied_folders_invalid`): a folder that does not exist, a wildcard, a quote, `..`, a disk path, `/` or `.` (the whole vault), an ambiguous comma, a value without any name, or no `OBSIDIAN_VAULT`. It also refuses to start when `MCP_ASSET_FOLDER` is inside a closed folder.
 
 **Folder renamed, moved or deleted while the server runs**: the server can no longer tell which notes were closed. Every tool that reads or writes the vault answers `denied_folder_missing` until you restore the folder, or correct the setting and restart. A note that you move out of the folder yourself becomes an ordinary note.
 
 ## What stops working while a folder is closed
 
-Some answers are computed by Obsidian or Operon over the whole vault and cannot be separated. They are refused rather than answered with a leak:
+Some answers are computed by Obsidian or Operon over the whole vault and cannot be separated. They are refused rather than answered with a leak. A tool that is turned off says so (`denied_folders_tool_off`) and names another one when there is one:
 
 - `bases_check`, `obsidian_save_journal_alerts`;
 - `operon_query_saved_filter`, `operon_find_tasks`, `operon_resolve_task`, `operon_get_relationships`, `operon_build_context`, `operon_get_timer_state`, `operon_get_diagnostics`, `operon_validate`, `operon_list_pending_recoveries`, `operon_recover_mutation`, `operon_create_periodic_task`, `operon_update_periodic_scheduling`;
-- a Base query on a view with a `limit`, or on a Base whose formulas or filters read other notes (`file(…)`, `asFile`, `backlinks`, `links`, `embeds`). The columns of a Base are only those written in the Base;
+- a Base query on a view with a `limit`, or on a Base whose formulas or filters read other notes (`file(…)`, `asFile`, `backlinks`, `links`, `embeds`), or compute what they read: `this`, a bare `file`, an index that is not written out, such as `note[x]` or `(file)["back" + "links"]`. Write `file.name`, `note["my property"]`, `tags[0]`. The columns of a Base are only those written in the Base;
 - targeting the active note or a periodic note of Obsidian: name the note by its path;
 - moving or deleting an open note that is linked with a closed one, because Obsidian would rewrite or break the closed note, and changing an Operon task related to a closed one. These refusals reveal that such a link exists, not which note it is;
 - creating an Operon task without a destination when the folder configured in Operon is closed: give `targetPath`;
@@ -50,6 +61,7 @@ Some answers are computed by Obsidian or Operon over the whole vault and cannot 
 - The files that this server already wrote on the computer: its cache, its journals of earlier plans and its logs may still hold older traces. The server no longer serves them. Delete the cache if you need it to forget.
 - The operator page `/statusz` of the HTTP server: its figures may count closed notes. The tools do not give these figures while a folder is closed.
 - A Smart Connections index, a backup or a synchronized copy made by another program.
+- A title that the AI already guesses, when it can both write notes and query Bases: Obsidian compares two links by the note they lead to, so a Base can tell a link to an existing closed note from a link to nothing. It gives neither a title to search from nor any content.
 - Hard links: a second name of the same file, placed in an open folder, is an open file.
 - What an AI has already read in earlier conversations.
 

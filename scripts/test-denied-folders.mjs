@@ -1,6 +1,6 @@
 // OBSIDIAN_DENIED_FOLDERS: every public tool, on a vault whose denied folders
 // hold unique words. Usage: node scripts/test-denied-folders.mjs [part…]
-// Parts are independent and can run side by side: rules startup live headless readonly search plans proxy proxy-unaware proxy-alone behaviour.
+// Parts are independent and can run side by side: rules startup live headless readonly search plans proxy proxy-unaware proxy-alone shared-cache behaviour.
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -226,6 +226,22 @@ const parts = {
     const failure = await restart(SETTING, { backendEnv: { ...UNSET, OBSIDIAN_DENIED_FOLDERS: "Notes" } }).then(() => undefined, (error) => error);
     assert.match(failure?.stderr ?? "started", /^OBSIDIAN_DENIED_FOLDERS: this client closes folders, but the shared server/mu);
     assert.deepEqual(leaks(failure.stderr), []);
+  }),
+
+  /** Another server without the setting keeps writing the closed notes in the same cache file. */
+  "shared-cache": () => withServer({ mode: "headless-filesystem" }, async (server, { vault, root, logs }) => {
+    await cacheReady(server);
+    const open = await launch({ vault, state: path.join(root, "state"), logs, mode: "headless-filesystem", env: UNSET });
+    try {
+      await cacheReady(open);
+      const calls = [["list_all_tasks", {}], ["query_tasks", {}], ["obsidian_global_search", { query: SECRETS[0] }], ["obsidian_manage_tags", { operation: "index" }], ["obsidian_runtime_status", {}]];
+      for (let round = 0; round < 3; round += 1) {
+        // The closed server removed these notes from the cache, so the other one misses them until it refreshes.
+        for (const action of ["refresh_vault_cache", "refresh_tasks_cache"]) assert.equal((await open.call("obsidian_runtime_maintenance", { action })).isError, false, action);
+        assert.notDeepEqual(leaks((await open.call("list_all_tasks")).raw), [], "the other server does serve them");
+        for (const [name, args] of calls) assert.deepEqual(leaks((await server.call(name, args)).raw), [], name);
+      }
+    } finally { await open.close(); }
   }),
 
   async behaviour() {

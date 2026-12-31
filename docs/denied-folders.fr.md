@@ -8,9 +8,11 @@ Certains dossiers d’un coffre ne regardent pas une IA : journal intime, santé
 OBSIDIAN_DENIED_FOLDERS=Journal intime, Clients/Santé
 ```
 
-- Écrire chaque dossier depuis la racine du coffre, séparé par des virgules. Pas de guillemets autour des noms, pas de caractère générique. Un dossier ferme tout ce qu’il contient. Un dossier dont le nom contient une virgule ne peut pas être listé : nommer son dossier parent, ou le renommer.
+- Écrire chaque dossier depuis la racine du coffre, séparé par des virgules. Pas de guillemets autour des noms, pas de caractère générique. Un dossier ferme tout ce qu’il contient.
+- Pour un dossier dont le nom contient une virgule, écrire toute la valeur comme une liste JSON : `["Clients, anciens", "Journal intime"]`. Dans la forme simple, le serveur refuse de démarrer quand une virgule pourrait appartenir au nom d’un vrai dossier.
 - `OBSIDIAN_VAULT` doit aussi donner le dossier du coffre, même quand Obsidian est ouvert : le serveur y vérifie les noms.
-- Redémarrer le serveur après un changement. Donner la même valeur à chaque processus qui sert ce coffre : le serveur HTTP partagé, et le proxy stdio quand il a `MCP_EXTERNAL_ROOTS_FILE`.
+- Redémarrer le serveur après un changement. Il affiche alors `Protection active: 2 folders closed to AI access.`, et `obsidian_runtime_status` dit la même chose : le nombre, jamais les noms.
+- Donner la même valeur à chaque processus qui sert ce coffre : le serveur HTTP partagé, et chaque proxy stdio placé devant. Voir [Un serveur partagé, plusieurs clients](#un-serveur-partagé-plusieurs-clients).
 
 Sans ce réglage, rien ne change. `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` garde son sens : il écarte le bruit des parcours, et ne ferme pas une note à une lecture ou à une écriture directe.
 
@@ -26,19 +28,28 @@ La casse, les formes Unicode, `..`, les barres inversées, les points en fin de 
 
 Une note ouverte qui contient `[[Mon journal de mai]]` contient ce titre dans son propre texte. Le serveur rend le texte de la note tel quel et n’ajoute rien : le lien se présente comme un lien vers une note qui n’existe pas. Si un titre est sensible, ne pas l’écrire dans une note ouverte.
 
+### Un serveur partagé, plusieurs clients
+
+Le proxy stdio demande au serveur partagé s’il ferme des dossiers, et compare :
+
+- **Seul le serveur a le réglage** : le proxy refuse toute racine externe qui contient le coffre ou qui se trouve dedans, et toutes les racines externes quand il ne connaît pas le même coffre (`EXTERNAL_ROOT_PATH_NOT_ALLOWED`). Les autres racines répondent encore.
+- **Seul le client a le réglage, ou les deux diffèrent** : le proxy ne démarre pas et dit pourquoi. Si le serveur change ensuite, chaque outil répond `denied_folders_mismatch` jusqu’à ce que les deux aient la même valeur.
+
+Deux serveurs aux réglages différents peuvent partager un fichier de cache (`OBSIDIAN_SHARED_CACHE_DB_PATH`), mais c’est à éviter : celui qui est fermé ne sert toujours rien, tandis que l’autre continue d’écrire le texte des notes fermées dans ce fichier, et les perd dans ses propres réponses chaque fois que le premier les retire. Donner le même réglage aux deux, ou un cache à chacun.
+
 ## Quand le réglage est faux
 
-Le serveur ne démarre pas et dit pourquoi sur sa sortie d’erreur (`denied_folders_invalid`) : dossier inexistant, caractère générique, guillemet, `..`, chemin de disque, valeur sans aucun nom, ou `OBSIDIAN_VAULT` absent. Il refuse aussi de démarrer quand `MCP_ASSET_FOLDER` se trouve dans un dossier fermé.
+Le serveur ne démarre pas et dit pourquoi sur sa sortie d’erreur (`denied_folders_invalid`) : dossier inexistant, caractère générique, guillemet, `..`, chemin de disque, `/` ou `.` (tout le coffre), virgule ambiguë, valeur sans aucun nom, ou `OBSIDIAN_VAULT` absent. Il refuse aussi de démarrer quand `MCP_ASSET_FOLDER` se trouve dans un dossier fermé.
 
 **Dossier renommé, déplacé ou supprimé pendant que le serveur tourne** : le serveur ne peut plus savoir quelles notes étaient fermées. Chaque outil qui lit ou écrit le coffre répond `denied_folder_missing` jusqu’à ce que le dossier soit rétabli, ou le réglage corrigé et le serveur redémarré. Une note que vous sortez vous-même du dossier devient une note ordinaire.
 
 ## Ce qui s’arrête tant qu’un dossier est fermé
 
-Certaines réponses sont calculées par Obsidian ou Operon sur tout le coffre et ne peuvent pas être séparées. Elles sont refusées, plutôt que rendues avec une fuite :
+Certaines réponses sont calculées par Obsidian ou Operon sur tout le coffre et ne peuvent pas être séparées. Elles sont refusées, plutôt que rendues avec une fuite. Un outil éteint le dit (`denied_folders_tool_off`) et nomme un remplaçant quand il existe :
 
 - `bases_check`, `obsidian_save_journal_alerts` ;
 - `operon_query_saved_filter`, `operon_find_tasks`, `operon_resolve_task`, `operon_get_relationships`, `operon_build_context`, `operon_get_timer_state`, `operon_get_diagnostics`, `operon_validate`, `operon_list_pending_recoveries`, `operon_recover_mutation`, `operon_create_periodic_task`, `operon_update_periodic_scheduling` ;
-- la requête d’une Base sur une vue qui a une `limit`, ou d’une Base dont les formules ou les filtres lisent d’autres notes (`file(…)`, `asFile`, `backlinks`, `links`, `embeds`). Les colonnes d’une Base se limitent à celles écrites dans la Base ;
+- la requête d’une Base sur une vue qui a une `limit`, ou d’une Base dont les formules ou les filtres lisent d’autres notes (`file(…)`, `asFile`, `backlinks`, `links`, `embeds`), ou calculent ce qu’ils lisent : `this`, `file` seul, un indice qui n’est pas écrit en toutes lettres, comme `note[x]` ou `(file)["back" + "links"]`. Écrire `file.name`, `note["ma propriété"]`, `tags[0]`. Les colonnes d’une Base se limitent à celles écrites dans la Base ;
 - viser la note active ou une note périodique d’Obsidian : nommer la note par son chemin ;
 - déplacer ou supprimer une note ouverte liée à une note fermée, car Obsidian réécrirait ou casserait la note fermée, et modifier une tâche Operon en relation avec une tâche fermée. Ces refus révèlent qu’un tel lien existe, pas de quelle note il s’agit ;
 - créer une tâche Operon sans destination quand le dossier configuré dans Operon est fermé : donner `targetPath` ;
@@ -50,6 +61,7 @@ Certaines réponses sont calculées par Obsidian ou Operon sur tout le coffre et
 - Les fichiers que ce serveur a déjà écrits sur l’ordinateur : son cache, ses journaux d’anciens plans et ses logs peuvent garder des traces plus anciennes. Le serveur ne les sert plus. Supprimer le cache s’il doit oublier.
 - La page `/statusz` du serveur HTTP, réservée à l’exploitant : ses chiffres peuvent compter des notes fermées. Les outils ne donnent pas ces chiffres tant qu’un dossier est fermé.
 - Un index Smart Connections, une sauvegarde ou une copie synchronisée faite par un autre programme.
+- Un titre que l’IA devine déjà, quand elle peut à la fois écrire des notes et interroger des Bases : Obsidian compare deux liens par la note où ils mènent, donc une Base peut distinguer un lien vers une note fermée qui existe d’un lien vers rien. Cela ne donne ni un titre inconnu ni un contenu.
 - Les liens physiques : un second nom du même fichier, placé dans un dossier ouvert, est un fichier ouvert.
 - Ce qu’une IA a déjà lu dans d’anciennes conversations.
 
