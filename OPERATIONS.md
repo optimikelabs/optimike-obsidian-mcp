@@ -163,6 +163,8 @@ The guard applies in `pull-only` mode too: there `ob` deletes nothing remotely, 
 
 To resume deliberately after checking the vault content (a restore or a disk migration), run the producer once by hand with `--accept-vault-root`. It accepts the current folder as the new reference and never lifts `vault_missing_synced_files`. Never put this option in a service or timer. To rebuild a vault from the remote, reset the `ob` state instead (`ob sync-unlink`, then `ob sync-setup`): the next pass is a first start that downloads instead of deleting. A local move of half the listed notes or more is refused the same way: make such moves from a client that syncs normally, not in the server copy.
 
+To be told by e-mail when a pass is refused or when the producer stops, see [Being told that Sync is blocked or stopped](#being-told-that-sync-is-blocked-or-stopped).
+
 Not covered: local deletions below the threshold (by design, an ordinary deletion is synced); a recreated volume whose sub-mounts hold half the listed notes or more, when the receipt is lost too; a vault whose `ob` state lists no note (attachments only), emptied in place; a change between the check and the start of `ob`; a file system without creation time that reuses inodes for a recreated folder; another `ob` version than 0.0.14, whose state location, `server_files` format and deletion rule must be checked first. After an upgrade, the folder identity is recorded at the first successful pass.
 
 #### Copy changed only by the server
@@ -929,6 +931,71 @@ last run now and then. It tells what the journal recorded: it does not check
 that Obsidian and the extension are running. It compares one run with the next: a
 note that becomes readable and then unreadable again between two runs is not
 announced again before the next reminder.
+
+### Being told that Sync is blocked or stopped
+
+The same command watches the receipt of the [External Sync heartbeat](#external-sync-heartbeat)
+with `--sync-receipt`. It only reads the receipt. Run it on the computer that runs
+the producer, as a separate scheduled task: a stopped producer cannot tell it itself.
+
+```bash
+node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
+  --sync-receipt /path/to/sync/receipt.json --state /path/to/notifier/sync-state.json \
+  --mail-to you@example.com -- /path/to/program argument
+```
+
+| What the receipt shows | Message |
+| --- | --- |
+| state `error` with a `refusal`, whatever its code | "refused for safety", at once |
+| older than `--sync-stale-minutes` (15 by default) in any state, `running` included; missing; unreadable; dated in the future by more than that delay | "no recent sign", at once |
+| no successful pass for `--sync-error-minutes` (30 by default) since the first check that saw none, without a refusal | "failing for more than 30 minutes" |
+| a successful pass after one of these messages | "working again", once |
+
+- Each kind of message is sent once, then again every `--remind-hours` while it lasts.
+  An isolated error sends nothing.
+- `--sync-stale-minutes` must be longer than the time between two passes plus the
+  producer's `--timeout-seconds`. Otherwise a healthy Sync is reported as silent.
+- When the check itself did not run for longer than `--sync-stale-minutes` (a computer
+  asleep), both delays start again, once until Sync is healthy: the producer wakes up
+  at the same time. A refusal is still told at once.
+- The message and the output never hold the refusal code, a path or a name. Read the
+  code in the receipt.
+- `--journal` and `--sync-receipt` can be given together, with one state file and one
+  message for each subject, or in separate tasks. `--state` is refused at the place of
+  the receipt and in a folder that holds `.obsidian`. The guarantees, `--dry-run`,
+  `--test-message` and the exit codes are those of the section above. A missing or
+  unreadable receipt gives `3`; an announced refusal, error or old receipt gives `0`.
+
+**macOS**, every 5 minutes: `~/Library/LaunchAgents/local.sync-alerts.plist`, loaded with
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.sync-alerts.plist`. The
+private folder and msmtp are set up as in the section above:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.sync-alerts</string>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs</string>
+    <string>--sync-receipt</string><string>/path/to/sync/receipt.json</string>
+    <string>--state</string><string>/path/to/notifier/sync-state.json</string>
+    <string>--mail-to</string><string>you@example.com</string>
+    <string>--</string>
+    <string>/opt/homebrew/bin/msmtp</string>
+    <string>--account=save-journal</string>
+    <string>you@example.com</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>300</integer>
+  <key>StandardOutPath</key><string>/path/to/notifier/sync-run.log</string>
+  <key>StandardErrorPath</key><string>/path/to/notifier/sync-run.log</string>
+</dict></plist>
+```
+
+Limits: nobody is told while the computer is off, asleep or without a network. A
+message that could not leave is tried again at every run. A block that starts and ends
+between two runs is not told.
 
 ### Closing uncertain operations
 

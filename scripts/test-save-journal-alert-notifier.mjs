@@ -395,3 +395,242 @@ reader.openAlertReader = directory => {
     assert.equal(s.sent().length, 0);
   });
 });
+
+/** The receipt that obsidian-sync-heartbeat.mjs keeps. No journal is needed to watch it. */
+function syncSetup(t) {
+  const s = setup(t);
+  const receipt = path.join(s.base, "sync", "receipt.json");
+  fs.mkdirSync(path.dirname(receipt));
+  const ago = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
+  const args = ["--sync-receipt", receipt, "--state", s.state];
+  return {
+    ...s, receipt, ago, args,
+    write: (state, minutes = 0, more = {}) => fs.writeFileSync(receipt, JSON.stringify({ version: 3, vaultBinding: "a".repeat(64),
+      clientBinding: "b".repeat(64), vaultRoot: null, heartbeatAt: ago(minutes), state, lastSuccessfulPull: null, ...more })),
+    watch: (options = [], sending) => s.start([...args, ...options], sending),
+    /** Moves every date of the state into the past, as if nothing had run for these minutes. */
+    pass(minutes) {
+      const earlier = at => new Date(Date.parse(at) - minutes * 60_000).toISOString();
+      fs.writeFileSync(s.state, fs.readFileSync(s.state, "utf8").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, earlier));
+    },
+  };
+}
+
+describe("notify-save-journal-alerts --sync-receipt", { concurrency: 3 }, () => {
+  const refuse = s => s.write("error", 0, { refusal: `${CANARY}_added_later` });
+
+  test("a safety refusal, even with an unknown code, is told at once, once, then reminded", async t => {
+    const s = syncSetup(t);
+    refuse(s);
+    const first = await s.watch();
+    assert.equal(first.code, 0, first.output);
+    assert.equal(s.sent().length, 1);
+    assert.match(s.sent()[0], /^Sync: refused for safety\n\n/);
+    const second = await s.watch();
+    assert.equal(second.code, 0, second.output);
+    assert.equal(s.sent().length, 1, "told once");
+    s.pass(24 * 60);
+    refuse(s);
+    await s.watch();
+    assert.equal(s.sent().length, 2, "then reminded");
+    for (const text of [s.sent()[0], first.output, second.output, fs.readFileSync(s.state, "utf8").replace(/[\da-f]{64}/g, "")]) {
+      assertNeutral(s, text);
+      assert.ok(!text.includes("added_later"), "the code is free text for this command");
+    }
+  });
+
+  test("an error without refusal is told only once it lasts, whatever the receipt shows in between", async t => {
+    const s = syncSetup(t);
+    s.write("error");
+    await s.watch();
+    s.pass(10);
+    s.write("running");
+    await s.watch();
+    s.pass(10);
+    s.write("error");
+    await s.watch();
+    assert.equal(s.sent().length, 0, "20 minutes");
+    s.pass(11);
+    s.write("running");
+    await s.watch(["--sync-error-minutes", "60"]);
+    assert.equal(s.sent().length, 0, "a longer delay");
+    const told = await s.watch();
+    assert.equal(told.code, 0, told.output);
+    assert.match(s.sent()[0], /^Sync: failing for more than 30 minutes\n/);
+    refuse(s);
+    await s.watch();
+    assert.match(s.sent()[1], /refused for safety/, "a refusal is news even then");
+  });
+
+  test("two isolated errors with a successful pass between them are not one long error", async t => {
+    const s = syncSetup(t);
+    s.write("error");
+    await s.watch();
+    for (const minutes of [14, 14, 14]) {
+      s.pass(minutes);
+      s.write("error", 0, { lastSuccessfulPull: { startedAt: s.ago(6), completedAt: s.ago(5) } });
+      await s.watch();
+    }
+    assert.equal(s.sent().length, 0);
+  });
+
+  for (const [name, code, prepare] of [
+    ["an old success", 0, s => s.write("ok", 16)],
+    ["a pass that never ends", 0, s => s.write("running", 16)],
+    ["an old error", 0, s => s.write("error", 16)],
+    ["no receipt", 3, () => {}],
+    ["a receipt cut short", 3, s => fs.writeFileSync(s.receipt, `{"version":3,"heartbeatAt":"${CANARY}`)],
+    ["a state nobody knows", 3, s => s.write(CANARY)],
+    ["a receipt from the future", 3, s => s.write("ok", -60)],
+  ]) {
+    test(`a launcher that may have stopped is told: ${name}`, async t => {
+      const s = syncSetup(t);
+      prepare(s);
+      const told = await s.watch();
+      assert.equal(told.code, code, told.output);
+      assert.equal(s.sent().length, 1, told.output);
+      assert.match(s.sent()[0], /^Sync: no recent sign\n/);
+      for (const text of [s.sent()[0], told.output]) assertNeutral(s, text);
+      assert.equal((await s.watch()).code, code);
+      assert.equal(s.sent().length, 1, "told once");
+    });
+  }
+
+  test("a recent success, or an old one within the chosen delay, says nothing", async t => {
+    const s = syncSetup(t);
+    s.write("ok", 14);
+    assert.equal((await s.watch()).code, 0);
+    s.write("ok", 50);
+    assert.equal((await s.watch(["--sync-stale-minutes", "60"])).code, 0);
+    assert.equal(s.sent().length, 0);
+  });
+
+  test("the return to normal is told once, and only after an announced block", async t => {
+    const s = syncSetup(t);
+    s.write("error");
+    await s.watch();
+    s.write("ok");
+    await s.watch();
+    assert.equal(s.sent().length, 0, "nothing had been announced");
+    refuse(s);
+    await s.watch();
+    s.write("running");
+    await s.watch();
+    assert.equal(s.sent().length, 1, "a pass that started has not succeeded");
+    s.write("ok");
+    assert.equal((await s.watch([], { mode: "fail" })).code, 4);
+    await s.watch();
+    assert.equal(s.sent().length, 2, "sent again after a failed delivery");
+    assert.match(s.sent()[1], /^Sync: working again\n/);
+    await s.watch();
+    assert.equal(s.sent().length, 2);
+    refuse(s);
+    await s.watch();
+    assert.match(s.sent()[2], /refused for safety/, "a new block is told at once");
+  });
+
+  test("a message that never leaves is tried at every run, however long that lasts", async t => {
+    const s = syncSetup(t);
+    s.write("ok");
+    await s.watch();
+    for (let minutes = 16; minutes <= 46; minutes += 10) {
+      s.pass(minutes === 16 ? 14 : 10);
+      s.write("ok", minutes);
+      const failed = await s.watch([], { mode: "fail" });
+      assert.equal(failed.code, 4, `${minutes} minutes: ${failed.output}`);
+    }
+    await s.watch();
+    assert.equal(s.sent().length, 1);
+  });
+
+  test("after the computer slept, the launcher first gets its delay again, once", async t => {
+    const s = syncSetup(t);
+    s.write("running");
+    await s.watch();
+    s.pass(600);
+    s.write("running", 600);
+    await s.watch();
+    assert.equal(s.sent().length, 0, "it wakes up at the same time as this check");
+    s.pass(16); // also what a schedule slower than the delay looks like
+    s.write("running", 616);
+    await s.watch();
+    assert.match(s.sent()[0], /no recent sign/);
+  });
+
+  test("the journal and the receipt are watched together or apart, from one state file", async t => {
+    const s = syncSetup(t);
+    oneLoss(s);
+    refuse(s);
+    await s.run();
+    assert.deepEqual(Object.keys(s.readState()), ["version", "journal", "announced", "announcedAt", "problem"], "the format without the option");
+    const both = await s.run(["--sync-receipt", s.receipt]);
+    assert.equal(both.code, 0, both.output);
+    assert.equal(s.sent().length, 2, "the state of before is still read");
+    assert.match(s.sent()[1], /refused for safety/);
+    s.journal(({ lose }) => lose("LostToo"));
+    await s.run();
+    assert.match(s.sent()[2], /2 alerts/);
+    await s.watch();
+    await s.run(["--sync-receipt", s.receipt]);
+    assert.equal(s.sent().length, 3, "neither forgets what the other announced");
+    fs.renameSync(s.directory, s.directory + "-away");
+    s.write("ok");
+    assert.equal((await s.run(["--sync-receipt", s.receipt])).code, 3);
+    assert.match(s.sent()[3], /^Save journal: check impossible/);
+    assert.match(s.sent()[4], /^Sync: working again/, "a journal problem does not hide the receipt");
+  });
+
+  test("a damaged or unusable state file is told, and hides no block", async t => {
+    const s = syncSetup(t);
+    fs.mkdirSync(path.dirname(s.state));
+    s.write("ok");
+    for (const damaged of ["{", JSON.stringify({ version: 1, journal: "a".repeat(64), announced: [], announcedAt: null, problem: null, sync: {} })]) {
+      const before = s.sent().length;
+      fs.writeFileSync(s.state, damaged);
+      assert.equal((await s.watch([], { mode: "fail" })).code, 5);
+      assert.equal(fs.readFileSync(s.state, "utf8"), damaged, "kept until the owner is told");
+      assert.equal((await s.watch()).code, 3);
+      assert.match(s.sent()[before], /^Sync: check impossible/);
+      assert.equal(fs.readFileSync(s.state + ".corrupt", "utf8"), damaged);
+      assert.equal((await s.watch()).code, 0);
+      assert.equal(s.sent().length, before + 1);
+    }
+    // Watched with a journal, whose message is the one that tells it.
+    fs.writeFileSync(s.state, "{");
+    assert.equal((await s.run(["--sync-receipt", s.receipt], { mode: "fail" })).code, 5);
+    assert.equal(fs.readFileSync(s.state, "utf8"), "{", "Sync being well does not set it aside");
+    refuse(s);
+    const nowhere = ["--sync-receipt", s.receipt, "--state", path.join(s.base, "sender.mjs", "state.json")];
+    assert.equal((await s.start(nowhere)).code, 3);
+    assert.match(s.sent()[2], /refused for safety/);
+  });
+
+  test("--dry-run and --test-message speak of Sync and write nothing", async t => {
+    const s = syncSetup(t);
+    refuse(s);
+    const before = fingerprint(s.base);
+    const shown = await s.watch(["--dry-run", "--lang", "fr"], { program: [] });
+    assert.equal(shown.code, 0, shown.output);
+    assert.match(shown.output, /refusée par sécurité/);
+    assert.deepEqual(fingerprint(s.base), before);
+    assert.equal((await s.watch(["--test-message"])).code, 0);
+    assert.match(s.sent()[0], /^TEST - Sync: /);
+    assert.ok(!fs.existsSync(path.dirname(s.state)));
+  });
+
+  test("a state file that would overwrite the receipt or sit in a vault is refused, and so is watching nothing", async t => {
+    const s = syncSetup(t);
+    s.write("ok");
+    const before = fingerprint(s.base);
+    for (const args of [
+      ["--sync-receipt", s.receipt, "--state", s.receipt],
+      ["--sync-receipt", s.receipt + ".lock", "--state", s.receipt],
+      ["--sync-receipt", s.receipt, "--state", path.join(s.vault, "Folder", "state.json")],
+      ["--sync-receipt", "receipt.json", "--state", s.state],
+      ["--sync-receipt", s.receipt],
+      ["--state", s.state],
+      [...s.args, "--sync-stale-minutes", "0"],
+    ]) assert.equal((await s.start(args)).code, 2, args.join(" "));
+    assert.deepEqual(fingerprint(s.base), before);
+  });
+});

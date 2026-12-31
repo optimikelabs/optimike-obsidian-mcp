@@ -163,6 +163,8 @@ La garde s’applique aussi en mode `pull-only` : `ob` n’y supprime rien à di
 
 Pour reprendre volontairement après avoir contrôlé le contenu du coffre (restauration, migration de disque), lancer une fois le producteur à la main avec `--accept-vault-root`. L’option accepte le dossier actuel comme nouvelle référence et ne lève jamais `vault_missing_synced_files`. Ne jamais la mettre dans un service ou une minuterie. Pour reconstruire un coffre depuis le distant, remettre plutôt l’état `ob` à zéro (`ob sync-unlink`, puis `ob sync-setup`) : la passe suivante est alors une première mise en route qui télécharge au lieu de supprimer. Un déplacement local de la moitié des notes répertoriées ou plus est refusé de la même façon : faire ces déplacements depuis un client qui se synchronise normalement, pas dans la copie du serveur.
 
+Pour être prévenu par e-mail quand une passe est refusée ou quand le producteur s’arrête, voir [Être prévenu que Sync est bloqué ou arrêté](#être-prévenu-que-sync-est-bloqué-ou-arrêté).
+
 Non couvert : les suppressions locales sous le seuil (voulu : une suppression ordinaire se synchronise) ; un volume recréé dont les sous-montages contiennent la moitié des notes répertoriées ou plus, quand le reçu est perdu lui aussi ; un coffre dont l’état de `ob` ne répertorie aucune note (seulement des pièces jointes), vidé sur place ; un changement entre la vérification et le démarrage de `ob` ; un système de fichiers sans date de création qui réutilise l’inode d’un dossier recréé ; une autre version de `ob` que la 0.0.14, dont il faut d’abord vérifier l’emplacement de l’état, le format de `server_files` et la règle de suppression. Après une mise à jour, l’identité du dossier est enregistrée à la première passe réussie.
 
 #### Copie modifiée seulement par le serveur
@@ -986,6 +988,76 @@ absence : regardez de temps en temps son dernier passage. Elle dit ce que le
 journal a enregistré : elle ne vérifie pas qu’Obsidian et l’extension tournent. Elle
 compare un passage au suivant : une note redevenue lisible puis de nouveau illisible
 entre deux passages n’est pas annoncée de nouveau avant le prochain rappel.
+
+### Être prévenu que Sync est bloqué ou arrêté
+
+La même commande surveille le reçu décrit dans [Reçu Sync externe](#reçu-sync-externe)
+avec `--sync-receipt`. Elle ne fait que lire le reçu. Lancez-la sur l’ordinateur qui
+fait tourner le producteur, dans une tâche planifiée séparée : un producteur arrêté ne
+peut pas le signaler lui-même.
+
+```bash
+node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
+  --sync-receipt /path/to/sync/receipt.json --state /path/to/notifier/sync-state.json \
+  --lang fr --mail-to you@example.com -- /path/to/program argument
+```
+
+| Ce que montre le reçu | Message |
+| --- | --- |
+| état `error` avec un champ `refusal`, quel que soit son code | « refusée par sécurité », tout de suite |
+| plus vieux que `--sync-stale-minutes` (15 par défaut) dans tout état, `running` compris ; absent ; illisible ; daté dans le futur au-delà de ce délai | « aucun signe récent », tout de suite |
+| aucune passe réussie depuis `--sync-error-minutes` (30 par défaut) à compter du premier contrôle qui n’en a pas vu, sans refus | « en échec depuis plus de 30 minutes » |
+| une passe réussie après un de ces messages | « elle a repris », une fois |
+
+- Chaque sorte de message part une fois, puis de nouveau toutes les `--remind-hours`
+  tant que cela dure. Une erreur isolée n’envoie rien.
+- `--sync-stale-minutes` doit dépasser le temps entre deux passes plus le
+  `--timeout-seconds` du producteur. Sinon, une synchronisation saine est annoncée
+  comme silencieuse.
+- Si la vérification elle-même n’a pas tourné pendant plus de `--sync-stale-minutes`
+  (ordinateur en veille), les deux délais repartent, une seule fois jusqu’au retour à
+  la normale : le producteur se réveille en même temps qu’elle. Un refus reste annoncé
+  tout de suite.
+- Le message et la sortie ne contiennent jamais le code du refus, un chemin ni un nom.
+  Le code se lit dans le reçu.
+- `--journal` et `--sync-receipt` peuvent être donnés ensemble, avec un seul fichier
+  d’état et un message par sujet, ou dans des tâches séparées. `--state` est refusé à
+  la place du reçu et dans un dossier qui contient `.obsidian`. Les garanties,
+  `--dry-run`, `--test-message` et les codes de sortie sont ceux de la section
+  précédente. Un reçu absent ou illisible donne `3` ; un refus, une erreur ou un reçu
+  trop vieux annoncé donne `0`.
+
+**macOS**, toutes les 5 minutes : `~/Library/LaunchAgents/local.sync-alerts.plist`, chargé avec
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.sync-alerts.plist`. Le
+dossier privé et msmtp se préparent comme dans la section précédente :
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.sync-alerts</string>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs</string>
+    <string>--sync-receipt</string><string>/path/to/sync/receipt.json</string>
+    <string>--state</string><string>/path/to/notifier/sync-state.json</string>
+    <string>--lang</string><string>fr</string>
+    <string>--mail-to</string><string>you@example.com</string>
+    <string>--</string>
+    <string>/opt/homebrew/bin/msmtp</string>
+    <string>--account=save-journal</string>
+    <string>you@example.com</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>300</integer>
+  <key>StandardOutPath</key><string>/path/to/notifier/sync-run.log</string>
+  <key>StandardErrorPath</key><string>/path/to/notifier/sync-run.log</string>
+</dict></plist>
+```
+
+Limites : personne n’est prévenu si l’ordinateur est éteint, en veille ou sans réseau.
+Un message qui n’a pas pu partir est réessayé à chaque passage. Un blocage qui commence
+et se termine entre deux passages n’est pas annoncé.
 
 ### Journaux d’opérations orphelins
 
