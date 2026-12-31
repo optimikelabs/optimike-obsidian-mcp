@@ -497,6 +497,83 @@ sections.faults = async () => {
   await t.end();
 };
 
+// --- 9 and 10. The list: whose change it is, what undo does not cover, and nothing about a denied folder -------------------
+sections.list = async () => {
+  const t = await setup("list");
+  t.reset({ "A/Note.md": "ancien\n", "A/Lien.md": "[[Note]]\n", "Privé/Journal.md": "phrase intime [[Note]]\n" });
+  const other = await startServer(t.vault, { name: t.name });
+  const list = (args = {}, server = t.server) => server.call("obsidian_undo_status", args);
+  assert.deepEqual([(await list()).changes, (await list()).nextAction], [[], "none"]);
+
+  const mine = await t.server.write("obsidian_text_patch", { path: "A/Note.md", ...patch("ancien", "nouveau") });
+  const theirs = await other.write("obsidian_note_create", { path: "A/Neuve.md", content: "neuve\n" });
+  const direct = await t.server.call("obsidian_update_note", { targetType: "filePath", targetIdentifier: "A/Directe.md", content: "x\n", modificationType: "wholeFile", wholeFileMode: "overwrite", createIfNeeded: true });
+  assert.equal(direct.isError, false, JSON.stringify(direct));
+  const seen = await list(), seenByOther = await list({}, other);
+  assert.deepEqual(seen.changes.map((change) => [change.kind, change.tool, change.paths, change.changeRef, change.thisConnection, change.undo]), [
+    ["other", "obsidian_update_note", ["A/Directe.md"], null, true, { state: "unavailable", reasonCode: "undo_not_recorded" }],
+    ["create", "obsidian_note_create", ["A/Neuve.md"], theirs.planRef, false, { state: "kept" }],
+    ["edit", "obsidian_text_patch", ["A/Note.md"], mine.planRef, true, { state: "kept" }],
+  ]);
+  assert.deepEqual(seenByOther.changes.map((change) => change.thisConnection), [false, true, false]);
+  // Two candidates of this connection: the agent asks. Only one: it can preview.
+  assert.equal(seen.nextAction, "ask_person");
+  assert.equal(seenByOther.nextAction, "obsidian_undo_plan");
+  assert.ok(seen.changes.every((change) => Math.abs(Date.now() - Date.parse(change.at)) < 60_000));
+
+  const view = await t.undo(mine.planRef);
+  const after = await list();
+  assert.deepEqual([after.changes[0].kind, after.changes[0].changeRef, after.changes[0].undoOf, after.changes[0].noteCount], ["undo", view.planRef, mine.planRef, 1]);
+  assert.equal(after.changes.find((change) => change.changeRef === mine.planRef).undoneBy, view.planRef);
+  const redone = await t.undo(view.planRef);
+  const last = (await list()).changes;
+  assert.equal(last.find((change) => change.changeRef === mine.planRef).undoneBy, null, "redone: it stands again");
+  assert.equal(last[0].changeRef, redone.planRef);
+  assert.deepEqual((await list({ path: "A/Neuve.md" })).changes.map((change) => change.changeRef), [theirs.planRef]);
+  const short = await list({ limit: 1 });
+  assert.deepEqual([short.changes.length, short.truncated], [1, true]);
+  const done = await list({ planRef: redone.planRef });
+  assert.deepEqual([done.state, done.steps.length], ["done", 1]);
+  assert.equal((await list({ planRef: "obsidian-undo:v1:" + randomUUID() })).error.details.reasonCode, "undo_plan_unavailable");
+  await other.close();
+  await t.end();
+};
+
+// --- 10. A folder denied to agents: no text and no path of it, in any answer or on disk ------------------------------------
+sections.denied = async () => {
+  Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: "http://127.0.0.1:1" });
+  const { UndoRecorder } = await import("../dist/services/operations/undoRecorder.js");
+  const { UndoService } = await import("../dist/services/operations/undoService.js");
+  const { isolatedStateDirectory } = await import("./test-support/isolated-state.mjs");
+  const file = `${isolatedStateDirectory}/denied-${process.pid}.sqlite`, options = { retentionDays: 30, maxBytes: 1e9 };
+  const change = (operationId, path, extra = {}) => ({ operationId, changeRef: `obsidian-note-replace:v1:${operationId}`, kind: "edit", tool: "obsidian_note_replace",
+    path, bindingFingerprint: "a", dateKeys: [], afterText: "x", ...extra });
+  const secret = "phrase intime", refs = [randomUUID(), randomUUID(), randomUUID()];
+  const open = new UndoRecorder(file, options);
+  open.prepare(change(refs[0], "Privé/Journal.md"), [{ path: "Privé/Journal.md", text: secret, role: "self" }]);
+  open.prepare(change(refs[1], "A/Note.md", { kind: "move", newPath: "A/B.md", tool: "obsidian_note_move" }), [{ path: "A/Note.md", text: "x", role: "self" },
+    { path: "Privé/Lien.md", text: secret + " [[Note]]", role: "neighbour" }]);
+  for (const id of refs) open.settled(id, "committed");
+  open.close();
+  // The folder is denied afterwards: what was kept is erased at the next start.
+  const recorder = new UndoRecorder(file, options, (path) => path.startsWith("Privé/"));
+  recorder.other("obsidian_update_note", ["Privé/Autre.md"], "committed");
+  recorder.prepare(change(refs[2], "A/C.md", { kind: "move", newPath: "A/D.md" }), [{ path: "A/C.md", text: "x", role: "self" }, { path: "Privé/Lien.md", text: secret, role: "neighbour" }]);
+  const service = new UndoService(recorder, { status: async () => { throw new Error("never asked"); } });
+  assert.doesNotMatch(JSON.stringify(service.list({ limit: 50 }, undefined)), /Privé|intime/u);
+  await assert.rejects(service.plan(change(refs[0], "").changeRef, "k"), (error) => error.reasonCode === "undo_not_recorded" && !/Privé/u.test(JSON.stringify(error) + error.message));
+  recorder.close();
+  const { inflateRawSync, brotliDecompressSync, inflateSync, gunzipSync, zstdDecompressSync } = await import("node:zlib");
+  const database = new DatabaseSync(file, { readOnly: true });
+  for (const { name } of database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) for (const row of database.prepare(`SELECT * FROM "${name}"`).all()) for (const value of Object.values(row)) {
+    const forms = [value instanceof Uint8Array ? Buffer.from(value) : Buffer.from(String(value))];
+    for (const expand of [inflateRawSync, brotliDecompressSync, inflateSync, gunzipSync, zstdDecompressSync]) try { forms.push(expand(forms[0])); } catch { /* Another format. */ }
+    for (const form of forms) assert.doesNotMatch(form.toString("utf8"), /Privé|intime/u, name);
+  }
+  database.close();
+  for (const suffix of ["", "-wal"]) { let raw = Buffer.alloc(0); try { raw = readFileSync(file + suffix); } catch { /* No journal left. */ } assert.equal(raw.includes(Buffer.from("Privé/")), false, `bytes of ${suffix || "the file"}`); }
+};
+
 for (const name of wanted.length ? wanted : Object.keys(sections)) {
   const started = Date.now();
   await sections[name]();
