@@ -380,6 +380,8 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   BASE_FORMULA_ENGINE_REFUSAL,
   ...NOTE_NAME_REASON_CODES,
   ...NATIVE_MOVE_PUBLIC_REASON_CODES,
+  "move_batch_refused", "move_batch_duplicate", "move_batch_cycle", "move_input_ambiguous", "move_note_changed", "move_note_missing",
+  "move_requires_obsidian", "move_step_refused", "move_step_uncertain", "move_links_unverified",
   ...OPERON_REFUSAL_CODES,
   ...TEXT_PATCH_REFUSAL_CODES,
   ...APPLY_CONFIRMATION_REFUSAL_CODES,

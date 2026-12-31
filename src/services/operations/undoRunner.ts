@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isPublicReasonCode } from "../../utils/internal/errorHandler.js";
+import { isCanvasPath } from "../nativeNoteMoveContract.js";
 import { runTrace } from "./changeTrace.js";
 import { operationDigest } from "./contract.js";
 import { linkPath, linkSpellingPairs, maskedLinksSha256, spellsPath } from "./linkForms.js";
@@ -18,6 +19,10 @@ export const RUN_PLAN_LIFETIME_MS = 24 * 60 * 60 * 1000;
 /** Obsidian finishes repairing links after the rename returns. */
 const LINK_REPAIR_WAIT_MS = 5_000;
 const CONFLICT_RETRIES = 3;
+/** Obsidian saves what is typed after two seconds at most. */
+const EDITOR_SAVE_WAIT_MS = 1_000;
+/** Refusals of a move that end by themselves: a date plugin wrote a citing note, or someone has just typed in it. */
+const PASSING_MOVE_REFUSALS = new Set(["undo_note_changed", "move_metadata_unavailable", "move_note_being_edited"]);
 
 type StepRecord = {
   step: Step;
@@ -26,10 +31,12 @@ type StepRecord = {
   attempt: number;
   planRef?: string;
   reasonCode?: string;
+  /** The file that prevented the step, when its refusal named one. */
+  blockingPath?: string;
   /** Texts only: the note is what was kept (true), or only its links were repaired (false). */
   exact?: boolean;
 };
-type StepEnd = Pick<StepRecord, "state" | "reasonCode" | "exact" | "planRef">;
+type StepEnd = Pick<StepRecord, "state" | "reasonCode" | "blockingPath" | "exact" | "planRef">;
 
 
 /** Reason codes of the launched operations that have an undo wording. */
@@ -83,9 +90,9 @@ export class UndoRunner implements StepRunner {
     for (const { step, state: done, exact } of steps) if (done === "done" && "operationId" in step && step.type !== "trash") texts.set(step.path, exact !== false);
     return {
       contractVersion: UNDO_CONTRACT_VERSION, planRef: RUN_PREFIXES[run.kind] + run.runId, state, ...(run.changeRef ? { changeRef: run.changeRef } : {}),
-      steps: steps.map(({ step, state: stepState, reasonCode, planRef }, index) => ({ index, action: step.type,
+      steps: steps.map(({ step, state: stepState, reasonCode, blockingPath, planRef }, index) => ({ index, action: step.type,
         path: step.type === "move" ? step.from : step.path, ...(step.type === "move" ? { newPath: step.to } : {}), state: stepState,
-        ...(reasonCode ? { reasonCode } : {}), ...(planRef ? { planRef } : {}) })),
+        ...(reasonCode ? { reasonCode } : {}), ...(blockingPath ? { blockingPath } : {}), ...(planRef ? { planRef } : {}) })),
       exactNotes: [...texts.values()].filter(Boolean).length,
       linksRepairedOnly: [...texts].filter(([, exact]) => !exact).map(([path]) => path),
       // Calling again is always safe: a step is launched again only once its earlier attempt is proven without effect.
@@ -139,7 +146,7 @@ export class UndoRunner implements StepRunner {
         if (record.state === "done") continue;
         if (this.now() - started > budgetMs) return this.viewOf({ ...run, steps: JSON.stringify(steps), state: "in_progress" });
         const end = await runTrace.run({ runId, index }, () => this.execute(runId, index, steps, () => save("in_progress")));
-        Object.assign(record, { reasonCode: undefined }, end);
+        Object.assign(record, { reasonCode: undefined, blockingPath: undefined }, end);
         if (end.state === "done") { save("in_progress"); continue; }
         state = end.state === "uncertain" ? "uncertain" : "stopped";
         save(state);
@@ -174,16 +181,19 @@ export class UndoRunner implements StepRunner {
       const end = await this.launch(runId, index, record, prepared.operation, save);
       if (end.state === "done" && prepared.exact !== undefined) end.exact = prepared.exact;
       // The note moved between the reading and the write (a date plugin, an editor): judge the new text again.
-      if (record.step.type !== "restore_text" || end.reasonCode !== "undo_note_changed" || retry >= CONFLICT_RETRIES) return end;
+      const passing = record.step.type === "restore_text" ? end.reasonCode === "undo_note_changed"
+        : record.step.type === "move" && PASSING_MOVE_REFUSALS.has(end.reasonCode ?? "");
+      if (end.state !== "refused" || !passing || retry >= CONFLICT_RETRIES) return end;
       record.attempt += 1;
       delete record.planRef;
-      await this.sleep(150 * (retry + 1));
+      await this.sleep(end.reasonCode === "move_note_being_edited" ? EDITOR_SAVE_WAIT_MS : 150 * (retry + 1));
     }
   }
 
   private refused(error: unknown, record: StepRecord): StepEnd {
     if (isUnavailable(error)) return { state: "pending", reasonCode: "undo_requires_obsidian", planRef: record.planRef };
-    return { state: "refused", reasonCode: publicReason(reasonOf(error)), planRef: record.planRef };
+    const blockingPath = (error as { details?: { blockingPath?: unknown } }).details?.blockingPath;
+    return { state: "refused", reasonCode: publicReason(reasonOf(error)), ...(typeof blockingPath === "string" ? { blockingPath } : {}), planRef: record.planRef };
   }
 
   private async launch(runId: string, index: number, record: StepRecord, operation: UndoOperation, save: () => void): Promise<StepEnd> {
@@ -203,7 +213,7 @@ export class UndoRunner implements StepRunner {
     }
     const ended = this.endOf(receipt, record);
     if (ended) {
-      if (ended.state === "done" && record.step.type === "move") await this.awaitLinkRepair(receipt);
+      if (ended.state === "done" && record.step.type === "move" && await this.awaitLinkRepair(receipt) === "failed") ended.reasonCode = "move_links_unverified";
       return ended;
     }
     const known = await this.reconcile(record);
@@ -258,12 +268,14 @@ export class UndoRunner implements StepRunner {
     return note && this.masked(note.content, await this.keys());
   }
 
-  private async awaitLinkRepair(receipt: UndoReceipt): Promise<void> {
+  /** What Obsidian shows of the links once repaired, as the status of the move reports it. */
+  private async awaitLinkRepair(receipt: UndoReceipt): Promise<string | undefined> {
     const until = this.now() + LINK_REPAIR_WAIT_MS;
     while (receipt.graph_postflight === "pending" && this.now() < until) {
       await this.sleep(100);
-      try { receipt = await this.engine.operationStatus(receipt.planRef); } catch { return; }
+      try { receipt = await this.engine.operationStatus(receipt.planRef); } catch { return undefined; }
     }
+    return receipt.graph_postflight;
   }
 
   private async prepare(step: Step, steps: readonly StepRecord[]): Promise<{ operation: UndoOperation; exact?: boolean } | StepEnd> {
@@ -287,6 +299,8 @@ export class UndoRunner implements StepRunner {
     if (step.type === "recreate") return { operation: this.engine.recreate(step.path, kept, change.dateKeys) };
 
     const now = await this.engine.read(step.path);
+    // Obsidian repaired this Canvas when the notes moved back. It is not written again: it says whether it is the same.
+    if (isCanvasPath(step.path)) return { state: "done", exact: now?.content === kept };
     if (!now) return { state: "refused", reasonCode: "undo_note_missing" };
     if (change.kind === "move") {
       if (!await this.onlyLinksDiffer(kept, now.content, step.path, change.dateKeys, steps)) return { state: "done", exact: false };

@@ -224,7 +224,7 @@ export async function registerRuntimeTools(
   const familyRuntime = (family: typeof headlessFamilies[number]) =>
     governedNoteReplaceRuntime?.planningOnly && !headlessFamilies.includes(family) ? undefined : governedNoteReplaceRuntime;
   await registerGovernedNoteReplaceTools(server, familyRuntime("note-replace"));
-  registerNativeNoteMoveTools(server, governedNoteReplaceRuntime?.nativeMove);
+  registerNativeNoteMoveTools(server, governedNoteReplaceRuntime?.nativeMove, governedNoteReplaceRuntime?.moveBatch);
   registerNoteDeleteTools(server, governedNoteReplaceRuntime?.noteDelete);
   registerNoteCreateTools(server, governedNoteReplaceRuntime?.noteCreate);
   registerUndoTools(server, governedNoteReplaceRuntime?.undo);

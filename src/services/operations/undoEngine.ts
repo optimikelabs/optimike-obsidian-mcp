@@ -27,6 +27,8 @@ export interface UndoEngine {
   recreate(path: string, text: string, dateKeys: readonly string[]): UndoOperation;
   /** Status of any operation of the four families, reconciled with Obsidian. */
   operationStatus(planRef: string): Promise<UndoReceipt>;
+  /** Folders a move created for its destination. */
+  createdFolders(planRef: string): Promise<string[]>;
   /** Asked when the vault does not show the effect: true once the Bridge guarantees that no attempt can still produce it. */
   proveAbsent(planRef: string): Promise<boolean>;
   /** Read-only checks of Obsidian itself. Throw its refusal. */

@@ -82,6 +82,8 @@ import type { OperationReceipt } from "../../../services/operations/contract.js"
 import { UndoCapture, undoFileOf, UndoRecorder } from "../../../services/operations/undoRecorder.js";
 import { textSha256 } from "../../../services/operations/undoStore.js";
 import { resolveLinksThroughBridge, type UndoEngine, type UndoReceipt } from "../../../services/operations/undoEngine.js";
+import { NoteMoveBatch } from "../../../services/operations/noteMoveBatch.js";
+import { UndoRunner } from "../../../services/operations/undoRunner.js";
 import { UndoService } from "../../../services/operations/undoService.js";
 import { nativeMoveBridgeRefusal } from "../../../services/nativeNoteMoveRefusals.js";
 import { verifyNoteDeletePreflight } from "../../../services/noteDeleteContract.js";
@@ -883,6 +885,7 @@ export class GovernedNoteReplaceRuntime {
   readonly noteDelete: NoteDeleteOperationAdapter | undefined;
   /** Absent without Obsidian, or when no text is kept. */
   readonly undo: UndoService | undefined;
+  readonly moveBatch: NoteMoveBatch | undefined;
   private closed = false;
   private readonly closure: AdministrativeClosureService;
   private readonly unsettledObserver: UnsettledOperationObserver;
@@ -962,8 +965,12 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
               : "native_backend_unavailable";
       }
     }
-    this.undo = undoRecorder?.enabled && rest && nativeMoveBackend && noteCreateBackend && noteDeleteBackend
-      ? new UndoService(undoRecorder, this.undoEngine(rest, nativeMoveBackend, noteCreateBackend, noteDeleteBackend)) : undefined;
+    if (undoRecorder && rest && nativeMoveBackend && noteCreateBackend && noteDeleteBackend) {
+      const engine = this.undoEngine(rest, nativeMoveBackend, noteCreateBackend, noteDeleteBackend);
+      if (undoRecorder.enabled) this.undo = new UndoService(undoRecorder, engine);
+      // A batch works without undo: its steps are kept, no text is.
+      this.moveBatch = new NoteMoveBatch(new UndoRunner(() => undoRecorder.store, engine, (path) => undoRecorder.isDenied(path)), nativeMoveBackend, this.undo);
+    }
     this.leaseHeartbeat = setInterval(() => {
       try {
         this.journal.renewExecutionLease();
@@ -1275,9 +1282,10 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
       operationStatus,
       status: () => this.backend.status(),
       dateKeys: (status) => GovernedAtomicWriteBackend.dateKeys(status as never),
+      createdFolders: async (planRef) => (await move.status(planRef).catch(() => undefined))?.foldersToCreate ?? [],
       read: async (path) => {
         try {
-          const { content, sha256 } = await this.backend.read({ contractVersion: 1, path });
+          const { content, sha256 } = isCanvasPath(path) && moves.readCanvas ? await moves.readCanvas(path) : await this.backend.read({ contractVersion: 1, path });
           return { content, sha256 };
         } catch (error) {
           if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) return undefined;

@@ -93,6 +93,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "asset_file_mime_invalid", "asset_file_reference_invalid", "asset_file_size_invalid", "asset_file_url_invalid",
     "asset_plan_invalid",
     "undo_already_undone",
+    "move_batch_refused", "move_batch_duplicate", "move_batch_cycle", "move_input_ambiguous",
   ],
   reread_state: [
     "vault_instructions_unread", "vault_instructions_changed_since_plan", "vault_instructions_plan_unsealed",
@@ -113,7 +114,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "canvas_edge_changed_before_incident_removal", "canvas_edge_exists", "canvas_edge_missing",
     "canvas_node_exists", "canvas_node_missing",
     "asset_destination_exists", "asset_file_reference_changed", "asset_source_changed", "asset_source_policy_changed",
-    "undo_origin_uncertain",
+    "undo_origin_uncertain", "move_note_changed", "move_note_missing",
   ],
   ask_person: [
     "move_citing_file_unsupported",
@@ -161,7 +162,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "headless_create_source_mounted_twice", "headless_create_staging_invalid", "headless_create_staging_other_volume",
     "headless_replace_previous_unsettled", "headless_replace_save_journal_unset", "headless_replace_vault_unmarked", "headless_vault_lock_path_too_long",
     "undo_note_changed", "undo_path_taken", "undo_note_missing", "undo_folder_missing", "undo_permission_missing",
-    "undo_requires_obsidian", "undo_bridge_update_required",
+    "undo_requires_obsidian", "undo_bridge_update_required", "move_requires_obsidian",
   ],
   stop: [
     "headless_search_cancelled", "cancelled", "apply_confirmation_declined", "consent_denied",
@@ -217,6 +218,7 @@ const WRITE_NOT_EXCLUDED: ReasonCodesByAction = {
     "EXTERNAL_ROOT_NOT_FOUND", "EXTERNAL_ROOT_TARGET_EXISTS", "EXTERNAL_ROOT_PRECONDITION_FAILED",
     "EXTERNAL_ROOT_NON_VERIFIABLE",
     "undo_plan_unavailable", "undo_key_mismatch", "undo_step_refused", "undo_step_uncertain",
+    "move_step_refused", "move_step_uncertain", "move_links_unverified",
   ],
   ask_person: [
     "local_rest_unauthorized", "bridge_unavailable",

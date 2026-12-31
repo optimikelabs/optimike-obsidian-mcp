@@ -31,7 +31,7 @@ const capability = (status: unknown, grant: Grant): Capability => {
   return value?.[grant === "create" ? "noteCreate" : grant === "move" ? "nativeMove" : "noteDelete"];
 };
 
-export type UndoWarning = { code: "content_changed_since_move" | "incoming_links_will_break" | "links_repaired_not_exact" | "copy_stays_in_trash" | "file_dates_not_restored"; paths?: string[] };
+export type UndoWarning = { code: "content_changed_since_move" | "incoming_links_will_break" | "links_repaired_not_exact" | "copy_stays_in_trash" | "file_dates_not_restored" | "created_folders_stay"; paths?: string[] };
 export type ChangeView = {
   changeRef: string | null; kind: string; tool: string; paths: string[]; noteCount: number; at: string; thisConnection: boolean;
   undo: { state: "kept" | "unavailable"; reasonCode?: string }; undoneBy: string | null; undoOf: string | null;
@@ -54,6 +54,10 @@ export class UndoService {
   private undoneBy(changeRef: string): StoredRun | undefined {
     return this.store.runsOfChange(changeRef).find((run) => run.kind === "undo" && this.wrote(run) && !this.undoneBy(RUN_PREFIXES.undo + run.runId));
   }
+  assertNotUndone(changeRef: string): void {
+    const undone = this.undoneBy(changeRef);
+    if (undone) refuse("undo_already_undone", { redoRef: UNDO_PREFIX + undone.runId });
+  }
   private wrote(run: StoredRun): boolean {
     return run.state === "done" || this.store.changesOfRun(run.runId).some((change) => change.outcome === "committed");
   }
@@ -72,7 +76,7 @@ export class UndoService {
       const changeRef = run ? RUN_PREFIXES[run.kind] + run.runId : change.changeRef;
       const reasonCode = members.map((item) => this.unavailable(item)).find((reason) => reason !== undefined);
       const undone = changeRef === null ? undefined : this.undoneBy(changeRef);
-      views.push({ changeRef: change.kind === "other" ? null : changeRef, kind: run ? run.kind === "undo" ? "undo" : "moves" : change.kind, tool: run ? "obsidian_undo" : change.tool,
+      views.push({ changeRef: change.kind === "other" ? null : changeRef, kind: run ? run.kind === "undo" ? "undo" : "moves" : change.kind, tool: run?.kind === "undo" ? "obsidian_undo" : change.tool,
         paths: paths.slice(0, 20), noteCount: run ? unique(members.map((item) => item.path)).length : change.kind === "other" ? paths.length : 1,
         at: new Date(change.at).toISOString(), thisConnection: connection !== undefined && members.some((item) => item.connection === connection),
         undo: reasonCode ? { state: "unavailable", reasonCode } : { state: "kept" },
@@ -104,8 +108,7 @@ export class UndoService {
       return this.preview(this.runner.viewOf(known), [], known.createdAt);
     }
     const changes = this.changesOf(changeRef);
-    const undone = this.undoneBy(changeRef);
-    if (undone) refuse("undo_already_undone", { redoRef: UNDO_PREFIX + undone.runId });
+    this.assertNotUndone(changeRef);
 
     let status: unknown;
     try { status = await this.engine.status(); } catch { return refuse("undo_requires_obsidian"); }
@@ -134,7 +137,10 @@ export class UndoService {
     if (run) {
       const stored = this.store.getRun(run[2]);
       if (!stored || RUN_PREFIXES[stored.kind] !== run[1]) refuse("undo_not_recorded");
-      changes = this.store.changesOfRun(run[2]);
+      // Still being executed: what it will have done is not known yet.
+      if (stored!.leaseUntil > this.now()) refuse("undo_origin_uncertain", { planRef: changeRef });
+      // A step taken back on its own is not taken back twice.
+      changes = this.store.changesOfRun(run[2]).filter((change) => change.changeRef === null || !this.undoneBy(change.changeRef));
       if (changes.length === 0) refuse("undo_not_applied");
     } else {
       const change = this.store.getChange(changeRef.slice(changeRef.lastIndexOf(":") + 1)) ?? this.store.getChange(changeRef);
@@ -192,9 +198,11 @@ export class UndoService {
   private async steps(changes: readonly StoredChange[], status: unknown, warnings: UndoWarning[]): Promise<Step[]> {
     const steps: Step[] = [], last = Math.max(...changes.map((change) => change.seq));
     const moves = changes.filter((change) => change.kind === "move").reverse();
-    const texts = new Map<string, Step>();
+    const texts = new Map<string, Step>(), created: string[] = [];
+    // A note the group had already moved has its first text under its first name.
+    const movedHere = (path: string, change: StoredChange) => moves.some((move) => move.newPath === path && move.seq < change.seq);
     for (const change of changes) if (change.kind === "move")
-      for (const image of this.store.imagePaths(change.operationId)) if (!texts.has(image.path)) texts.set(image.path, { type: "restore_text", path: image.path, operationId: change.operationId });
+      for (const image of this.store.imagePaths(change.operationId)) if (!texts.has(image.path) && !movedHere(image.path, change)) texts.set(image.path, { type: "restore_text", path: image.path, operationId: change.operationId });
 
     for (const [index, change] of moves.entries()) {
       this.granted(status, "move", change);
@@ -206,15 +214,17 @@ export class UndoService {
       const kept = this.store.imageText(change.operationId, to);
       if (kept === undefined) warnings.push({ code: "links_repaired_not_exact" });
       else if (maskedLinksSha256(withoutDates(kept, change.dateKeys)) !== await this.runner.sealMove(from)) warnings.push({ code: "content_changed_since_move", paths: [from] });
+      created.push(...await this.engine.createdFolders(change.changeRef!));
       if (index === 0) await this.checkMove(from, to);
       steps.push({ type: "move", from, to, maskedSha256: maskedSha256! });
     }
+    if (created.length) warnings.push({ code: "created_folders_stay", paths: unique(created) });
     if (moves.length) { this.granted(status, "edit", { ...moves[0], kind: "move" }); steps.push(...texts.values()); }
 
     for (const change of [...changes].reverse()) {
       const path = change.path!, missing = this.unavailable(change) as UndoReasonCode | undefined;
       // A move of the group kept an older text of this note, under its name of that time.
-      const covered = texts.has(path) || moves.some((move) => move.newPath === path && move.seq < change.seq);
+      const covered = texts.has(path) || movedHere(path, change);
       if (change.kind === "move" || (change.kind === "edit" && covered)) continue;
       if (missing) refuse(missing);
       const now = await this.engine.read(path);
