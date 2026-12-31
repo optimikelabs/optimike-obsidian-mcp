@@ -34,7 +34,11 @@ protégées ; les exemples placés dans un bloc de code fenced restent du texte.
 
 ## Représentation du texte et protection des tâches
 
-Les fins de ligne LF, CRLF et mixtes sont supportées. Un CR nu est refusé avant
+Les fins de ligne LF, CRLF et mixtes sont supportées. Dans une note dont
+toutes les lignes finissent en CRLF, le texte de chaque opération envoyé avec de
+simples LF est lu en CRLF : une recherche `replace_literal` de plusieurs lignes
+trouve son passage, et aucun remplacement ni ajout ne mélange les fins de ligne
+de la note. Le reçu garde l'opération telle qu'elle a été envoyée. Un CR nu est refusé avant
 le plan. Le patch conserve un BOM UTF-8 existant et refuse d’en ajouter un.
 Le plan exige Atomic Write Bridge 0.10.1 ou plus récent. Une note avec BOM qui
 nécessite une date de création doit être datée dans Obsidian avant le plan.
@@ -105,6 +109,7 @@ n’accepte de nouveau que ce même plan.
 | réponse absente, expirée, altérée ou d’un autre plan, ou acceptation sans la capacité déclarée | `apply_confirmation_invalid`, rien n’est écrit |
 | erreur du client, erreur de relais ou délai dépassé | `apply_confirmation_unavailable`, rien n’est écrit |
 | note modifiée depuis le plan | `apply_confirmation_target_changed`, pas de question, rien n’est écrit |
+| sans Obsidian, Sync en cours ou preuve Sync périmée | `headless_markdown_sync_running_retry` ou `upstream_sync_write_blocked`, pas de question, rien n’est écrit |
 
 Les refus sont des erreurs avec `mutationMayHaveApplied: false`, jamais des
 succès. Le plan reste `planned` : l’appliquer de nouveau repose la question.

@@ -34,7 +34,11 @@ blocks remain ordinary body text.
 
 ## Text representation and task protection
 
-LF, CRLF, and mixed line endings are supported. A bare CR is refused before
+LF, CRLF, and mixed line endings are supported. In a note whose every line
+ends with CRLF, the text of every operation sent with plain LF is read as CRLF:
+a multi-line `replace_literal` search finds its lines, and no replacement or
+added text mixes the note's line endings. The receipt keeps the operation as it
+was sent. A bare CR is refused before
 planning. The patch preserves an existing UTF-8 BOM and refuses to add one.
 The plan requires Atomic Write Bridge 0.10.1 or later. A BOM-bearing note that
 needs a creation date must be dated in Obsidian before planning.
@@ -102,6 +106,7 @@ decline or cancel. Because the message names one plan, a host that remembers an
 | missing, expired, tampered or other-plan answer, or an accept without the declared capability | `apply_confirmation_invalid`, nothing written |
 | client error, relay error or timeout | `apply_confirmation_unavailable`, nothing written |
 | note changed since planning | `apply_confirmation_target_changed`, not asked, nothing written |
+| without Obsidian, Sync is running or its evidence is stale | `headless_markdown_sync_running_retry` or `upstream_sync_write_blocked`, not asked, nothing written |
 
 Refusals are errors with `mutationMayHaveApplied: false`, never successes. The
 plan stays `planned`: applying it again asks again. After

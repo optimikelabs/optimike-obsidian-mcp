@@ -129,7 +129,7 @@ export async function registerGovernedNoteReplaceTools(
         runtime.planPublicDirect(params),
       ),
   );
-  if (!runtime.planningOnly || runtime.replacePublishable) {
+  if (runtime.applies("note-replace")) {
     server.registerTool(
       "obsidian_note_replace_apply",
       {
@@ -161,7 +161,7 @@ export async function registerGovernedNoteReplaceTools(
         runtime.statusPublicDirectPlan(params.planRef),
       ),
   );
-  if (!runtime.planningOnly || runtime.replacePublishable) {
+  if (runtime.applies("note-replace")) {
     server.registerTool(
       "obsidian_note_replace_recover",
       {

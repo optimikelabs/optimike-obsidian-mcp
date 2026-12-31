@@ -1,8 +1,10 @@
 import path from "node:path";
-import { McpError } from "../../types-global/errors.js";
+import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { isReadOnlyFile, READ_ONLY_FILE, READ_ONLY_FILE_MESSAGE } from "../readOnlyFiles.js";
 import { config } from "../../config/index.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
-import { abandonTrialPublication, confirmTrialPublication } from "./publicationJournalTrial.js";
+import { headlessPatchOutdated, isHeadlessReplacement } from "./headlessMarkdownPlanPolicy.js";
+import { abandonTrialPublication, confirmTrialPublication, REPLACEMENT_TOOLS } from "./publicationJournalTrial.js";
 import { orReload, SAVE_JOURNAL_PREPARED_COPY } from "./headlessNoteCreateApply.js";
 import { CHANGED_AFTER_EXCHANGE, DATED_ATTEMPT_STOPPED, DISPLACED_FILE_MISSING, DISPLACED_VERSION_KEPT, DISPLACED_VERSION_ON_DISK, EFFECT_UNPROVEN, PREVIOUS_UNSETTLED, STAGE_UNIDENTIFIED_KEPT } from "./filesystemWriteEffect.js";
 import { stagingNameOf, VAULT_UNMARKED, VAULT_UNMARKED_MESSAGE } from "./headlessReplacePublication.js";
@@ -11,13 +13,15 @@ import {
   ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
 
-/* Published replacement of an existing note without Obsidian (note-replace, off by default). The worker
+/* Published change of an existing note without Obsidian (note-replace, text-patch and frontmatter-patch, each off by
+ * default): a patch is sealed as the complete next note, so it is published as a replacement of it. The worker
  * refuses before any effect unless the Linux exchange, a fresh Sync receipt and the save journal are there;
  * the save journal keeps both versions first. Only a verified effect confirmed by the save journal commits. */
 
 export const HEADLESS_NOTE_REPLACE_PROOF = "headless-note-replace";
 const SYNC_RUNNING_RETRY = "headless_markdown_sync_running_retry";
 const NOT_STARTED_RETRY = "publication_not_started_retry";
+const PATCH_OUTDATED = "headless_markdown_plan_outdated";
 const SEAL_CONFLICTS = new Set(["headless_markdown_seal_seal", "headless_markdown_seal_basis", "headless_markdown_seal_dates",
   "headless_operation_file_changed"]);
 
@@ -82,7 +86,7 @@ export async function applyHeadlessNoteReplace(journal: ObsidianNoteReplaceJourn
   if (!config.headlessCreateSaveJournalDirectory) return move(journal, plan, "rejected", "save_journal_required");
   const admitted = await planner.replacementCommand(plan);
   if ("refusal" in admitted) {
-    const reason = "headless_markdown_seal_" + admitted.refusal;
+    const reason = admitted.refusal === READ_ONLY_FILE ? READ_ONLY_FILE : "headless_markdown_seal_" + admitted.refusal;
     return move(journal, plan, SEAL_CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
   }
   // The worker's row exists (planned) before the plan says applying: from then on a missing row is a lost journal,
@@ -153,9 +157,12 @@ export async function reconcileHeadlessNoteReplace(journal: ObsidianNoteReplaceJ
 }
 
 const MESSAGES: Record<string, string> = {
+  [READ_ONLY_FILE]: READ_ONLY_FILE_MESSAGE,
   [SYNC_RUNNING_RETRY]: "Sync was running, so the note was not changed. The plan stays valid: send the same apply again in a moment.",
   [NOT_STARTED_RETRY]: "Recover proved, under the vault lock, that the interrupted replacement never started: the note was not changed and the plan stays valid. Send the same apply again.",
   [DATED_ATTEMPT_STOPPED]: "The replacement stopped after its dates were set and before any write, so the note was not changed. A plan is dated once: plan the replacement again.",
+  [PATCH_OUTDATED]: "This patch was planned by an earlier version of the server, which could not publish it, so it cannot be applied. The note was not changed. Plan the same change again with a new idempotencyKey.",
+  headless_markdown_seal_dates: "The dates this plan was sealed with cannot be written: they are no longer due, the note's properties cannot be edited around them, or an earlier version of the server planned a creation date for a note that has none. The note was not changed. Read the note, then plan the same change again with a new idempotencyKey.",
   save_journal_required: "This replacement needs the save journal (OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR) to keep both versions first. The note was not changed.",
   save_journal_prepare_refused: "The save journal could not keep both versions of the note (absent, full, misplaced, closed for maintenance or another generation), so the note was not changed.",
   headless_atomic_exchange_unavailable: "This server cannot atomically exchange an existing note (Linux renameat2 is required), so the note was not changed.",
@@ -172,27 +179,56 @@ const MESSAGES: Record<string, string> = {
   save_journal_publication_pending: "The save journal could not confirm this replacement: another version may have replaced the note before confirmation. Nothing was written again. The exact bytes stay in the save journal, which lists the plan as a publication to verify.",
 };
 
-/** Public refusal of a headless replacement receipt, if any. */
 const KEPT = new Set([DISPLACED_VERSION_KEPT, DISPLACED_VERSION_ON_DISK, STAGE_UNIDENTIFIED_KEPT]);
 /** The only conflicts decided with a proof that this plan never changed the note: a seal refused before the worker's
  * row left `planned`, or a change found before the exchange (no durable staged mark). Every other conflict keeps the
  * mutation uncertain. A rejection is only ever recorded with such a proof. */
 const NO_EFFECT_CONFLICTS = new Set([...SEAL_CONFLICTS, DATED_ATTEMPT_STOPPED, "aborted_external_change", STAGE_UNIDENTIFIED_KEPT]);
 
+/** The refusal of a check made before any effect while Sync runs: the plan stays valid, the same apply is sent again. */
+export function headlessSyncRunning(): McpError {
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, MESSAGES[SYNC_RUNNING_RETRY]!,
+    { reasonCode: SYNC_RUNNING_RETRY, mutationMayHaveApplied: false, retryable: true });
+}
+
+/** The same check when the Sync evidence is stale, in error or no longer the one the seal admits: the note was not
+ * compared, and the plan is left as it is. */
+export function headlessSyncBlocked(): McpError {
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Fresh Sync evidence that admits this plan is required, so the note was not changed. The plan is unchanged: once Sync has completed a new pull, send the same apply again. If it is refused again, plan the change again.",
+    { reasonCode: "upstream_sync_write_blocked", mutationMayHaveApplied: false, retryable: false });
+}
+
+/** A sealed plan whose dates its application would refuse: its status says so before any apply. */
+export function headlessSealedDatesRefusal() {
+  const reasonCode = "headless_markdown_seal_dates";
+  return { reasonCode, message: MESSAGES[reasonCode]!, mutationMayHaveApplied: false as const, retryable: false };
+}
+
+/** Public refusal of a headless replacement or patch receipt, if any. */
 export function headlessNoteReplaceRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure" | "path" | "operationId">) {
-  if (plan.headlessMarkdown?.family !== "note-replace" || !plan.failure) return undefined;
+  const family = plan.headlessMarkdown?.family;
+  if (!isHeadlessReplacement(family)) return undefined;
+  if (plan.status === "planned" && isReadOnlyFile(plan.path)) {
+    return { reasonCode: READ_ONLY_FILE, message: READ_ONLY_FILE_MESSAGE, mutationMayHaveApplied: false, retryable: false };
+  }
+  if (plan.status === "planned" && headlessPatchOutdated(plan.headlessMarkdown)) {
+    return { reasonCode: PATCH_OUTDATED, message: MESSAGES[PATCH_OUTDATED]!, mutationMayHaveApplied: false, retryable: false };
+  }
+  if (!plan.failure) return undefined;
+  // The messages name the recover tool of the plan's own family: another family's tool does not know its planRef.
+  const messageOf = (reason: string) => MESSAGES[reason]?.replaceAll("obsidian_note_replace_recover", REPLACEMENT_TOOLS[family] + "_recover");
   const failure = /^[a-z][a-z0-9_]{0,95}$/u.test(plan.failure) ? plan.failure : "publication_unverified";
   if (plan.status === "planned") {
-    return failure === SYNC_RUNNING_RETRY || failure === NOT_STARTED_RETRY ? { reasonCode: failure, message: MESSAGES[failure]!, mutationMayHaveApplied: false, retryable: true } : undefined;
+    return failure === SYNC_RUNNING_RETRY || failure === NOT_STARTED_RETRY ? { reasonCode: failure, message: messageOf(failure)!, mutationMayHaveApplied: false, retryable: true } : undefined;
   }
   const keptFile = KEPT.has(failure) ? keptFileOf(plan) : undefined;
   if (plan.status === "outcome_unknown") {
-    return { reasonCode: failure, message: MESSAGES[failure] ?? MESSAGES.publication_unverified!, mutationMayHaveApplied: true, retryable: true, ...(keptFile ? { keptFile } : {}) };
+    return { reasonCode: failure, message: messageOf(failure) ?? messageOf("publication_unverified")!, mutationMayHaveApplied: true, retryable: true, ...(keptFile ? { keptFile } : {}) };
   }
   if (plan.status !== "conflict" && plan.status !== "rejected") return undefined;
   const mutationMayHaveApplied = plan.status === "conflict" && !NO_EFFECT_CONFLICTS.has(failure);
   return { reasonCode: failure, mutationMayHaveApplied,
-    message: MESSAGES[failure] ?? (mutationMayHaveApplied
+    message: messageOf(failure) ?? (mutationMayHaveApplied
       ? "The replacement is not committed and may have changed the note. Nothing was written again. Compare the note with the versions the save journal keeps."
       : "The sealed replacement was not published. This plan did not change the note."), ...(keptFile ? { keptFile } : {}) };
 }

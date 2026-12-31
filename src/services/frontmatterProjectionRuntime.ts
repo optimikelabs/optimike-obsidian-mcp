@@ -289,6 +289,13 @@ export class GovernedFrontmatterRuntime {
   async plan(
     input: GovernedFrontmatterPlanInput,
   ): Promise<FrontmatterProjectionReceipt> {
+    try { return await this.planPatch(input); }
+    finally { await this.noteRuntime.reconcilePublications?.("frontmatter-patch", "plan"); }
+  }
+
+  private async planPatch(
+    input: GovernedFrontmatterPlanInput,
+  ): Promise<FrontmatterProjectionReceipt> {
     await this.noteRuntime.authorizeHeadlessPlan?.("frontmatter-patch", input.path);
     const publicKey = normalizedPublicKey(input.idempotencyKey);
     const { operations, intentDigest } = canonicalIntent(
@@ -360,6 +367,8 @@ export class GovernedFrontmatterRuntime {
     const before = this.noteRuntime.inspect(childPlanRef);
     const projection = storedProjection(before, publicKey);
     assertDomainWritePolicy("apply", before, projection);
+    // Before the apply, never after it: a publication this apply leaves unconfirmed stays prepared until its status.
+    await this.noteRuntime.reconcilePublications?.("frontmatter-patch", "apply");
     const child = await this.noteRuntime.apply(
       childPlanRef,
       before.idempotencyKey,

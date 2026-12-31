@@ -11,12 +11,13 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { dump, load } from "js-yaml";
+import { DEFAULT_SCHEMA, Type, dump, load } from "js-yaml";
 import { config } from "../config/index.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
 import { extractInlineTags } from "./markdownTags.js";
 import { assertNewNotePath, assertNoFoldedSibling } from "./noteNameMcp.js";
+import { assertNotReadOnlyFile } from "./readOnlyFiles.js";
 import { assertVisibleVaultWritePath } from "./hiddenVaultPath.js";
 
 export type VaultFileReadResult = {
@@ -39,13 +40,30 @@ function hashContent(content: string): string {
   return createHash("sha1").update(content).digest("hex");
 }
 
+/** A date as the note writes it. The default schema reads a local time as UTC and writes it back so. Only that type
+ * is replaced: a quoted date stays quoted, and every other YAML tag is read as before. */
+class WrittenDate {
+  constructor(private readonly text: string) {}
+  toString() { return this.text; }
+  // js-yaml turns a mapping key into its text only when it is not a plain object.
+  get [Symbol.toStringTag]() { return "WrittenDate"; }
+}
+const FRONTMATTER_SCHEMA = DEFAULT_SCHEMA.extend({ implicit: [new Type("tag:yaml.org,2002:timestamp", {
+  kind: "scalar",
+  resolve: (text: unknown) => typeof text === "string"
+    && /^\d{4}-\d\d?-\d\d?(?:(?:[Tt]|[ \t]+)\d\d?:\d\d:\d\d(?:\.\d*)?(?:[ \t]*(?:Z|[-+]\d\d?(?::?\d\d)?))?)?$/u.test(text),
+  construct: (text: string) => new WrittenDate(text),
+  instanceOf: WrittenDate,
+  represent: value => String(value),
+})] });
+
 function splitFrontmatter(content: string): {
   frontmatter: Record<string, unknown>;
   body: string;
 } {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/u);
   const body = match ? content.slice(match[0].length) : content;
-  const parsed = match ? load(match[1]) : {};
+  const parsed = match ? load(match[1], { schema: FRONTMATTER_SCHEMA }) : {};
   return {
     frontmatter:
       parsed && typeof parsed === "object" && !Array.isArray(parsed)
@@ -59,7 +77,7 @@ function renderWithFrontmatter(
   frontmatter: Record<string, unknown>,
   body: string,
 ): string {
-  const yaml = dump(frontmatter, { lineWidth: -1, noRefs: true }).trim();
+  const yaml = dump(frontmatter, { schema: FRONTMATTER_SCHEMA, lineWidth: -1, noRefs: true }).trim();
   return `---\n${yaml}\n---\n${body}`;
 }
 
@@ -207,6 +225,19 @@ export class VaultFileService {
     assertVisibleVaultWritePath(relative);
   }
 
+  /**
+   * Refuse a file the owner protects (`OBSIDIAN_READ_ONLY_FILES`), under the
+   * name asked for and under the one on disk (a link, a short name). Every
+   * write asks it; a dry run asks it too, so it never promises a refused write.
+   */
+  async assertNotReadOnly(filePath: string, context: RequestContext): Promise<void> {
+    if (!config.readOnlyFiles.length) return;
+    const absolutePath = this.resolveVaultPath(filePath, context);
+    assertNotReadOnlyFile(absolutePath);
+    const real = await realpath(absolutePath).catch(() => undefined);
+    if (real) assertNotReadOnlyFile(real);
+  }
+
   private async assertRealPathInsideVault(
     absolutePath: string,
     context: RequestContext,
@@ -325,6 +356,7 @@ export class VaultFileService {
   ): Promise<VaultFileReadResult> {
     const absolutePath = this.resolveVaultPath(filePath, context);
     await this.assertVisibleWriteTarget(absolutePath);
+    await this.assertNotReadOnly(filePath, context);
     await this.assertNewFileName(filePath, absolutePath);
     await this.assertParentRealPathInsideVault(absolutePath, context);
     await mkdir(path.dirname(absolutePath), { recursive: true });
@@ -611,6 +643,8 @@ export class VaultFileService {
     const targetAbsolutePath = this.resolveVaultPath(targetPath, context);
     await this.assertVisibleWriteTarget(sourceAbsolutePath);
     await this.assertVisibleWriteTarget(targetAbsolutePath);
+    await this.assertNotReadOnly(sourcePath, context);
+    await this.assertNotReadOnly(targetPath, context);
     await this.assertRealPathInsideVault(sourceAbsolutePath, context);
     await this.assertNewFileName(targetPath, targetAbsolutePath);
     await this.assertParentRealPathInsideVault(targetAbsolutePath, context);
@@ -652,6 +686,7 @@ export class VaultFileService {
     this.assertWritePreconditions(current, preconditions, context);
     const absolutePath = this.resolveVaultPath(filePath, context);
     await this.assertVisibleWriteTarget(absolutePath);
+    await this.assertNotReadOnly(filePath, context);
     await this.assertRealPathInsideVault(absolutePath, context);
     await rm(absolutePath, { force: false });
     return current;

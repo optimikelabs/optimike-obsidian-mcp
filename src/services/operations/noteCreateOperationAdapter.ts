@@ -9,6 +9,7 @@ import { NOTE_CREATE_PREFIX, NOTE_CREATE_MAX_BYTES, createPolicyDigest, noteCrea
   type NoteCreateApply, type NoteCreatePreflight } from "../noteCreateContract.js";
 import { operationDigest } from "./contract.js";
 import { frontmatterEnvelope, inspectNativeFrontmatter, rejectNonCanonical } from "../obsidianFrontmatterFormat.js";
+import { isReadOnlyFile } from "../readOnlyFiles.js";
 import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, headlessMarkdownPublishable } from "./headlessMarkdownPlanPolicy.js";
 import { applyHeadlessNoteCreate, headlessNoteCreateRefusal, reconcileHeadlessNoteCreate, unavailable } from "./headlessNoteCreateApply.js";
 import { reconcileServerCreations } from "./publicationJournalTrial.js";
@@ -311,7 +312,8 @@ export class NoteCreateOperationAdapter {
     const checkAt = postflight === "pending" && row.settlementObservationStartedAtEpochMs !== undefined
       ? row.settlementObservationStartedAtEpochMs + observationDelay(plan) : undefined;
     const refusal = headlessNoteCreateRefusal(row);
-    const applyAllowed = row.status === "planned" && (!row.headlessMarkdown || headlessMarkdownPublishable(row.headlessMarkdown));
+    const applyAllowed = row.status === "planned" && (!row.headlessMarkdown
+      || (headlessMarkdownPublishable(row.headlessMarkdown) && !isReadOnlyFile(row.path)));
     return { contractVersion: 1, operationKind: KIND, operationId: row.operationId, planRef: NOTE_CREATE_PREFIX + row.operationId,
       planDigest: row.requestDigest, path: row.path, phase: row.status === "planned" ? "planned" : row.status === "applying" ? "applying" : "terminal",
       outcome: ["planned", "applying"].includes(row.status) ? null : row.status,

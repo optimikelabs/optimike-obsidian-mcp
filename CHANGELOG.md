@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Without Obsidian (laboratory, Linux, off by default), `text-patch` and `frontmatter-patch` can be named in `OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES`: an agent can then apply a targeted change of a note's body or properties instead of sending the whole note back. Each family is named on its own and publishes its own apply and recover tools; a change of both the body and the properties needs both. A patch is published as a complete replacement is, by the same code, with the same settings, checks, save journal and recovery. See [Changing part of a note without Obsidian](docs/headless-server-profile.md#changing-part-of-a-note-without-obsidian-laboratory-linux).
+- `OBSIDIAN_READ_ONLY_FILES` (empty by default) lists file names that no agent may write without Obsidian, in any folder: `AGENTS.md, CLAUDE.md`, for example. Changing, creating, moving, renaming and deleting such a file is refused with `read_only_file`, at the plan or dry run and at the application; reading stays allowed. The names of `MCP_VAULT_INSTRUCTIONS_FILES` are protected with them. The runtime status says whether the protection is active and which names no known note has, a mode that does not apply it says so at startup, and an unreadable value stops the server at startup. See [Files the owner keeps read-only](docs/headless-server-profile.md#files-the-owner-keeps-read-only).
+
+### Changed
+
+- A configuration that already named `text-patch` or `frontmatter-patch` in `OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` published nothing for them. It now publishes them, and the server refuses to start without `OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR`. Remove the names to keep patches at the plan.
+- Without Obsidian, the dates in a text or frontmatter patch plan are now a preview, as in a replacement plan (`dateRewrite.datesSetAt: "apply"`): the application sets them. A patch plan sealed by 4.1.0 or earlier is refused without any effect: plan it again.
+
+### Fixed
+
+- A text patch could break a character next to the change when a value it was given held half of a surrogate pair (half of an emoji, for example): the other half was written as `U+FFFD`. A text or frontmatter patch with such a value is now refused at the plan (`text_patch_value_not_well_formed`, `frontmatter_value_not_well_formed`).
+- Without Obsidian, a replacement whose date could not be set at the application (a note with a property outside the editable subset, saved just before the plan) answered `outcome_unknown` at every attempt although nothing was written. It is now refused once, with `headless_markdown_seal_dates` and `mutationMayHaveApplied: false`.
+- Without Obsidian and with `MCP_APPLY_CONFIRMATION=elicit`, a text patch apply no longer answers that the note changed when only the Sync evidence is running or stale, and no longer asks to confirm a patch that cannot be applied.
+- Without Obsidian, a change of a note that has no creation date no longer adds one. The server used the file's birth time, which on a Sync copy is the time Sync downloaded it, and that wrong date then reached every device. The field now stays absent or empty, the modification date is set as before, and a new note still gets its creation date. A plan sealed by 4.1.0 or earlier that adds one is refused without any effect: plan the change again with a new key.
+- In a note whose every line ends with CRLF, a text patch that searched for several lines sent with plain line feeds, as agents do, was refused with `literal_not_found`, and added text left plain line feeds in the note. The text of every operation is now read in the note's own line endings, with or without Obsidian.
+- Without Obsidian, setting one property or tag with a direct tool read an unquoted local date as UTC and wrote it back with a `Z`, the creation date included. Every date now stays as the note writes it, quoted or not.
+- Without Obsidian, the status of a replacement planned by 4.1.0 or earlier that adds a creation date now says `applyAllowed: false` with its reason, as its application does.
+- When the server and the Sync heartbeat started together for the first time, one could take the lock folder that the other was creating for a broken link: with `--server-copy`, the pass was refused with `sync_state_unknown`, until the next one. The path is now read again, and a link that leads nowhere is still refused. The ordinary guard also waits up to 2 seconds for an `ob` state that is busy. The heartbeat's log now gives the code of the error behind `sync_state_unknown` and `vault_unreadable`, without any path.
+
 ## [4.1.1] - 2026-12-31
 
 Update the MCP server. The Bridges are unchanged: Atomic Write Bridge 0.11.2, Bases Bridge 1.3.4 and Operon Bridge 0.9.10. See the [English](docs/releases/4.1.1.md) and [French](docs/releases/4.1.1.fr.md) release notes.

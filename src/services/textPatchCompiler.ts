@@ -155,6 +155,11 @@ function assertString(value: unknown, field: string): asserts value is string {
 }
 
 function assertOperationText(value: string, field: string): void {
+  // Half of a surrogate pair is not UTF-8 text: searched, it matches inside a character of the note and breaks it.
+  if (/\p{Surrogate}/u.test(value)) {
+    fail("Text patch values must be well-formed Unicode: one holds half of a surrogate pair.",
+      "text_patch_value_not_well_formed", { field });
+  }
   assertNoBareCarriageReturns(value);
   if (byteLength(value) > MAX_OPERATION_TEXT_BYTES) {
     fail("A text patch value exceeds the P4 compiler size limit.", "text_patch_value_too_large", {
@@ -409,30 +414,35 @@ export function compileTextPatch(
   const canonicalOperations = canonicalizeOperations(operations);
   let body = markdown.body;
   const authorizedRanges: TextPatchAuthorizedRange[] = [];
+  const noteLineEnding = detectLineEnding(content);
+  // An agent reads a note and sends its lines back with plain line feeds. In a note whose every line ends with CRLF,
+  // what it sends is read in the note's own line endings: a search finds its lines, and no write mixes the note.
+  const inNoteLineEnding = (text: string) => noteLineEnding === "crlf" ? text.replace(/\r?\n/gu, "\r\n") : text;
 
   for (const [operationIndex, operation] of canonicalOperations.entries()) {
     const stepBeforeBody = body;
     const stepBeforeBodySha256 = sha256(body);
     if (operation.op === "append_body") {
+      const text = inNoteLineEnding(operation.text);
       if (
         bodyEndsWithTaskLine(body) &&
-        !operation.text.startsWith("\n") &&
-        !operation.text.startsWith("\r\n")
+        !text.startsWith("\n") &&
+        !text.startsWith("\r\n")
       ) {
         fail("P4 refuses to extend a Markdown task or Operon task line.", "task_line_touched");
       }
       const start = markdown.bodyStart + body.length;
-      const candidate = body + operation.text;
+      const candidate = body + text;
       if (
-        !operation.text.startsWith("\n") &&
-        !operation.text.startsWith("\r\n")
+        !text.startsWith("\n") &&
+        !text.startsWith("\r\n")
       ) {
         assertNoTaskRange(candidate, body.length, body.length);
       }
       assertTaskIdentityPreserved(body, candidate, [{
         start: body.length,
         end: body.length,
-        replacement: operation.text,
+        replacement: text,
       }]);
       body = candidate;
       authorizedRanges.push({
@@ -442,7 +452,7 @@ export function compileTextPatch(
         start,
         end: start,
         beforeSha256: sha256(""),
-        afterSha256: sha256(operation.text),
+        afterSha256: sha256(text),
         stepBeforeBodySha256,
         stepAfterBodySha256: sha256(body),
       });
@@ -450,20 +460,21 @@ export function compileTextPatch(
     }
 
     if (operation.op === "prepend_body") {
+      const text = inNoteLineEnding(operation.text);
       if (
         bodyStartsWithTaskLine(body) &&
-        !operation.text.endsWith("\n")
+        !text.endsWith("\n")
       ) {
         fail("P4 refuses to extend a Markdown task or Operon task line.", "task_line_touched");
       }
-      const candidate = operation.text + body;
-      if (!operation.text.endsWith("\n")) {
-        assertNoTaskRange(candidate, operation.text.length, operation.text.length);
+      const candidate = text + body;
+      if (!text.endsWith("\n")) {
+        assertNoTaskRange(candidate, text.length, text.length);
       }
       assertTaskIdentityPreserved(body, candidate, [{
         start: 0,
         end: 0,
-        replacement: operation.text,
+        replacement: text,
       }]);
       body = candidate;
       authorizedRanges.push({
@@ -473,14 +484,16 @@ export function compileTextPatch(
         start: markdown.bodyStart,
         end: markdown.bodyStart,
         beforeSha256: sha256(""),
-        afterSha256: sha256(operation.text),
+        afterSha256: sha256(text),
         stepBeforeBodySha256,
         stepAfterBodySha256: sha256(body),
       });
       continue;
     }
 
-    const matches = occurrences(body, operation.search);
+    const search = inNoteLineEnding(operation.search);
+    const replacement = inNoteLineEnding(operation.replacement);
+    const matches = occurrences(body, search);
     if (matches.length === 0) {
       fail("The literal replacement target was not found in the note body.", "literal_not_found");
     }
@@ -498,33 +511,33 @@ export function compileTextPatch(
       );
     }
     for (const start of selected) {
-      assertNoTaskRange(body, start, start + operation.search.length);
+      assertNoTaskRange(body, start, start + search.length);
     }
     const sourceEdits = selected.map((start) => ({
       start,
-      end: start + operation.search.length,
-      replacement: operation.replacement,
+      end: start + search.length,
+      replacement: replacement,
     }));
     const stepRanges = selected.map((start) => ({
       operationIndex,
       coordinateSpace: "operation-input-content" as const,
       op: operation.op,
       start: markdown.bodyStart + start,
-      end: markdown.bodyStart + start + operation.search.length,
-      beforeSha256: sha256(operation.search),
-      afterSha256: sha256(operation.replacement),
+      end: markdown.bodyStart + start + search.length,
+      beforeSha256: sha256(search),
+      afterSha256: sha256(replacement),
       occurrenceCount: operation.occurrence === "all" ? matches.length : undefined,
     }));
     for (const start of [...selected].sort((left, right) => right - left)) {
       const candidate =
         body.slice(0, start) +
-        operation.replacement +
-        body.slice(start + operation.search.length);
-      if (operation.replacement.length > 0) {
+        replacement +
+        body.slice(start + search.length);
+      if (replacement.length > 0) {
         assertNoTaskRange(
           candidate,
           start,
-          start + operation.replacement.length,
+          start + replacement.length,
         );
       }
       body = candidate;
@@ -567,7 +580,7 @@ export function compileTextPatch(
       contractVersion: 1,
       compilerVersion: 1,
       sourcePreservation: "byte-identical-outside-authorized-body-ranges",
-      lineEnding: detectLineEnding(content),
+      lineEnding: noteLineEnding,
       patchDigest: patchDigest(canonicalOperations),
       operationCount: canonicalOperations.length,
       authorizedRanges,

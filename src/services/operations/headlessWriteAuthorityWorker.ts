@@ -13,6 +13,12 @@ import {
   type FilesystemWriteWorkerRequest,
 } from "./headlessWriteAuthority.js";
 
+/** What failed, by code only: a message can hold a path. */
+function errorCause(error: unknown) {
+  const { name, code, errcode } = (error ?? {}) as { name?: string; code?: string; errcode?: number };
+  return [code ?? name ?? "unknown", errcode].filter(part => part !== undefined).join(" ");
+}
+
 async function execute(request: FilesystemWriteWorkerRequest, cancelled: () => boolean) {
   const { lockDirectory, context, waitMs } = request;
   try {
@@ -113,7 +119,7 @@ if (process.send) {
       reply = error instanceof McpError
         ? { kind: "failure", code: error.code, message: error.message, details: error.details }
         : { kind: "failure", code: BaseErrorCode.SERVICE_UNAVAILABLE, message: "The filesystem write worker failed. Consult the operation journal before retrying.",
-          details: { reasonCode: "headless_vault_lock_worker_stopped", retryable: false } };
+          details: { reasonCode: "headless_vault_lock_worker_stopped", retryable: false, cause: errorCause(error) } };
     }
     if (process.connected) process.send?.(reply, () => process.exit(0));
     else process.exit(0);

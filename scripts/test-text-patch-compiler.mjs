@@ -52,6 +52,22 @@ for (const eol of ["\n", "\r\n"]) {
   assert.match(compiled.proof.patchDigest, /^[a-f0-9]{64}$/u);
 }
 
+// Half of a surrogate pair matches inside a character of the note: replacing it would leave the other half, written
+// as U+FFFD. Refused wherever the text comes from; the whole character is replaced like any other text.
+for (const operation of [
+  { op: "replace_literal", search: "\ud83d", replacement: "Z" },
+  { op: "replace_literal", search: "\ude00", replacement: "Z" },
+  { op: "replace_literal", search: "x", replacement: "\ud83d" },
+  { op: "append_body", text: "\ude00" },
+  { op: "prepend_body", text: "a\ud83d" },
+]) {
+  assert.equal(reason(() => compileTextPatch("x\u{1f600}y\n", [operation])), "text_patch_value_not_well_formed", JSON.stringify(operation));
+}
+assert.equal(
+  compileTextPatch("x\u{1f600}y\n", [{ op: "replace_literal", search: "\u{1f600}", replacement: "\u{1f680}" }]).nextContent,
+  "x\u{1f680}y\n",
+);
+
 const multiple = "---\ntitle: safe\n---\nneedle\nneedle\n";
 assert.equal(
   reason(() => compileTextPatch(multiple, [{ op: "replace_literal", search: "needle", replacement: "done" }])),
@@ -462,6 +478,29 @@ assert.equal(
   "prepended",
   "P4 must prepend to an existing zero-byte Markdown note",
 );
+
+{
+  // An agent sends the lines it read back with plain line feeds: in a CRLF note they are read as that note's lines.
+  const crlfNote = "---\r\nkey: value\r\n---\r\nFirst.\r\nSecond.\r\nLast.\r\n";
+  const lines = { op: "replace_literal", search: "First.\nSecond.", replacement: "One.\nTwo.\nThree." };
+  const patched = compileTextPatch(crlfNote, [lines]);
+  assert.equal(patched.nextContent, crlfNote.replace("First.\r\nSecond.", "One.\r\nTwo.\r\nThree."), "no line feed alone enters a CRLF note");
+  assert.equal(patched.proof.authorizedRanges[0].end - patched.proof.authorizedRanges[0].start, "First.\r\nSecond.".length);
+  assert.deepEqual(patched.operations, compileTextPatch(crlfNote.replaceAll("\r\n", "\n"), [lines]).operations, "the sealed intention is the caller's own");
+  const twice = compileTextPatch("a\r\nb\r\n\r\na\r\nb\r\n", [{ op: "replace_literal", search: "a\nb", replacement: "c", occurrence: "all", intent: "replace_all" }]);
+  assert.equal(twice.nextContent, "c\r\n\r\nc\r\n");
+  assert.equal(reason(() => compileTextPatch("a\r\nb\r\n\r\na\r\nb\r\n", [{ op: "replace_literal", search: "a\nb", replacement: "c" }])), "literal_not_unique");
+  // Which line ending a mixed note wants is not the server's to guess; a mixed note keeps what is sent as it is.
+  assert.equal(reason(() => compileTextPatch("a\r\nb\nc\n", [{ op: "replace_literal", search: "a\nb", replacement: "x" }])), "literal_not_found");
+  assert.equal(compileTextPatch("a\r\nb\r\n", [{ op: "replace_literal", search: "a", replacement: "x\ny" }]).nextContent, "x\r\ny\r\nb\r\n");
+  // Every text written into a CRLF note takes its line endings, so the next patch still finds its lines.
+  const grown = compileTextPatch("a\r\nb\r\n", [{ op: "append_body", text: "c\nd\r\n" }, { op: "prepend_body", text: "y\nz\n" },
+    { op: "replace_literal", search: "z\na\nb", replacement: "b" }]);
+  assert.equal(grown.nextContent, "y\r\nb\r\nc\r\nd\r\n");
+  assert.equal(compileTextPatch("a\r\nb\r\nc\r\n", [{ op: "replace_literal", search: "\nb", replacement: "" }]).nextContent, "a\r\nc\r\n");
+  assert.equal(compileTextPatch("a\nb\n", [{ op: "append_body", text: "c\r\nd\n" }]).nextContent, "a\nb\nc\r\nd\n", "only a CRLF note is concerned");
+  assert.equal(reason(() => compileTextPatch("- [ ] t\r\nb\r\n", [{ op: "replace_literal", search: "\nb", replacement: "" }])), "task_line_touched");
+}
 
 const failures = [
   ["markdown_note_missing", () => compileTextPatch(undefined, [{ op: "append_body", text: "x" }])],

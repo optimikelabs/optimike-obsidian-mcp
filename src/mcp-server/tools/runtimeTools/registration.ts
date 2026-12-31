@@ -4,6 +4,7 @@ import { config } from "../../../config/index.js";
 import { BaseRowsPatchRuntime } from "../../../services/baseRowsPatchRuntime.js";
 import { restBaseRowSelection } from "../../../services/baseRowSelection.js";
 import { registerBaseRowsPatchTools } from "../baseRowsPatchTools/index.js";
+import { readOnlyFilesStatus } from "../../../services/readOnlyFiles.js";
 import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessPublicationSession } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { registerNoteCreateTools } from "../noteCreateTools/index.js";
 import { registerVaultFileCreateTools } from "../vaultFileCreateTools/index.js";
@@ -134,6 +135,9 @@ export async function registerRuntimeTools(
         },
       });
       const exposed = restrictedToolNames(server);
+      // The file list the cache already holds, never a walk of the vault.
+      const readOnlyFiles = readOnlyFilesStatus(config.readOnlyFiles.length && vaultCacheService?.isReady()
+        ? vaultCacheService.getEntriesByPrefix("").map(entry => entry.path) : undefined);
       return {
         content: [
           {
@@ -165,6 +169,7 @@ export async function registerRuntimeTools(
                       // How created notes are kept in their directories (see the headless profile guide).
                       createProtection: config.headlessCreateProtection ?? null } : {}) },
                 }),
+                ...(readOnlyFiles && { readOnlyFiles }),
                 capabilityManifest: exposed
                   ? restrictCapabilityManifest(capabilityManifest, exposed)
                   : capabilityManifest,
@@ -215,7 +220,7 @@ export async function registerRuntimeTools(
     pendingOperationSources.push(governedCanvasRuntime);
   }
   registerOperationCockpitTool(server, pendingOperationSources);
-  registerSaveJournalAlertsTool(server, () => governedNoteReplaceRuntime?.replacePublishable === true);
+  registerSaveJournalAlertsTool(server, () => governedNoteReplaceRuntime?.publishedReplacements ?? []);
   registerOperationCloseTool(server, governedNoteReplaceRuntime?.planningOnly ? undefined : governedNoteReplaceRuntime);
 
   const headlessFamilies = configuredHeadlessMarkdownPlans();
