@@ -50,8 +50,8 @@ Good to know:
 - An update reloads the Obsidian window once. An AI session already open pauses
   for a moment, then works with the new server; restart it to see new tools.
 - Writing means creating and editing notes. Only your click in Obsidian
-  allows it. Moving keeps its own setting, off at first, in the settings of Optimike Atomic
-  Write Bridge. This installation does not delete your notes; [what this protects, and what it does not](../SECURITY.md#installer-and-permission-to-write).
+  allows it. Moving and deleting keep their own settings, off at first, in the settings of
+  Optimike Atomic Write Bridge; [what this protects, and what it does not](../SECURITY.md#installer-and-permission-to-write).
 - With several vaults, give the full path of the vault rather than its number.
 - With nvm or another Node.js version manager, run `setup` again before you delete the
   Node.js version used today: the AI applications start the server with it.

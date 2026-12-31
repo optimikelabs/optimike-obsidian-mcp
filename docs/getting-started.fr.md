@@ -56,8 +56,8 @@ Bon à savoir :
   ouverte marque une courte pause, puis continue avec le nouveau serveur ;
   redémarrez-la pour voir les nouveaux outils.
 - Écrire veut dire créer et modifier des notes. Seul votre clic dans
-  Obsidian l’autorise. Déplacer garde son propre réglage, coupé au départ, dans ceux
-  d’Optimike Atomic Write Bridge. Cette installation ne supprime pas vos notes ;
+  Obsidian l’autorise. Déplacer et supprimer gardent leurs propres réglages, coupés au
+  départ, dans ceux d’Optimike Atomic Write Bridge ;
   [ce que cela protège, et ce que cela ne protège pas](../SECURITY.fr.md#installateur-et-autorisation-décrire).
 - Avec plusieurs coffres, donnez le chemin complet du coffre plutôt que son numéro.
 - Avec nvm ou un autre gestionnaire de versions de Node.js, relancez `setup` avant de
