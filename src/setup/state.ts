@@ -1,0 +1,55 @@
+import path from "node:path";
+import { readIfPresent, writeAtomic } from "./files.js";
+import { installRoot } from "./paths.js";
+import { SetupStop } from "./report.js";
+
+export type InstalledVersion = { version: string; directory: string; integrity: string; source: string };
+
+export type VaultRecord = {
+  path: string;
+  practice: boolean;
+  /** Plugins this installer added to the vault's enabled list. */
+  enabled: string[];
+  /** Plugin directories this installer created. */
+  created: string[];
+  /** Local REST API values before the first change; null means absent. */
+  localRestBefore?: Record<string, unknown>;
+};
+
+export type ClientRecord = { id: string; file: string; replacedFrom?: string; addedFile?: boolean; addedSection?: boolean };
+
+export type InstallState = {
+  schemaVersion: 1;
+  stateBase: string;
+  current: InstalledVersion;
+  previous?: InstalledVersion;
+  vault: string;
+  writeMode: "readonly" | "guarded";
+  backendPort: number;
+  vaults: VaultRecord[];
+  clients: ClientRecord[];
+  /** Present only while an update is in flight; a crash leaves it behind. */
+  pendingUpdate?: { from: InstalledVersion };
+};
+
+export const statePath = (): string => path.join(installRoot(), "install.json");
+
+export function readState(): InstallState | undefined {
+  const bytes = readIfPresent(statePath());
+  if (!bytes) return undefined;
+  try {
+    const state = JSON.parse(bytes.toString("utf8")) as InstallState;
+    if (state.schemaVersion === 1 && state.current?.directory && state.vault) return state;
+  } catch {
+    // Reported below.
+  }
+  throw new SetupStop(
+    "STATE_INVALID",
+    `${statePath()} is damaged or comes from a newer installer.`,
+    "Run the command again with @latest. If it still fails, tell the user and stop.",
+  );
+}
+
+export function writeState(state: InstallState): void {
+  writeAtomic(statePath(), `${JSON.stringify(state, null, 2)}\n`);
+}

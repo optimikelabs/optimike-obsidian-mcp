@@ -1,0 +1,456 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createInterface } from "node:readline/promises";
+import { chooseBackendPort, stopBackend } from "./backend.js";
+import { CLIENT_NAMES, connectClient, detectClients, disconnectClient, type ClientTarget } from "./clients.js";
+import { editFile, readIfPresent, setJson, writeAtomic } from "./files.js";
+import { LOCAL_REST_ID, localRestSettingsFile, pluginDirectory } from "./localRest.js";
+import * as obsidian from "./obsidian.js";
+import { backupsDirectory, installRoot, launcherPath, packageRoot, packageVersion, SERVER_NAME, serverEntryPath, stableNodePath, stateBase } from "./paths.js";
+import { bridgesMatch, enabledPlugins, installBridges, planVault, setEnabledPlugins, WRITE_BRIDGE } from "./plugins.js";
+import { prove } from "./proof.js";
+import { EXIT, Reporter, SetupStop } from "./report.js";
+import { readState, statePath, writeState, type InstalledVersion, type InstallState, type VaultRecord } from "./state.js";
+import { installVersion, pruneVersions, versionIsUsable } from "./versions.js";
+
+export type SetupOptions = {
+  vault?: string;
+  practice?: boolean;
+  writes?: "on" | "off";
+  clients?: string[];
+  replace?: boolean;
+  dryRun?: boolean;
+  waitSeconds: number;
+};
+
+const starter = (what: string, call: string): string => `// Written by "optimike-obsidian-mcp setup". ${what}
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+const root = path.dirname(fileURLToPath(import.meta.url));
+try {
+  const state = JSON.parse(readFileSync(path.join(root, "install.json"), "utf8"));
+  const { ${call} } = await import(pathToFileURL(path.join(state.current.directory, "dist", "setup", "launch.js")).href);
+  await ${call}(state);
+} catch (error) {
+  console.error("[optimike-obsidian-mcp] " + error.message);
+  process.exit(1);
+}
+`;
+const starters = (): Array<[string, string]> => [
+  [launcherPath(), starter("AI applications start this file.", "launch")],
+  [serverEntryPath(), starter("launch.mjs starts it when no server is running.", "launchServer")],
+];
+
+const PRACTICE_NOTES: Record<string, string> = {
+  "Welcome.md": "This is a practice vault. Nothing here matters: let your AI try things.\n\nSee [[Ideas]] and [[Projects/Garden]].\n",
+  "Ideas.md": "---\ntags: [ideas]\n---\n\n- Learn the names of ten trees\n- Cook one new dish a month\n",
+  "Projects/Garden.md": "---\nstatus: active\n---\n\n- [ ] Draw a plan\n- [ ] Choose the plants\n\nBack to [[Welcome]].\n",
+};
+export const practiceVaultPath = (): string => path.join(os.homedir(), "Optimike Practice Vault");
+
+async function chooseVault(options: SetupOptions, state: InstallState | undefined): Promise<{ path: string; practice: boolean }> {
+  if (options.practice) return { path: practiceVaultPath(), practice: true };
+  const known = obsidian.knownVaults();
+  const listed = known.map((vault, index) => `  ${index + 1}. ${vault.path}`).join("\n");
+  let wanted = options.vault;
+  if (!wanted && state) return { path: state.vault, practice: state.vaults.some((vault) => vault.path === state.vault && vault.practice) };
+  if (!wanted && process.stdin.isTTY && process.stdout.isTTY) {
+    console.log(`Vaults on this computer:\n${listed || "  (none)"}\n  P. Create a practice vault`);
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    wanted = (await prompt.question("Which one? ")).trim();
+    prompt.close();
+    if (/^p$/iu.test(wanted)) return { path: practiceVaultPath(), practice: true };
+  }
+  if (!wanted) {
+    throw new SetupStop(
+      "CHOOSE_VAULT",
+      `Vaults on this computer:\n${listed || "  (none)"}`,
+      'Ask the user which vault to connect, or whether they prefer a new practice vault. Then run the same command with --vault "<number or path>" or with --practice.',
+      EXIT.needsAnswer,
+    );
+  }
+  const chosen = /^\d+$/u.test(wanted) ? known[Number(wanted) - 1]?.path : path.resolve(wanted);
+  if (!chosen || !fs.existsSync(chosen) || !fs.statSync(chosen).isDirectory()) {
+    throw new SetupStop("VAULT_NOT_FOUND", `No vault at "${wanted}".\nVaults on this computer:\n${listed || "  (none)"}`, "Ask the user for the folder of the vault, then run the command again.", EXIT.needsAnswer);
+  }
+  if (!fs.existsSync(path.join(chosen, ".obsidian")) && !known.some((vault) => obsidian.samePath(vault.path, chosen))) {
+    throw new SetupStop("NOT_A_VAULT", `${chosen} is a folder, but Obsidian has never opened it as a vault.`, "Ask the user to check the path, or to open this folder in Obsidian once.", EXIT.needsAnswer);
+  }
+  return { path: chosen, practice: state?.vaults.some((vault) => vault.practice && obsidian.samePath(vault.path, chosen)) ?? false };
+}
+
+function chooseClients(options: SetupOptions): ClientTarget[] {
+  const found = detectClients();
+  if (!options.clients) return found;
+  const unknown = options.clients.filter((id) => !CLIENT_NAMES[id]);
+  if (unknown.length > 0) {
+    throw new SetupStop("UNKNOWN_CLIENT", `Unknown application: ${unknown.join(", ")}.`, `Use --clients with: ${Object.keys(CLIENT_NAMES).join(", ")}.`, EXIT.needsAnswer);
+  }
+  const absent = options.clients.filter((id) => !found.some((target) => target.id === id));
+  if (absent.length > 0) {
+    throw new SetupStop("CLIENT_NOT_FOUND", `Not found on this computer: ${absent.map((id) => CLIENT_NAMES[id]).join(", ")}.`, "Ask the user to install and start that application once, or run the command without it.", EXIT.needsAnswer);
+  }
+  return found.filter((target) => options.clients!.includes(target.id));
+}
+
+/** Changes files of a vault while Obsidian is closed, or while its own command can reload it. */
+async function withQuietObsidian(vault: string, what: string, report: Reporter, change: () => Promise<void>): Promise<void> {
+  const running = obsidian.obsidianIsRunning();
+  const canReload = running && (await obsidian.restState(vault)) === "ready";
+  if (running && !canReload && !report.dryRun) throw obsidian.quitRequired(what);
+  if (running && !canReload) report.note("Obsidian is open: the user will have to quit it once before the real run.");
+  await change();
+  if (canReload) await report.change("Reload Obsidian once so that it sees these changes", () => obsidian.reloadObsidian(vault));
+}
+
+async function waitForVault(vault: string, seconds: number, report: Reporter): Promise<void> {
+  let state = await obsidian.restState(vault);
+  if (state === "closed") {
+    const opened = await obsidian.openVault(vault);
+    if (!opened) report.note(`Obsidian could not be opened from here. Ask the user to open the vault ${vault}.`);
+    state = await obsidian.waitForRest(vault, seconds);
+  }
+  if (state === "ready") return;
+  if (state === "other-vault") {
+    throw new SetupStop(
+      "WRONG_VAULT_ANSWERS",
+      "Another open vault uses the same local port and answers instead of this one.",
+      "Ask the user to close the other vault, then run the same command again. If no other vault is open, they quit Obsidian completely first.",
+      EXIT.needsAction,
+    );
+  }
+  throw new SetupStop(
+    "WAITING_FOR_OBSIDIAN",
+    `Obsidian has not started its plugins for ${vault} yet.`,
+    'Ask the user to look at Obsidian with this vault open. If it asks "Do you trust the author of this vault?", they choose "Trust author and enable plugins" (the window is in the language of Obsidian). If there is no question, they open Settings, Community plugins, and turn them on. Then run the same command again.',
+    EXIT.needsAction,
+  );
+}
+
+function writeStarters(): void {
+  for (const [file, text] of starters()) if (readIfPresent(file)?.toString("utf8") !== text) writeAtomic(file, text);
+}
+
+const serverCommand = (): { command: string; args: string[] } => ({ command: stableNodePath(), args: [launcherPath()] });
+
+export async function setup(options: SetupOptions): Promise<number> {
+  const report = new Reporter(options.dryRun === true);
+  let state = readState();
+  if (state?.pendingUpdate) state = await recoverInterruptedUpdate(state, report, options.waitSeconds);
+
+  report.title("1. This computer");
+  report.ok(`Node.js ${process.versions.node}, ${process.platform} ${process.arch}`);
+  if (!obsidian.obsidianIsInstalled()) {
+    throw new SetupStop("OBSIDIAN_NOT_FOUND", "Obsidian was not found on this computer.", "Ask the user to install it from https://obsidian.md/download and open it once, then run the same command again.", EXIT.needsAction);
+  }
+  report.ok("Obsidian found");
+  const chosen = await chooseVault(options, state);
+  report.ok(`Vault: ${chosen.path}${chosen.practice ? " (practice vault)" : ""}`);
+  const clients = chooseClients(options);
+  report.ok(`AI applications: ${clients.map((target) => CLIENT_NAMES[target.id]).join(", ") || "none found"}`);
+  if (state && state.current.version !== packageVersion()) {
+    throw new SetupStop("UPDATE_FIRST", `Version ${state.current.version} is installed and this command is version ${packageVersion()}.`, `Run the update command first: npx -y optimike-obsidian-mcp@latest update. If the user went back to ${state.current.version} on purpose, use optimike-obsidian-mcp@${state.current.version} instead of @latest in this command.`, EXIT.needsAnswer);
+  }
+
+  const sameVault = state !== undefined && obsidian.samePath(state.vault, chosen.path);
+  const writes = options.writes ?? (sameVault ? undefined : chosen.practice ? "on" : "off");
+  const writeMode = writes === undefined ? state!.writeMode : writes === "on" ? "guarded" : "readonly";
+
+  report.title("2. Server");
+  let current = state?.current;
+  if (versionIsUsable(current)) report.ok(`Version ${current!.version} is already installed`);
+  else {
+    current = await report.change(`Download version ${packageVersion()}, check its fingerprint and install it in ${installRoot()}`, installVersion);
+    if (current) report.ok(`Fingerprint ${current.integrity.slice(0, 27)}... (${current.source})`);
+  }
+
+  report.title("3. Obsidian");
+  const vaults = state?.vaults ?? [];
+  let record = vaults.find((vault) => obsidian.samePath(vault.path, chosen.path));
+  if (!record) vaults.push((record = { path: chosen.path, practice: chosen.practice, enabled: [], created: [] }));
+  if (chosen.practice && !fs.existsSync(chosen.path)) {
+    await report.change(`Create a practice vault with ${Object.keys(PRACTICE_NOTES).length} notes in ${chosen.path}`, () => {
+      for (const [name, text] of Object.entries(PRACTICE_NOTES)) writeAtomic(path.join(chosen.path, name), text, 0o644);
+      fs.mkdirSync(path.join(chosen.path, ".obsidian", "plugins"), { recursive: true });
+    });
+  }
+  const changes = await planVault(packageRoot, record, writes === undefined ? undefined : writes === "on" ? true : bridgeSwitchedOnByUs(state, record) ? false : undefined);
+  const registered = obsidian.knownVaults().some((vault) => obsidian.samePath(vault.path, chosen.path));
+  if (!registered) changes.push({ text: `Add this vault to Obsidian's own list`, run: () => obsidian.registerVault(chosen.path) });
+
+  // Saved before the vault changes: an interrupted run can still be uninstalled.
+  const next: InstallState | undefined = current && {
+    schemaVersion: 1,
+    stateBase: stateBase(),
+    ...state,
+    current,
+    vault: chosen.path,
+    writeMode,
+    backendPort: state?.backendPort ?? (await chooseBackendPort()),
+    vaults,
+    clients: state?.clients ?? [],
+  };
+  if (changes.length === 0) report.ok("Plugins and settings are already in place");
+  else {
+    await withQuietObsidian(chosen.path, "Changing the plugins of this vault", report, async () => {
+      for (const change of changes) {
+        await report.change(change.text, change.run);
+        if (next && !report.dryRun) writeState(next);
+      }
+    });
+  }
+
+  report.title("4. AI applications");
+  const server = serverCommand();
+  const records = next?.clients ?? [];
+  // The launcher exists before any application is told to start it.
+  if (next && !report.dryRun) {
+    const changed = state && (state.writeMode !== writeMode || !sameVault);
+    writeState(next);
+    writeStarters();
+    if (changed) await stopBackend(next.backendPort);
+  }
+  for (const target of clients) {
+    await connectClient(target, server, records, options.replace === true, report);
+    if (next && !report.dryRun) writeState(next);
+  }
+  if (clients.length === 0) report.note(`No known AI application. Any MCP application can start: ${JSON.stringify(server)}`);
+
+  if (report.dryRun || !next) {
+    report.result("DRY_RUN", "Nothing was changed. Show this list to the user, then run the same command without --dry-run.");
+    return EXIT.done;
+  }
+
+  report.title("5. Proof");
+  await waitForVault(chosen.path, options.waitSeconds, report);
+  for (const proof of await prove(next, true)) report.ok(proof);
+  // An open application may have saved its settings over ours meanwhile: check, and write again if needed.
+  for (const target of clients) await connectClient(target, server, records, false, report);
+  pruneVersions([next.current, ...(next.previous ? [next.previous] : [])]);
+  report.result(
+    "INSTALLED",
+    `Tell the user: ${clients.map((target) => CLIENT_NAMES[target.id]).join(" and ") || "the AI application"} must be restarted once to see the server "${SERVER_NAME}". ` +
+      (writeMode === "readonly"
+        ? "The AI can read this vault and cannot change it. To allow note edits and creation, the user must agree, then: npx -y optimike-obsidian-mcp@latest setup --writes on"
+        : "The AI can create and edit notes in this vault. Moving and deleting notes stay forbidden."),
+  );
+  return EXIT.done;
+}
+
+/** Only switches this installer turned on are turned off again. */
+function bridgeSwitchedOnByUs(state: InstallState | undefined, record: VaultRecord): boolean {
+  return state?.writeMode === "guarded" && obsidian.samePath(state.vault, record.path);
+}
+
+/** Runs `target`, server and plugins together, and checks it. Nothing is final before the check. */
+async function switchTo(state: InstallState, target: InstalledVersion, seconds: number, check = true): Promise<string[]> {
+  let replaced = false;
+  for (const vault of state.vaults.filter((candidate) => fs.existsSync(candidate.path))) {
+    if (bridgesMatch(target.directory, vault.path)) continue;
+    await installBridges(target.directory, vault.path);
+    replaced = true;
+  }
+  const next: InstallState = { ...state, current: target };
+  writeState(next);
+  writeStarters();
+  // Only now: an open AI session restarts the server at once, and must find the new version.
+  await stopBackend(state.backendPort);
+  if (replaced && (await obsidian.restState(state.vault)) === "ready") await obsidian.reloadObsidian(state.vault);
+  if (!check) return [];
+  await waitForVault(state.vault, seconds, new Reporter(false));
+  return prove(next, false);
+}
+
+/** The pending mark is removed last: a run stopped anywhere before is recovered by the next one. */
+function finish(state: InstallState, current: InstalledVersion, previous: InstalledVersion | undefined): InstallState {
+  const { pendingUpdate: _done, previous: _old, ...rest } = state;
+  const finished: InstallState = { ...rest, current, ...(previous ? { previous } : {}) };
+  writeState(finished);
+  return finished;
+}
+
+async function recoverInterruptedUpdate(state: InstallState, report: Reporter, seconds: number): Promise<InstallState> {
+  const { from } = state.pendingUpdate!;
+  if (report.dryRun) {
+    report.note("An update was interrupted. The real run first puts the previous version back.");
+    return state;
+  }
+  await switchTo(state, from, seconds);
+  report.ok(`An update was interrupted: version ${from.version} is back and checked`);
+  return finish(state, from, state.previous?.directory === from.directory ? undefined : state.previous);
+}
+
+function requireState(): InstallState {
+  const state = readState();
+  if (state) return state;
+  throw new SetupStop("NOT_INSTALLED", "Optimike Obsidian MCP was not installed by this command on this computer.", "Run the guide command to install it: npx -y optimike-obsidian-mcp@latest guide", EXIT.needsAnswer);
+}
+
+export async function update(options: SetupOptions): Promise<number> {
+  const report = new Reporter(options.dryRun === true);
+  let state = requireState();
+  if (state.pendingUpdate) state = await recoverInterruptedUpdate(state, report, options.waitSeconds);
+  const wanted = packageVersion();
+  const vaults = state.vaults.filter((vault) => fs.existsSync(vault.path));
+  report.title(`Update ${state.current.version} -> ${wanted}`);
+  if (state.current.version === wanted && versionIsUsable(state.current) && vaults.every((vault) => bridgesMatch(packageRoot, vault.path))) {
+    if (!report.dryRun) {
+      await waitForVault(state.vault, options.waitSeconds, report);
+      for (const proof of await prove(state, false)) report.ok(proof);
+    }
+    report.result("UP_TO_DATE", `Version ${wanted} is already installed, server and plugins.`);
+    return EXIT.done;
+  }
+  if (report.dryRun) {
+    for (const text of [
+      `Download version ${wanted}, check its fingerprint and install it beside ${state.current.version}`,
+      ...vaults.map((vault) => `Replace the plugins in ${vault.path} (backup kept, settings untouched)`),
+      "Stop the running server, reload Obsidian once, start the new server and check it",
+      `Come back to ${state.current.version} on its own if the check fails`,
+    ]) await report.change(text, () => undefined);
+    report.result("DRY_RUN", "Nothing was changed. AI application settings are not touched by an update.");
+    return EXIT.done;
+  }
+
+  await waitForVault(state.vault, options.waitSeconds, report);
+  // A version that already fails must not block the update that repairs it.
+  const worked = await prove(state, false).then(() => true, () => false);
+  if (worked) report.ok(`Version ${state.current.version} works`);
+  else report.note(`Version ${state.current.version} does not pass its own check; the update may repair it.`);
+  const next = (await report.change(`Download version ${wanted} and check its fingerprint`, installVersion))!;
+
+  const outcome = await change(state, next, worked, options.waitSeconds, report);
+  if (outcome === "done") {
+    report.result("UPDATED", `Version ${wanted} is running, server and plugins. AI sessions already open pause for a moment, then keep working; restart them to see new tools. The previous version is kept: "rollback" puts it back.`);
+    return EXIT.done;
+  }
+  report.result("ROLLED_BACK", `Version ${state.current.version} is back, server and plugins${worked ? ", and works" : ""}. Tell the user the update did not succeed and show them the reason.`);
+  return EXIT.rolledBack;
+}
+
+/** Moves to another version, or comes back on its own when the check fails. */
+async function change(state: InstallState, next: InstalledVersion, worked: boolean, seconds: number, report: Reporter): Promise<"done" | "undone"> {
+  const from = state.current;
+  const working: InstallState = { ...state, pendingUpdate: { from } };
+  writeState(working);
+  try {
+    for (const proof of await switchTo(working, next, seconds)) report.ok(proof);
+    finish(working, next, from);
+    pruneVersions([next, from]);
+    return "done";
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    report.note(`Version ${next.version} did not pass the check: ${reason}`);
+    try {
+      await switchTo(working, from, seconds, worked);
+    } catch (rollbackError) {
+      throw new SetupStop(
+        "ROLLBACK_INCOMPLETE",
+        `Going back to ${from.version} stopped: ${(rollbackError as Error).message}`,
+        "Make sure Obsidian is open on the vault, then run the same command again: it first finishes going back. If it fails twice, tell the user and stop.",
+      );
+    }
+    finish(working, from, state.previous);
+    pruneVersions([from, ...(state.previous ? [state.previous] : [])]);
+    return "undone";
+  }
+}
+
+export async function rollback(options: SetupOptions): Promise<number> {
+  const report = new Reporter(options.dryRun === true);
+  const state = requireState();
+  const target = state.pendingUpdate?.from ?? state.previous;
+  if (!target || !versionIsUsable(target)) {
+    throw new SetupStop("NO_PREVIOUS_VERSION", "No previous version is kept on this computer.", "Tell the user. Nothing was changed.");
+  }
+  report.title(state.pendingUpdate ? `Finish going back to ${target.version}` : `Back from ${state.current.version} to ${target.version}`);
+  if (report.dryRun) {
+    await report.change("Stop the server, put the previous server and plugins back, reload Obsidian once and check", () => undefined);
+    report.result("DRY_RUN", "Nothing was changed.");
+    return EXIT.done;
+  }
+  if (state.pendingUpdate) await recoverInterruptedUpdate(state, report, options.waitSeconds);
+  else {
+    await waitForVault(state.vault, options.waitSeconds, report);
+    if ((await change(state, target, true, options.waitSeconds, report)) === "undone") {
+      report.result("ROLLED_BACK", `Version ${target.version} does not pass the check either: version ${state.current.version} stays in place.`);
+      return EXIT.rolledBack;
+    }
+  }
+  report.result("ROLLED_BACK", `Version ${target.version} is running again.`);
+  return EXIT.done;
+}
+
+export async function uninstall(options: SetupOptions): Promise<number> {
+  const report = new Reporter(options.dryRun === true);
+  const state = requireState();
+  report.title("Uninstall");
+  for (const record of state.vaults.filter((vault) => fs.existsSync(vault.path))) {
+    const names = record.enabled.join(", ") || "none";
+    // Vaults that are not open need no reload; the open one is reloaded by its own command.
+    const isOpen = (await obsidian.restState(record.path)) === "ready";
+    if (obsidian.obsidianIsRunning() && !isOpen && !report.dryRun) throw obsidian.quitRequired("Removing the plugins");
+    await report.change(`In ${record.path}: disable what setup enabled (${names}), delete the plugin folders it created, put Local REST API settings back`, async () => {
+      const settings = isOpen ? readRest(record.path) : undefined;
+      setEnabledPlugins(record.path, enabledPlugins(record.path).filter((id) => !record.enabled.includes(id)));
+      const writeBridge = path.join(pluginDirectory(record.path, WRITE_BRIDGE), "data.json");
+      if (!record.created.includes(WRITE_BRIDGE) && state.writeMode === "guarded" && fs.existsSync(writeBridge)) {
+        editFile(writeBridge, backupsDirectory(), (text) => setJson(setJson(text, writeBridge, ["allowWrites"], false), writeBridge, ["allowNoteCreates"], false));
+      }
+      if (!record.created.includes(LOCAL_REST_ID) && record.localRestBefore) {
+        const file = localRestSettingsFile(record.path);
+        editFile(file, undefined, (text) =>
+          Object.entries(record.localRestBefore!).reduce((next, [key, value]) => setJson(next, file, [key], value ?? undefined), text),
+        );
+      }
+      if (settings) await reloadWith(settings);
+      for (const id of record.created) fs.rmSync(pluginDirectory(record.path, id), { recursive: true, force: true });
+      record.enabled = [];
+      record.created = [];
+      delete record.localRestBefore;
+      writeState(state);
+    });
+  }
+  for (const client of [...state.clients]) {
+    await report.change(`Remove the server "${SERVER_NAME}" from ${CLIENT_NAMES[client.id]}: ${client.file}`, () => {
+      disconnectClient(client);
+      state.clients = state.clients.filter((candidate) => candidate !== client);
+      writeState(state);
+    });
+  }
+  await report.change(`Stop the server and delete ${installRoot()}`, async () => {
+    await stopBackend(state.backendPort);
+    try {
+      fs.rmSync(installRoot(), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    } catch {
+      fs.rmSync(statePath(), { force: true });
+      report.note(`Some files are still used by an open AI application. Close it, then delete ${installRoot()}.`);
+    }
+  });
+  report.note(`Kept on purpose: your notes, and the history of verified writes in ${path.dirname(installRoot())}.`);
+  for (const record of state.vaults.filter((vault) => vault.practice)) report.note(`The practice vault ${record.path} is yours to keep or delete.`);
+  report.result(report.dryRun ? "DRY_RUN" : "UNINSTALLED", report.dryRun ? "Nothing was changed." : "Tell the user to restart their AI application.");
+  return EXIT.done;
+}
+
+type RestAddress = { port: number; key: string };
+
+function readRest(vault: string): RestAddress | undefined {
+  const text = readIfPresent(localRestSettingsFile(vault))?.toString("utf8");
+  const settings = text ? (JSON.parse(text) as { insecurePort?: number; apiKey?: string }) : {};
+  return settings.apiKey ? { port: settings.insecurePort ?? 27123, key: settings.apiKey } : undefined;
+}
+
+/** The settings on disk may already say "HTTP off": use the address read before the change. */
+async function reloadWith({ port, key }: RestAddress): Promise<void> {
+  for (const command of ["editor:save-file", "app:reload"]) {
+    await fetch(`http://127.0.0.1:${port}/commands/${command}/`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(3000),
+    }).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+}

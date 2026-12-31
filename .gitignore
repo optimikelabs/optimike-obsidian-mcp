@@ -171,3 +171,6 @@ mcp-config.json
 docs/api/
 
 logs/
+
+# Copied from out/bridge-bundle by scripts/package-npm.mjs
+/bridge-bundle/

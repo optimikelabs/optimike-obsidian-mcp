@@ -5,6 +5,8 @@
   "main": "dist/index.js",
   "files": [
     "dist",
+    "bridge-bundle",
+    "llms-install.md",
     "NOTICE",
     "README.md",
     "README.fr.md",
@@ -203,7 +205,7 @@
     "docs/semantic-vector-cache-encoding.md"
   ],
   "bin": {
-    "optimike-obsidian-mcp": "dist/index.js",
+    "optimike-obsidian-mcp": "dist/setup/cli.js",
     "optimike-obsidian-mcp-proxy": "dist/stdio-proxy.js",
     "optimike-semantic-index": "scripts/semantic-index-producer.mjs"
   },
@@ -217,7 +219,7 @@
   },
   "homepage": "https://github.com/optimikelabs/optimike-obsidian-mcp#readme",
   "scripts": {
-    "build": "tsc && node scripts/make-executable.mjs dist/index.js dist/stdio-proxy.js",
+    "build": "tsc && node scripts/make-executable.mjs dist/index.js dist/stdio-proxy.js dist/setup/cli.js",
     "start:stdio": "node dist/index.js",
     "start:proxy": "node dist/stdio-proxy.js",
     "inspect": "node scripts/run-inspector.mjs",
@@ -258,6 +260,8 @@
     "build:bridges": "npm run build:bases-bridge && npm run build:operon-bridge && npm run build:atomic-write-bridge",
     "build:bridge-bundle": "npm run build:bridges && node scripts/build-bridge-bundle.mjs",
     "archive:bridge-bundle": "pwsh -NoProfile -File scripts/archive-bridge-bundle.ps1",
+    "package:npm": "node scripts/package-npm.mjs",
+    "test:setup": "npm run build && node --test scripts/test-setup.mjs",
     "package:bridge-bundle": "npm run build:bridge-bundle && npm run archive:bridge-bundle && node scripts/verify-bridge-release-assets.mjs",
     "test:bridge-package": "node scripts/test-bridge-packaging-p3.mjs",
     "test:bridge-lifecycle": "npm --prefix plugins/obsidian-operon-bridge run check && npm --prefix plugins/obsidian-atomic-write-bridge run check && npm --prefix plugins/obsidian-bases-bridge run check && node scripts/test-bridge-lifecycle-canary-helpers.mjs && node scripts/test-bridge-lifecycle-doc-contract.mjs",

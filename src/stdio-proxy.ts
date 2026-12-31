@@ -897,7 +897,8 @@ async function createBackendConnection(): Promise<BackendConnection> {
     serviceName: packageName,
     url: healthUrl,
     command: process.execPath,
-    args: [path.join(projectRoot, "dist/index.js")],
+    // Set by the installer: a session opened before an update must start the current server, not its own old one.
+    args: [process.env.MCP_BACKEND_ENTRY || path.join(projectRoot, "dist/index.js")],
     cwd: projectRoot,
     env: {
       ...withoutClientVaultInstructionsMode(process.env),

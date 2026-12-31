@@ -9,6 +9,42 @@ its API key and its port: if both are open, the server may reach the wrong one.
 You need [Node.js](https://nodejs.org) 22.13 or later, Git, and Obsidian Desktop.
 The commands below work in PowerShell, macOS and Linux terminals.
 
+## The short way: one sentence for your AI
+
+In Claude Code or Codex, paste:
+
+```text
+Install Optimike Obsidian MCP for me: run "npx -y optimike-obsidian-mcp@latest guide" and follow the instructions it prints.
+```
+
+You need [Node.js](https://nodejs.org) 22.13 or later and Obsidian Desktop. Your AI
+asks which vault to connect (or creates a practice vault) and whether it may
+write in it. You have two things to do yourself: in Obsidian, choose **Trust
+author and enable plugins** if it asks, and restart your AI application at the end.
+
+| You want to                     | Command                                                    |
+| ------------------------------- | ---------------------------------------------------------- |
+| See every change before it      | `npx -y optimike-obsidian-mcp@latest setup --dry-run`      |
+| Update the server and plugins   | `npx -y optimike-obsidian-mcp@latest update`               |
+| Go back to the previous version | `npx -y optimike-obsidian-mcp@latest rollback`             |
+| Allow, or forbid, writing       | `npx -y optimike-obsidian-mcp@latest setup --writes on` (or `off`) |
+| Remove what was installed       | `npx -y optimike-obsidian-mcp@latest uninstall`            |
+
+Good to know:
+
+- Settings files of Claude and Codex are backed up, and only the entry of this
+  server changes. The API key stays in Obsidian's own settings: it is never shown
+  or copied.
+- One vault is connected at a time. Running `setup` again never breaks an
+  installation: it continues or repairs it.
+- An update reloads the Obsidian window once. An AI session already open pauses
+  for a moment, then works with the new server; restart it to see new tools.
+- Writing means creating and editing notes. Moving and deleting stay off.
+- An installation made by hand, as below, is not taken over silently: the command
+  stops and asks.
+
+The rest of this page is the same installation by hand, from source.
+
 ## 1. Let the server talk to Obsidian
 
 1. In Obsidian, install and enable the community plugin
