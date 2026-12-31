@@ -11,10 +11,9 @@ import { readWriteRequest, REVIEW_WRITE_REQUEST_COMMAND, WRITE_REQUEST_LIFETIME_
 export const WRITE_BRIDGE = "obsidian-atomic-write-bridge";
 export const WRITE_SWITCHES = ["allowWrites", "allowNoteCreates"];
 export const writeBridgeSettings = (vault: string): string => path.join(pluginDirectory(vault, WRITE_BRIDGE), "data.json");
-/** What the person opens one by one in Obsidian, never this installer; with the words of the settings screen. */
+/** What the person opens in Obsidian, never this installer; with the words of the settings screen. Not deletion: no installed tool offers it. */
 export const PERSON_SWITCHES = [
   { key: "allowNativeMoves", change: "moving", english: "Allow note moves and renames", french: "Autoriser les déplacements natifs gouvernés" },
-  { key: "allowNoteDeletes", change: "deleting", english: "Allow note deletion", french: "Autoriser les suppressions gouvernées de notes" },
 ] as const;
 const requestFile = (vault: string): string => path.join(pluginDirectory(vault, WRITE_BRIDGE), writeRequestFile(vault));
 
@@ -41,7 +40,8 @@ export function whatIsOpen(vault: string): string {
   const closed = PERSON_SWITCHES.filter(({ key }) => current[key] !== true);
   const names = (language: "english" | "french"): string => closed.map((item) => `"${item[language]}"`).join(", ");
   return `The AI can now edit and create notes in this vault${open.length > 0 ? `; ${open.join(" and ")} notes was already open in Obsidian` : ""}.` +
-    (closed.length === 0 ? "" : ` Still closed: ${closed.map(({ change }) => change).join(" and ")} notes. Only the user opens this, in Obsidian: Settings → Community plugins → Optimike Atomic Write Bridge → ${names("english")} (in French: Paramètres → Modules complémentaires → Optimike Atomic Write Bridge → ${names("french")}).`);
+    (closed.length === 0 ? "" : ` Still closed: ${closed.map(({ change }) => change).join(" and ")} notes. Only the user opens this, in Obsidian: Settings → Community plugins → Optimike Atomic Write Bridge → ${names("english")} (in French: Paramètres → Modules complémentaires → Optimike Atomic Write Bridge → ${names("french")}).`) +
+    " This installation does not delete the user's notes.";
 }
 
 /** Removes our request, also under the name it had before this computer was renamed; those of other computers stay. */

@@ -14,7 +14,7 @@ function fixture(t: TestContext) {
   for (const directory of [vault, other]) fs.mkdirSync(directory);
   const file = path.join(vault, "write-request.json");
   const windows: any[] = [];
-  const state = { allowed: 0, notices: [] as string[], askedWhenAllowed: undefined as unknown, on: false, open: { moves: false, deletes: false }, full: false, focus: undefined as any };
+  const state = { allowed: 0, notices: [] as string[], askedWhenAllowed: undefined as unknown, on: false, moves: false, full: false, focus: undefined as any };
   const element = (tag: string, text = ""): any => {
     const children: any[] = [];
     const listeners: Array<() => void> = [];
@@ -38,7 +38,7 @@ function fixture(t: TestContext) {
   const requests = createWriteRequestWindow({
     file, vault,
     allowed: () => state.on,
-    open: () => state.open,
+    movesOpen: () => state.moves,
     allow: async () => {
       if (state.full) throw new Error("ENOSPC");
       state.allowed += 1;
@@ -184,23 +184,22 @@ test("with the write settings already on, the person is asked all the same, and 
   assert.deepEqual([state.on, state.allowed, left()?.answer], [true, 0, "refused"]);
 });
 
-for (const [moves, deletes, says, never] of [
-  [false, false, /can change and create notes in this vault\. This does not allow it to move or delete notes\./u, /already on/u],
-  [true, false, /can change, create and move notes .*“Allow note moves and renames” is already on.* does not allow it to delete notes\./u, /Allow note deletion|to move/u],
-  [false, true, /can change, create and delete notes .*“Allow note deletion” is already on.* does not allow it to move notes\./u, /moves and renames|to delete/u],
-  [true, true, /can change, create, move and delete notes .*“Allow note moves and renames” and “Allow note deletion” are already on/u, /does not allow/u],
+for (const [moves, says, never] of [
+  [false, /can change and create notes in this vault\. This does not allow it to move notes, and this installation does not delete your notes\./u, /already on/u],
+  [true, /can change, create and move notes .*“Allow note moves and renames” is already on.*\. This installation does not delete your notes\./u, /does not allow/u],
 ] as const) {
-  test(`the window says what one click makes possible: moves already ${moves ? "on" : "off"}, deletions already ${deletes ? "on" : "off"}`, async (t) => {
+  test(`the window says what one click makes possible, and that nothing is deleted: moves already ${moves ? "on" : "off"}`, async (t) => {
     const { windows, state, requests, ask, button, settled } = fixture(t);
-    state.open = { moves, deletes };
+    state.moves = moves;
     ask();
     requests.review();
     const text = windows[0].contentEl.children.map((child: any) => child.text).join(" ");
     assert.match(text, says);
     assert.doesNotMatch(text, never);
+    assert.doesNotMatch(text, /Allow note deletion/u);
     button("Keep read-only").click();
     await settled();
-    assert.deepEqual([state.open, state.allowed], [{ moves, deletes }, 0], "nothing is turned off for the person");
+    assert.deepEqual([state.moves, state.allowed], [moves, 0], "nothing is turned off for the person");
   });
 }
 

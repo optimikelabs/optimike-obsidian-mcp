@@ -261,9 +261,10 @@ Closing the window is a refusal.
 - **`full` does not open everything.** The installed server offers the tools of the
   standard profile only. Each change they make needs its own switch in the settings of the
   plugin, checked by the plugin itself: `allowWrites` to edit, `allowNoteCreates` to
-  create, `allowNativeMoves` to move or rename, `allowNoteDeletes` to delete. The click
-  turns on the first two; the installer never turns on the last two. If the person had
-  turned them on before, the window says so, and says what the click then makes possible.
+  create, `allowNativeMoves` to move or rename. The click turns on the first two, never the
+  third. If the person had turned it on before, the window says so, and says what the click
+  then makes possible. No tool of this profile deletes the person's notes, whatever the
+  setting `allowNoteDeletes` says.
 - **Limits of `guarded` that `full` does not have:** 100,000 characters per write and 25
   operations per batch. The limits of the tools themselves stay, 5 MiB per note among them.
   An installation in `readonly` or `guarded` stays in that mode after an update.

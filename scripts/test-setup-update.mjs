@@ -345,15 +345,18 @@ test("consent, update with other plugins, broken versions, rollback and removal"
       assert.equal(state().writeMode, "full");
       return /^NEXT: .*$/mu.exec(outcome.stdout)[0];
     };
-    const none = await last({});
-    assert.match(none, /can now edit and create notes in this vault\. Still closed: moving and deleting notes\. Only the user opens this/u);
-    for (const name of ["Allow note moves and renames", "Allow note deletion", "Autoriser les déplacements natifs gouvernés", "Autoriser les suppressions gouvernées de notes"]) assert.ok(none.includes(`"${name}"`), name);
-    const moves = await last({ allowNativeMoves: true });
-    assert.match(moves, /; moving notes was already open in Obsidian\. Still closed: deleting notes\./u);
-    assert.doesNotMatch(moves, /Allow note moves/u);
-    const both = await last({ allowNativeMoves: true, allowNoteDeletes: true });
-    assert.match(both, /moving and deleting notes was already open/u);
-    assert.doesNotMatch(both, /Still closed/u);
+    // Deletion has no tool here: its setting must neither be advertised nor change the line.
+    for (const allowNoteDeletes of [false, true]) {
+      const closed = await last({ allowNoteDeletes });
+      assert.match(closed, /can now edit and create notes in this vault\. Still closed: moving notes\. Only the user opens this/u);
+      for (const name of ["Allow note moves and renames", "Autoriser les déplacements natifs gouvernés"]) assert.ok(closed.includes(`"${name}"`), name);
+      const open = await last({ allowNoteDeletes, allowNativeMoves: true });
+      assert.doesNotMatch(open, /Still closed|Allow note moves/u);
+      for (const line of [closed, open]) {
+        assert.match(line, /This installation does not delete the user's notes\.$/u);
+        assert.doesNotMatch(line, /Allow note deletion|suppressions/u);
+      }
+    }
     app.answer = undefined;
   });
   await t.test("--writes off needs no answer, and removal gives every file back", async () => {
