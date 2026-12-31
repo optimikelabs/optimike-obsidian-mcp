@@ -43,9 +43,10 @@ pour l’étape 3.
 
 ## 3. Installer les extensions Obsidian de la même version
 
-Lire et chercher dans les notes marche sans cette étape. Les Bases, les
-écritures vérifiées et les tâches Operon ont besoin des extensions livrées avec
-la version, appelées Bridges.
+Lire et chercher dans les notes marche sans cette étape, mais sans le Bridge
+Atomic Write une recherche s’arrête à 1 000 notes candidates et signale un
+résultat partiel. Les Bases, les écritures vérifiées et les tâches Operon ont
+besoin des extensions livrées avec la version, appelées Bridges.
 
 1. Décompressez le zip hors de votre coffre, et ouvrez un terminal dans le
    dossier qui contient `install-bridge-bundle.mjs`.
@@ -57,10 +58,10 @@ la version, appelées Bridges.
    ```
 
 3. Ouvrez Obsidian. Dans **Paramètres → Modules complémentaires**, activez ceux
-   dont vous avez besoin : **Optimike Atomic Write Bridge** pour les écritures
-   vérifiées, **Bases Bridge (REST)** pour les Bases, le Bridge Operon seulement
-   si vous utilisez Operon. L’installateur copie les trois ; ceux que vous
-   laissez désactivés ne font rien.
+   dont vous avez besoin : **Optimike Atomic Write Bridge** pour les recherches
+   complètes et les écritures vérifiées, **Bases Bridge (REST)** pour les Bases,
+   le Bridge Operon seulement si vous utilisez Operon. L’installateur copie les
+   trois ; ceux que vous laissez désactivés ne font rien.
 
 L’installateur contrôle chaque fichier et garde une sauvegarde. Empreintes,
 mises à jour et retour arrière : [Paquet de Bridges](bridge-packaging.fr.md).
