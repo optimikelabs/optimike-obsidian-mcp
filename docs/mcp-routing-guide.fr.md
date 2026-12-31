@@ -65,7 +65,9 @@ ouvert et que le pont Atomic Write est activé. Le pont prouve alors que ce
 dossier est bien le coffre ouvert. La recherche relit à chaque appel toutes les
 notes du périmètre, sans index : elle renvoie donc le texte présent sur le
 disque. Dans tous les autres cas, y compris un coffre qui contient des liens
-symboliques, la recherche passe par Obsidian.
+symboliques, la recherche passe par Obsidian. Dans les deux cas, un texte tapé
+dans Obsidian est trouvé une fois la note enregistrée par Obsidian, quelques
+secondes plus tard.
 
 Quand la recherche en live lit le dossier du coffre, elle examine toutes les
 notes Markdown du périmètre, sans limite de nombre. Au bout de 20 secondes, ou

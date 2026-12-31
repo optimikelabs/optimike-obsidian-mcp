@@ -62,6 +62,8 @@ Atomic Write Bridge is enabled. The bridge then proves that this folder is the
 open vault. The search reads every note in scope on each call, without an
 index, so it returns the text currently on disk. In every other case, including
 a vault that contains symbolic links, the search goes through Obsidian.
+Either way, text typed in Obsidian is found once Obsidian has saved the note,
+which it does a few seconds later.
 
 When live search reads the vault folder, it checks every Markdown note in
 scope, without a limit on their number. After 20 seconds, or when the snippets
