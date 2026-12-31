@@ -1035,7 +1035,7 @@ node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
 | état `error` avec un champ `refusal`, quel que soit son code | « refusée par sécurité », tout de suite |
 | plus vieux que `--sync-stale-minutes` (15 par défaut) dans tout état, `running` compris ; absent ; illisible ; daté dans le futur au-delà de ce délai | « aucun signe récent », tout de suite |
 | aucune passe réussie depuis `--sync-error-minutes` (30 par défaut) à compter du premier contrôle qui n’en a pas vu, sans refus | « en échec depuis plus de 30 minutes » |
-| une passe réussie après un de ces messages ; une date de succès absente, antérieure ou future ne prouve rien | « elle a repris », une fois |
+| une passe réussie après un de ces messages ; un succès absent ou antérieur, ou des dates incohérentes ou futures, ne prouvent rien | « elle a repris », une fois |
 
 - Chaque sorte de message part une fois, puis de nouveau toutes les `--remind-hours`
   tant que cela dure. Une erreur isolée n’envoie rien.
@@ -1048,9 +1048,9 @@ node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
   tout de suite. Pendant ce temps, un reçu absent ou illisible donne le code de sortie
   `0` et `"sync":"waiting"` : personne n’a encore été prévenu.
 - Un refus reste ce qui est signalé tant que le reçu le montre, même si le reçu est vieux.
-- Quand le reçu concerne un autre coffre (son dossier a été déplacé, par exemple), le
-  suivi repart de zéro : la fin du blocage précédent n’est pas annoncée. Seule une
-  empreinte opaque du coffre est gardée.
+- Quand le reçu concerne un autre dossier ou un autre réglage du client (coffre distant,
+  mode de synchronisation ou dossier de configuration), le suivi repart de zéro : la fin
+  du blocage précédent n’est pas annoncée. Seules des empreintes opaques sont gardées.
 - Le message et la sortie ne contiennent jamais le code du refus, un chemin ni un nom.
   Le code se lit dans le reçu.
 - `--journal` et `--sync-receipt` peuvent être donnés ensemble, avec un seul fichier

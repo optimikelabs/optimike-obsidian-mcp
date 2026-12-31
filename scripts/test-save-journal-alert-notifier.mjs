@@ -406,8 +406,11 @@ function syncSetup(t) {
   const args = ["--sync-receipt", receipt, "--state", s.state];
   return {
     ...s, receipt, ago, success, args,
-    write: (state, minutes = 0, more = {}) => fs.writeFileSync(receipt, JSON.stringify({ version: 3, vaultBinding: "a".repeat(64),
-      clientBinding: "b".repeat(64), vaultRoot: null, heartbeatAt: ago(minutes), state, lastSuccessfulPull: state === "ok" ? success(minutes) : null, ...more })),
+    write(state, minutes = 0, more = {}) {
+      const pull = success(minutes); // a success is dated like its receipt
+      fs.writeFileSync(receipt, JSON.stringify({ version: 3, vaultBinding: "a".repeat(64), clientBinding: "b".repeat(64), vaultRoot: null,
+        heartbeatAt: pull.completedAt, state, lastSuccessfulPull: state === "ok" ? pull : null, ...more }));
+    },
     watch: (options = [], sending) => s.start([...args, ...options], sending),
     /** Moves every date of the state into the past, as if nothing had run for these minutes. */
     pass(minutes) {
@@ -530,17 +533,22 @@ describe("notify-save-journal-alerts --sync-receipt", { concurrency: 3 }, () => 
     assert.match(s.sent()[2], /refused for safety/, "a new block is told at once");
   });
 
-  for (const [name, state, success] of [
-    ["none", "ok", () => null],
-    ["one before the block", "ok", s => s.success(2)],
-    ["one in the future", "ok", s => s.success(-10)],
-    ["one in the future, while a pass runs", "running", s => s.success(-10)],
+  for (const [name, state, minutes, success, more] of [
+    ["none", "ok", 0, () => null],
+    ["one before the block", "ok", 0, s => s.success(10)],
+    ["one in the future", "ok", 0, s => s.success(-10)],
+    ["one in the future, while a pass runs", "running", 0, s => s.success(-10)],
+    ["one in the future, like its receipt", "ok", -10, s => s.success(-10)],
+    ["one that ended after its receipt was written", "running", 3, s => s.success(1)],
+    ["one that ended before it started", "ok", 0, s => ({ startedAt: s.ago(1), completedAt: s.ago(2) })],
+    ["one of a client that is not named", "ok", 0, s => s.success(1), { clientBinding: null }],
   ]) {
     test(`only a success after the announced block proves the return to normal: ${name}`, async t => {
       const s = syncSetup(t);
       refuse(s);
       await s.watch();
-      s.write(state, 0, { lastSuccessfulPull: success(s) });
+      s.pass(5);
+      s.write(state, minutes, { lastSuccessfulPull: success(s), ...more });
       assert.equal((await s.watch()).code, 0);
       assert.equal(s.sent().length, 1);
       s.write("ok");
@@ -580,9 +588,11 @@ describe("notify-save-journal-alerts --sync-receipt", { concurrency: 3 }, () => 
     assert.match(s.sent()[2] ?? "", /^Sync: working again\n/);
   });
 
-  test("another vault at the same place proves nothing about the first one, and its own refusal is told at once", async t => {
+  for (const [name, other] of [
+    ["another folder", { vaultBinding: "d".repeat(64) }],
+    ["another remote vault in the same folder", { clientBinding: "d".repeat(64) }],
+  ]) test(`${name} proves nothing about the first vault, and its own refusal is told at once`, async t => {
     const s = syncSetup(t);
-    const other = { vaultBinding: "d".repeat(64) };
     refuse(s);
     await s.watch();
     fs.rmSync(s.receipt);
@@ -594,7 +604,18 @@ describe("notify-save-journal-alerts --sync-receipt", { concurrency: 3 }, () => 
     s.write("error", 0, { ...other, refusal: "any" });
     await s.watch();
     assert.match(s.sent()[2] ?? "", /refused for safety/);
-    assert.ok(!fs.readFileSync(s.state, "utf8").includes(other.vaultBinding), "only a digest is kept");
+    assert.ok(!fs.readFileSync(s.state, "utf8").includes("d".repeat(64)), "only a digest is kept");
+  });
+
+  test("an error that names no client is not another vault", async t => {
+    const s = syncSetup(t);
+    refuse(s);
+    await s.watch();
+    s.write("error", 0, { clientBinding: null });
+    await s.watch();
+    s.write("ok");
+    await s.watch();
+    assert.match(s.sent()[1] ?? "", /^Sync: working again\n/);
   });
 
   test("a message that never leaves is tried at every run, however long that lasts", async t => {

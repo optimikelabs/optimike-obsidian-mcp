@@ -303,19 +303,20 @@ function openAlerts(directory, place, { store, reader }) {
   }
 }
 
-/** What the receipt says now. Without a usable receipt, nothing was ever heard. Only a past success of a named vault
- * can prove anything: the producer carries the date of an old success along, even one from a clock that was ahead. */
+/** What the receipt says now. Without a usable receipt, nothing was ever heard. Only a success of a named vault
+ * and client, with dates in order, proves anything: the producer carries an old one along, even from a clock that was ahead. */
 function readReceipt(file, at, staleMs) {
   try {
     const stat = fs.statSync(file);
     if (!stat.isFile() || stat.size > 65_536) throw new Error();
-    const { vaultBinding, heartbeatAt, state, refusal, lastSuccessfulPull } = JSON.parse(fs.readFileSync(file, "utf8"));
-    const heard = Date.parse(heartbeatAt), success = Date.parse(lastSuccessfulPull?.completedAt), future = success > Date.now();
-    const vault = typeof vaultBinding === "string" ? digest(["vault", vaultBinding]) : null;
+    const { vaultBinding, clientBinding, heartbeatAt, state, refusal, lastSuccessfulPull } = JSON.parse(fs.readFileSync(file, "utf8"));
+    const heard = Date.parse(heartbeatAt), success = Date.parse(lastSuccessfulPull?.completedAt);
+    const inOrder = Date.parse(lastSuccessfulPull?.startedAt) <= success && success <= heard && heard <= Date.now();
+    const [vault, client] = [vaultBinding, clientBinding].map(binding => typeof binding === "string" ? digest(["binding", binding]) : null);
     // A date from a clock far ahead would never grow old.
     if (!["ok", "running", "error"].includes(state) || !(heard <= at + staleMs)) throw new Error();
-    return { heard, state, vault, refused: state === "error" && (refusal ?? null) !== null,
-      succeeded: vault && !future ? success : NaN, futureSuccess: future ? new Date(success).toISOString() : null };
+    return { heard, state, vault, client, refused: state === "error" && (refusal ?? null) !== null,
+      succeeded: vault && client && inOrder ? success : NaN, rejectedSuccess: success && !inOrder ? new Date(success).toISOString() : null };
   } catch (error) {
     return { heard: 0, problem: error.code === "ENOENT" || error.code === "ENOTDIR" ? "sync-receipt-absent" : "sync-receipt-unreadable" };
   }
@@ -329,12 +330,12 @@ function checkSync(kept, receipt, at, { stale, error }) {
   const since = past(kept.since);
   const announced = Object.fromEntries(Object.entries(kept.announced).map(([block, date]) => [block, past(date)]));
   const dates = [since, ...Object.values(announced)].filter(Boolean).map(date => Date.parse(date));
-  // A success seen in the future proves nothing later either, once its date is past.
-  const proved = dates.length > 0 && receipt.succeeded > Math.max(...dates) && receipt.succeeded !== Date.parse(kept.futureSuccess);
+  // A success once seen with dates out of order proves nothing later either: a date in the future becomes past.
+  const proved = dates.length > 0 && receipt.succeeded > Math.max(...dates) && receipt.succeeded !== Date.parse(kept.rejectedSuccess);
   const healthy = at - receipt.heard <= staleMs &&
     (receipt.state === "ok" ? proved || !Object.keys(announced).length : receipt.state === "running" && proved);
-  const next = { ...kept, announced, vault: receipt.vault ?? kept.vault, futureSuccess: receipt.futureSuccess ?? kept.futureSuccess,
-    checkedAt: stamp, since: healthy ? null : proved ? stamp : since ?? stamp };
+  const next = { ...kept, announced, vault: receipt.vault ?? kept.vault, client: receipt.client ?? kept.client,
+    rejectedSuccess: receipt.rejectedSuccess ?? kept.rejectedSuccess, checkedAt: stamp, since: healthy ? null : proved ? stamp : since ?? stamp };
   // When this check itself did not run for a while (a computer asleep), the launcher gets its delays again: both wake
   // up together. Only once until Sync is healthy, or a schedule slower than the delay would never tell anything.
   next.resumedAt = healthy ? null : past(kept.resumedAt) ?? (kept.checkedAt && at - Date.parse(kept.checkedAt) > staleMs ? stamp : null);
@@ -347,7 +348,7 @@ function checkSync(kept, receipt, at, { stale, error }) {
 const freshState = place => ({ version: 1, journal: place, announced: [], announcedAt: null, problem: null });
 // Stands for a journal in the state of a run that watches only Sync.
 const NO_JOURNAL = digest(["no-journal"]);
-const freshSync = place => ({ receipt: place, vault: null, futureSuccess: null, checkedAt: null, since: null, resumedAt: null, announced: {} });
+const freshSync = place => ({ receipt: place, vault: null, client: null, rejectedSuccess: null, checkedAt: null, since: null, resumedAt: null, announced: {} });
 /** What was announced for the journal at this place: a state left by another journal says nothing about this one.
  * The Sync part, there only once a receipt was watched, is kept whatever the journal is. */
 function readState(file, place) {
@@ -362,8 +363,8 @@ function readState(file, place) {
     if (version !== 1 || !key(journal) || !Array.isArray(announced) || !announced.every(key) ||
       !(announcedAt === null ? !announced.length : Date.parse(announcedAt)) ||
       !(problem === null || (Object.hasOwn(PROBLEMS, problem.code) && Date.parse(problem.announcedAt))) ||
-      !(sync === undefined || (key(sync.receipt) && (sync.vault === null || key(sync.vault)) &&
-        [sync.futureSuccess, sync.checkedAt, sync.since, sync.resumedAt].every(date => date === null || Date.parse(date)) &&
+      !(sync === undefined || (key(sync.receipt) && [sync.vault, sync.client].every(id => id === null || key(id)) &&
+        [sync.rejectedSuccess, sync.checkedAt, sync.since, sync.resumedAt].every(date => date === null || Date.parse(date)) &&
         Object.entries(sync.announced).every(([block, date]) => SYNC_BLOCKS.includes(block) && Date.parse(date))))) throw new Error();
     return { ...(journal === place || !place ? { version, journal, announced, announcedAt, problem } : freshState(place)), ...(sync && { sync }) };
   } catch { throw new Problem("state-corrupt"); }
@@ -512,9 +513,10 @@ async function run(options) {
     if (options.syncReceipt) {
       const receiptPlace = placeOf(options.syncReceipt);
       const receipt = readReceipt(options.syncReceipt, at, options.syncMinutes.stale * 60_000);
-      // What was announced for another vault says nothing about this one, not even that the block ended.
-      const kept = state.sync?.receipt === receiptPlace && (!receipt.vault || !state.sync.vault || receipt.vault === state.sync.vault)
-        ? state.sync : freshSync(receiptPlace);
+      // What was announced for another folder or remote vault says nothing about this one, not even that the block ended.
+      // A receipt that names none, such as the error of a client that cannot be read, is no change.
+      const changed = ["vault", "client"].some(name => receipt[name] && state.sync?.[name] && receipt[name] !== state.sync[name]);
+      const kept = state.sync?.receipt === receiptPlace && !changed ? state.sync : freshSync(receiptPlace);
       const { block, healthy, next } = checkSync(kept, receipt, at, options.syncMinutes);
       const resumed = healthy && Object.keys(kept.announced).length > 0;
       // With a journal, its own message already told that the state cannot be used.

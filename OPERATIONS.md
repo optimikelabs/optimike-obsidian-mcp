@@ -977,7 +977,7 @@ node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
 | state `error` with a `refusal`, whatever its code | "refused for safety", at once |
 | older than `--sync-stale-minutes` (15 by default) in any state, `running` included; missing; unreadable; dated in the future by more than that delay | "no recent sign", at once |
 | no successful pass for `--sync-error-minutes` (30 by default) since the first check that saw none, without a refusal | "failing for more than 30 minutes" |
-| a pass that succeeded after one of these messages; a missing, earlier or future success date proves nothing | "working again", once |
+| a pass that succeeded after one of these messages; a missing or earlier success, or dates out of order or in the future, prove nothing | "working again", once |
 
 - Each kind of message is sent once, then again every `--remind-hours` while it lasts.
   An isolated error sends nothing.
@@ -988,9 +988,9 @@ node /path/to/optimike-obsidian-mcp/scripts/notify-save-journal-alerts.mjs \
   at the same time. A refusal is still told at once. Meanwhile, a missing or unreadable
   receipt gives exit code `0` and `"sync":"waiting"`: nobody was told yet.
 - A refusal stays the one reported while the receipt shows it, even when the receipt is old.
-- When the receipt is for another vault (its folder moved, for example), the check starts
-  again from nothing: the end of the earlier block is not announced. Only an opaque digest
-  of the vault is kept.
+- When the receipt is for another folder or another client setup (remote vault, Sync mode
+  or configuration folder), the check starts again from nothing: the end of the earlier
+  block is not announced. Only opaque digests are kept.
 - The message and the output never hold the refusal code, a path or a name. Read the
   code in the receipt.
 - `--journal` and `--sync-receipt` can be given together, with one state file and one
