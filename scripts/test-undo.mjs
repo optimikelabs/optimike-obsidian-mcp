@@ -127,6 +127,31 @@ sections.edit = async () => {
   await t.end();
 };
 
+// --- The default profile offers no write that undo does not cover: "undo that" never meets a dead end there -------------
+sections.standard = async () => {
+  const t = await setup("standard", { MCP_TOOL_PROFILE: "standard" });
+  const { tools } = await t.server.client.listTools();
+  Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: t.vault.url });
+  const { vaultInstructionsToolRole } = await import("../dist/mcp-server/vaultInstructionsGate.js");
+  const writes = tools.map(({ name }) => [name, vaultInstructionsToolRole(name)]).filter(([name, role]) => role && !name.startsWith("obsidian_undo_"));
+  assert.deepEqual(writes.filter(([, role]) => role.kind === "direct"), []);
+  assert.deepEqual(writes.filter(([name, role]) => role.kind === "apply" && name.endsWith("_apply")).map(([name]) => name).sort(),
+    ["frontmatter_patch", "note_create", "note_move", "note_replace", "text_patch"].map((family) => `obsidian_${family}_apply`));
+  // A tag added to a note, then "undo that" without any reference.
+  for (const text of ["---\ntags:\n  - projet   # à garder\nstatut: actif\n---\ncorps\n", "---\r\nstatut: actif\r\n---\r\nsans étiquette"]) {
+    t.reset({ "Note.md": text });
+    await t.server.client.close();
+    await t.start();
+    await t.server.write("obsidian_frontmatter_patch", { path: "Note.md", operations: [{ op: "set", key: "tags", value: ["projet", "urgent"] }] });
+    assert.match(t.vault.notes.get("Note.md"), /urgent/u);
+    const list = await t.server.call("obsidian_undo_status", {});
+    assert.equal(list.nextAction, "obsidian_undo_plan", JSON.stringify(list));
+    await t.undo(list.changes[0].changeRef);
+    assert.equal(t.vault.notes.get("Note.md"), text);
+  }
+  await t.end();
+};
+
 // --- 2. The date line belongs to the plugin: it does not block, and its current value stays ------------------------------
 sections.dates = async () => {
   const t = await setup("dates");
