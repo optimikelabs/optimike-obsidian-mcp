@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The Sync heartbeat has a `--server-copy` option, for a vault copy that only the server changes and that syncs both ways. Before each pass it compares the whole copy with the state of obsidian-headless 0.0.14, and refuses to start Sync when one synced file is missing, when more than 5 files differ (`--max-changes`), when a download was cut, or when the conflict strategy is not `conflict`. During the pass it stops `ob` at the first remote deletion. `--save-journal` leaves out what the server published itself, and `--accept-changes` accepts one exact number of changes for one run. Nothing changes without the option. See [Operations](OPERATIONS.md#copy-changed-only-by-the-server).
+
 ## [4.0.3] - 2026-12-30
 
 Update the MCP server. The Bridges are unchanged: Atomic Write Bridge 0.11.2, Bases Bridge 1.3.4 and Operon Bridge 0.9.10. See the [English](docs/releases/4.0.3.md) and [French](docs/releases/4.0.3.fr.md) release notes.

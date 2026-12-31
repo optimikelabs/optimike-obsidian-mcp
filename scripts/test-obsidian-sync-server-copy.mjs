@@ -1,0 +1,411 @@
+import "./test-support/isolated-state.mjs";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+
+// With --server-copy, a bidirectional pass must never start when obsidian-headless
+// 0.0.14 would delete a file on the server or send old versions over newer ones.
+// Every case has its own vault and ob state, so cases run side by side.
+const { openJournal } = createRequire(import.meta.url)("../plugins/optimike-save-journal/store.cjs");
+const scratch = await realpath(await mkdtemp(path.join(os.tmpdir(), "sync-server-copy-")));
+const vaultId = "d".repeat(32);
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+// Every synthetic title holds this mark: no receipt or output may ever show it.
+const MARK = "Titre privé";
+const title = (name, extension = ".md") => MARK + " " + name + extension;
+const many = (count, prefix, extension) => Array.from({ length: count }, (_, index) => title(prefix + index, extension));
+
+const cli = path.join(scratch, "fake-ob.mjs");
+await writeFile(cli, [
+  'import { appendFileSync } from "node:fs";',
+  'const [command, , vault] = process.argv.slice(2);',
+  'const { OB_CALLS, OB_CONFIG, OB_OUTPUT } = process.env;',
+  'if (command === "sync-status") console.log(JSON.stringify({ vaultPath: vault, ...JSON.parse(OB_CONFIG) }));',
+  'else {',
+  '  appendFileSync(OB_CALLS, "sync\\n");',
+  // Each chunk leaves only once the previous one was handed over. "hang" then waits to be killed.
+  '  const chunks = JSON.parse(OB_OUTPUT);',
+  '  for (const chunk of chunks) if (chunk === "hang") setInterval(() => {}, 1000);',
+  '    else await new Promise(resolve => process.stdout.write(chunk, resolve));',
+  '}',
+].join("\n"), "utf8");
+
+async function fixture(name, configuration = {}) {
+  const base = path.join(scratch, name);
+  const vault = path.join(base, "vault");
+  const xdg = path.join(base, "xdg");
+  const state = path.join(process.platform === "linux"
+    ? path.join(xdg, "obsidian-headless") : path.join(base, ".obsidian-headless"), "sync", vaultId);
+  const receiptPath = path.join(base, "receipt.json");
+  const calls = path.join(base, "calls.log");
+  const config = { vaultId, syncMode: "bidirectional", conflictStrategy: "conflict", configDir: ".obsidian",
+    fileTypes: ["image", "audio", "pdf", "video"], configs: [], excludedFolders: [], ...configuration };
+  await mkdir(vault, { recursive: true });
+  await mkdir(state, { recursive: true });
+  await writeFile(path.join(state, "config.json"), "{}", "utf8");
+  let output = [];
+  const open = () => {
+    const db = new DatabaseSync(path.join(state, "state.db"));
+    db.exec(`PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS local_files (path TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS server_files (path TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS pending_files (uid INTEGER PRIMARY KEY, path TEXT, data TEXT NOT NULL)`);
+    return db;
+  };
+  const put = (table, records) => {
+    const db = open();
+    for (const record of records) {
+      if (table === "pending_files") {
+        db.prepare("INSERT INTO pending_files VALUES (?, ?, ?)").run(record.uid, record.path, JSON.stringify(record));
+      } else db.prepare(`INSERT OR REPLACE INTO ${table} VALUES (?, ?)`).run(record.path, JSON.stringify(record));
+    }
+    db.close();
+  };
+  let uid = 1;
+  // The server record of a content. Its size is the encrypted one (28 bytes more), as the server announces it.
+  const remote = (file, content, fields) => ({ path: file, size: Buffer.byteLength(content) + 28, hash: sha(content),
+    ctime: 1, mtime: 1_700_000_000_000, folder: false, deleted: false, uid: uid++, ...fields });
+  const folder = file => remote(file, "", { folder: true, hash: "", size: 0 });
+  const write = async (file, content) => {
+    const target = path.join(vault, ...file.split("/"));
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, content);
+    return target;
+  };
+  // Files in the state a finished pass leaves: on disk, in local_files and in server_files.
+  const synced = async files => {
+    const locals = [];
+    for (const file of files) {
+      const { mtimeMs, size } = await stat(await write(file, "# " + file + "\n"));
+      locals.push({ path: file, folder: false, mtime: Math.round(mtimeMs), ctime: 1, size, hash: sha("# " + file + "\n") });
+    }
+    put("local_files", locals);
+    put("server_files", files.map(file => remote(file, "# " + file + "\n")));
+  };
+  const passes = async () => (await readFile(calls, "utf8").catch(() => "")).split("\n").filter(Boolean).length;
+  const receipt = async () => JSON.parse(await readFile(receiptPath, "utf8"));
+  const run = async (extra, environment) => {
+    const result = await promisify(execFile)(process.execPath, ["scripts/obsidian-sync-heartbeat.mjs", "--vault", vault,
+      "--heartbeat", receiptPath, "--ob-cli", cli, "--timeout-seconds", "30", ...extra], { env: { ...process.env,
+      HOME: base, USERPROFILE: base, XDG_CONFIG_HOME: xdg, OB_CALLS: calls, OB_CONFIG: JSON.stringify(config),
+      OB_OUTPUT: JSON.stringify(output), ...environment } }).catch(error => error);
+    const shown = result.stdout + result.stderr + await readFile(receiptPath, "utf8").catch(() => "");
+    assert.ok(!shown.includes("Titre"), name + ": no title in the receipt or the output");
+    return { code: result.code ?? 0, stderr: result.stderr };
+  };
+  const allowed = async (label, extra = ["--server-copy"], environment) => {
+    const before = await passes();
+    const { code, stderr } = await run(extra, environment);
+    assert.equal(code, 0, name + ", " + label + ": " + stderr.trim());
+    assert.equal(await passes(), before + 1, label + ": one ob sync");
+    const { state: outcome, refusal, version } = await receipt();
+    assert.deepEqual({ outcome, refusal, version }, { outcome: "ok", refusal: undefined, version: 3 }, label);
+  };
+  const refused = async (reason, label, extra = [], environment, started = 0) => {
+    const before = await passes();
+    const { code, stderr } = await run(["--server-copy", ...extra], environment);
+    assert.equal(code, 1, name + ", " + label + ": refused");
+    assert.equal(await passes(), before + started, label + ": ob sync started " + started + " time(s)");
+    const { state: outcome, refusal, version } = await receipt();
+    assert.deepEqual({ outcome, refusal, version }, { outcome: "error", refusal: reason, version: 3 }, label);
+    return stderr;
+  };
+  return { base, vault, state, receiptPath, config, open, put, remote, folder, write, synced, receipt, run, allowed, refused,
+    at: file => path.join(vault, ...file.split("/")), say: chunks => { output = chunks; } };
+}
+
+const cases = {
+  async "one missing note of forty"() {
+    const f = await fixture("missing-note");
+    const notes = many(40, "N");
+    await f.synced(notes);
+    await f.allowed("complete copy");
+    await rm(f.at(notes[7]));
+    assert.match(await f.refused("server_copy_missing_files", "one missing note"), /\(1 missing\)/u);
+    await f.refused("server_copy_missing_files", "no option accepts a missing file",
+      ["--accept-changes", "1", "--accept-vault-root", "--max-changes", "1000"]);
+    await f.allowed("without the option, an ordinary deletion still syncs", []);
+    f.config.syncMode = "pull-only";
+    await f.allowed("pull-only sends nothing: the ordinary guard applies");
+    f.config.syncMode = "bidirectional";
+    await f.write(notes[7], "# " + notes[7] + "\n");
+    await f.allowed("way out: the missing note is put back");
+  },
+
+  async "everything ob would delete counts as missing"() {
+    const records = f => ({
+      attachment: f.remote(title("image", ".PNG"), "x"),
+      "empty folder": f.folder("Dossier " + MARK),
+      "selected settings file": f.remote(".obsidian/app.json", "{}"),
+      "selected theme": f.remote(".obsidian/themes/T/theme.css", "x"),
+      "note replaced by a folder": f.remote(title("dossier"), "x"),
+      "name with another case": f.remote(title("CASSE"), "x"),
+    });
+    await Promise.all(Object.keys(records(await fixture("deleted-names"))).map(async (label, index) => {
+      const f = await fixture("deleted-" + index, { configs: ["app", "appearance-data"] });
+      await f.synced([title("présente")]);
+      await mkdir(f.at(title("dossier")));
+      await f.write(title("casse"), "x");
+      f.put("server_files", [records(f)[label]]);
+      await f.refused("server_copy_missing_files", label);
+    }));
+  },
+
+  async "what ob leaves alone is not missing"() {
+    const f = await fixture("left-alone", { fileTypes: ["image"], configs: ["app"], excludedFolders: ["Exclu"] });
+    await f.synced([title("présente"), title("photo", ".png")]);
+    await f.write(".obsidian/app.json", "{}");
+    // Written decomposed and with a no-break space; ob lists both under their composed name.
+    await f.write(title("de\u0301compose\u0301e\u00A0ici"), "accents");
+    f.put("server_files", [
+      f.remote(".obsidian/app.json", "{}"), f.remote(title("décomposée ici"), "accents"),
+      f.remote(title("son", ".mp3"), "x"), f.remote(title("archive", ".zip"), "x"), f.remote(title("sans", ""), "x"),
+      f.folder("Exclu"), f.remote("Exclu/" + title("note"), "x"),
+      f.remote(".obsidian/workspace.json", "{}"), f.remote(".obsidian/hotkeys.json", "{}"), f.remote(".trash/" + title("jetée"), "x"),
+      f.remote(title("effacée"), "x", { deleted: true }),
+      f.remote(title("revient"), "x"),
+    ]);
+    // ob downloads an announced file, or accepts its deletion, before it looks for missing ones.
+    f.put("pending_files", [f.remote(title("revient"), "y")]);
+    await f.allowed("filtered, deleted and announced files", ["--server-copy", "--max-changes", "0"]);
+  },
+
+  async "five changes pass, six do not"() {
+    const f = await fixture("changes");
+    const notes = many(12, "N");
+    await f.synced(notes);
+    await f.allowed("complete copy");
+    // Only the date differs: ob compares the content, and sends nothing.
+    for (const note of notes) await utimes(f.at(note), new Date(), new Date());
+    await f.allowed("dates alone never count", ["--server-copy", "--max-changes", "0"]);
+    // Earlier versions put back with recent dates.
+    for (const note of notes.slice(0, 5)) await f.write(note, "# ancienne\n");
+    await f.allowed("five earlier versions");
+    await f.write(title("nouvelle"), "# nouvelle\n");
+    assert.match(await f.refused("server_copy_too_many_changes", "five changed and one new"), /\(6 changed, limit 5\)/u);
+    await f.refused("server_copy_too_many_changes", "the refusal stays");
+    await f.refused("server_copy_too_many_changes", "another number is not accepted", ["--accept-changes", "7"]);
+    await f.allowed("way out: this exact number, once", ["--server-copy", "--accept-changes", "6"]);
+    await f.refused("server_copy_too_many_changes", "the acceptance does not last");
+    await f.allowed("a higher limit", ["--server-copy", "--max-changes", "6"]);
+    // The content on the server again, but no longer the one ob last sent from here.
+    f.put("server_files", notes.slice(0, 5).map(note => f.remote(note, "# ancienne\n")));
+    await f.allowed("one real change left", ["--server-copy", "--max-changes", "1"]);
+  },
+
+  async "only conflict keeps both versions"() {
+    const f = await fixture("strategy", { conflictStrategy: "merge" });
+    await f.synced([title("note")]);
+    await f.refused("server_copy_conflict_strategy", "merge");
+    f.config.conflictStrategy = undefined;
+    await f.refused("server_copy_conflict_strategy", "unknown strategy");
+    f.config.conflictStrategy = "conflict";
+    await f.allowed("way out: ob sync-config --conflict-strategy conflict");
+  },
+
+  async "first start"() {
+    const f = await fixture("first-start");
+    await f.allowed("empty folder, no state.db");
+    for (const note of many(6, "N")) await f.write(note, "# ancienne\n");
+    await f.refused("server_copy_too_many_changes", "a filled folder without the state of a pass");
+    await rm(path.join(f.state, "config.json"));
+    await f.refused("sync_state_unknown", "ob state not found, folder filled");
+  },
+
+  async "interrupted pass"() {
+    const f = await fixture("interrupted");
+    const initial = { initial: true };
+    await f.synced(many(3, "N"));
+    // Killed between the file and its server_files row, for eight files, and before the others.
+    const written = many(8, "écrite");
+    for (const file of written) await f.write(file, "complete");
+    f.put("pending_files", [...written.map(file => f.remote(file, "complete", initial)),
+      ...many(20, "attendue").map(file => f.remote(file, "x", initial)), { ...f.folder("Dossier " + MARK), initial: true }]);
+    await f.allowed("a cut first start resumes", ["--server-copy", "--max-changes", "0"]);
+
+    // Killed in the middle of a file. ob would send the cut file over the complete one.
+    const cut = title("coupée");
+    await f.write(cut, "comp");
+    f.put("pending_files", [f.remote(cut, "complete", initial)]);
+    await f.refused("server_copy_partial_download", "cut note, first start");
+    await f.refused("server_copy_partial_download", "never accepted", ["--accept-changes", "1"]);
+    await rm(f.at(cut));
+    await f.allowed("way out: without the cut file, ob downloads it again");
+    const image = title("coupée", ".png");
+    await f.synced([image]);
+    await f.write(image, "comp");
+    f.put("pending_files", [f.remote(image, "complete")]);
+    await f.refused("server_copy_partial_download", "cut attachment, later pass");
+    await rm(f.at(image));
+    // A note changed on both sides is a normal conflict: ob keeps both versions.
+    const both = title("deux côtés");
+    await f.synced([both]);
+    await f.write(both, "ici");
+    f.put("pending_files", [f.remote(both, "ailleurs")]);
+    await f.allowed("a real conflict passes and counts as one change", ["--server-copy", "--max-changes", "1"]);
+    await f.refused("server_copy_too_many_changes", "a real conflict counts", ["--max-changes", "0"]);
+  },
+
+  async "state left in the write-ahead log"() {
+    const f = await fixture("wal");
+    await f.synced([title("note")]);
+    const db = f.open();
+    try {
+      const gone = f.remote(title("partie"), "x");
+      db.prepare("INSERT INTO server_files VALUES (?, ?)").run(gone.path, JSON.stringify(gone));
+      await f.refused("server_copy_missing_files", "a row not yet in the main database file");
+    } finally {
+      db.close();
+    }
+  },
+
+  async "a burst the server published"() {
+    const f = await fixture("burst");
+    const notes = many(9, "N");
+    await f.synced(notes);
+    await f.allowed("complete copy");
+    const root = path.join(f.base, "save-journal");
+    const published = async (files, content, now) => {
+      const journal = openJournal({ root, vault: f.vault, syncRoots: [], ...now && { now } });
+      try {
+        for (const file of files) {
+          const bytes = Buffer.from(content + file);
+          journal.preparePublication({ planId: sha(now + file + content), path: file, bytes, sha256: sha(bytes), baseSha256: null });
+          await f.write(file, bytes);
+        }
+        return journal.directory;
+      } finally {
+        journal.close();
+      }
+    };
+    const directory = await published(notes.slice(0, 8), "publiée ");
+    await f.refused("server_copy_too_many_changes", "eight writes without the journal");
+    const strict = ["--server-copy", "--max-changes", "0", "--save-journal", directory];
+    await f.refused("server_copy_too_many_changes", "an unreadable journal explains nothing", ["--save-journal", f.base]);
+    const { lastSuccessfulPull } = await f.receipt();
+    await f.allowed("the journal holds these exact versions", strict);
+    // The server had published them before the last good pass: put back now, they are earlier versions.
+    assert.ok((await f.receipt()).lastSuccessfulPull.startedAt > lastSuccessfulPull.startedAt);
+    await f.refused("server_copy_too_many_changes", "versions published before the last good pass", strict.slice(1));
+    await published([notes[8]], "publiée ");
+    await f.write(notes[8], "autre");
+    f.put("server_files", notes.slice(0, 8).map(note => f.remote(note, "publiée " + note)));
+    assert.match(await f.refused("server_copy_too_many_changes", "other bytes than the published ones", strict.slice(1)),
+      /\(1 changed, limit 0\)/u);
+  },
+
+  async "fuse"() {
+    const f = await fixture("fuse");
+    await f.synced([title("note")]);
+    f.say(["Fully synced\n", "Uploading file " + title("Deleting remote file") + "\n"]);
+    await f.allowed("a title that quotes the message");
+    for (const [label, chunks] of [["file", ["Connecting...\nDeleting remote file " + title("note") + "\n", "hang"]],
+      ["folder, cut across two reads", ["Connecting...\nDeleting rem", "ote folder Dossier " + MARK + "\n", "hang"]]]) {
+      f.say(chunks);
+      await f.refused("server_copy_deletion_stopped", label, [], {}, 1);
+    }
+    f.say([]);
+    await f.allowed("way out: the next pass checks the copy again");
+  },
+
+  async "the server is idle while the copy is read"() {
+    const f = await fixture("idle");
+    await f.synced([title("note")]);
+    const probe = path.join(f.base, "probe.mjs");
+    const seen = path.join(f.base, "seen.log");
+    await writeFile(probe, [
+      'import fs from "node:fs";',
+      'import { syncBuiltinESMExports } from "node:module";',
+      'const readdir = fs.promises.readdir;',
+      'fs.promises.readdir = async function (directory, ...rest) {',
+      '  if (directory === process.env.OB_PROBE_VAULT)',
+      '    fs.appendFileSync(process.env.OB_PROBE_SEEN, JSON.parse(fs.readFileSync(process.env.OB_PROBE_RECEIPT, "utf8")).state + "\\n");',
+      '  return readdir.call(this, directory, ...rest);',
+      '};',
+      'syncBuiltinESMExports();',
+    ].join("\n"), "utf8");
+    await f.allowed("first pass");
+    await f.allowed("observed pass", ["--server-copy"], { NODE_OPTIONS: "--import=" + pathToFileURL(probe).href,
+      OB_PROBE_VAULT: f.vault, OB_PROBE_SEEN: seen, OB_PROBE_RECEIPT: f.receiptPath });
+    assert.equal(await readFile(seen, "utf8"), "running\n", "the receipt already refuses server writes");
+  },
+
+  async "links"() {
+    const f = await fixture("links");
+    await f.synced(["Dossier/" + title("note")]);
+    const outside = path.join(f.base, "outside");
+    await mkdir(outside);
+    const type = process.platform === "win32" ? "junction" : "dir";
+    await symlink(f.at("Dossier"), f.at("Interne"), type);
+    await f.allowed("ob ignores a link inside the vault", ["--server-copy", "--max-changes", "0"]);
+    await symlink(outside, f.at("Externe"), type);
+    await f.refused("sync_state_unknown", "ob would send what this link leads to");
+    await rm(f.at("Externe"));
+    await f.allowed("way out: the link is removed");
+  },
+
+  async "another folder at the same path"() {
+    const f = await fixture("replaced");
+    await f.synced([title("note")]);
+    await f.allowed("complete copy");
+    await rename(f.vault, f.vault + "-before");
+    await cp(f.vault + "-before", f.vault, { recursive: true });
+    await f.refused("vault_root_changed", "a complete copy in a new folder");
+    await f.allowed("way out: the folder is accepted once", ["--server-copy", "--accept-vault-root"]);
+    await f.allowed("the new folder is the reference");
+  },
+
+  async "a folder that cannot be read"() {
+    if (process.platform === "win32" || process.getuid() === 0) return console.log("SKIP unreadable folder: chmod has no effect here");
+    const f = await fixture("unreadable");
+    await f.synced(["Dossier/" + title("note")]);
+    await chmod(f.at("Dossier"), 0o000);
+    try {
+      await f.refused("vault_unreadable", "unreadable folder");
+    } finally {
+      await chmod(f.at("Dossier"), 0o755);
+    }
+    await f.allowed("way out: the folder can be read again");
+  },
+
+  async "options that do nothing alone"() {
+    const f = await fixture("options");
+    for (const extra of [["--max-changes", "9"], ["--accept-changes", "9"], ["--save-journal", f.base]]) {
+      const { code, stderr } = await f.run(extra);
+      assert.equal(code, 1);
+      assert.match(stderr, /need --server-copy/u);
+    }
+    assert.equal((await f.run(["--server-copy", "--max-changes", "-1"])).code, 1);
+    assert.equal((await f.run(["--server-copy", "--max-changes", "many"])).code, 1);
+  },
+};
+
+try {
+  const only = process.argv.slice(2);
+  const queue = Object.entries(cases).filter(([label]) => !only.length || only.some(word => label.includes(word)));
+  assert.ok(queue.length, "No matching case");
+  const failures = [];
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    for (let next; (next = queue.shift());) {
+      const [label, check] = next;
+      try {
+        await check();
+        console.log("ok   " + label);
+      } catch (error) {
+        failures.push(label);
+        console.log("FAIL " + label + "\n" + error.message);
+      }
+    }
+  }));
+  if (failures.length) process.exitCode = 1;
+  else console.log("PASS: a server copy never starts a pass that would delete files or send earlier versions.");
+} finally {
+  await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
+}

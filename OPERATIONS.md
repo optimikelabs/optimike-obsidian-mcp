@@ -165,6 +165,43 @@ To resume deliberately after checking the vault content (a restore or a disk mig
 
 Not covered: local deletions below the threshold (by design, an ordinary deletion is synced); a recreated volume whose sub-mounts hold half the listed notes or more, when the receipt is lost too; a vault whose `ob` state lists no note (attachments only), emptied in place; a change between the check and the start of `ob`; a file system without creation time that reuses inodes for a recreated folder; another `ob` version than 0.0.14, whose state location, `server_files` format and deletion rule must be checked first. After an upgrade, the folder identity is recorded at the first successful pass.
 
+#### Copy changed only by the server
+
+For a vault copy without Obsidian, where only this server creates and changes notes and `ob` syncs both ways, add `--server-copy` to the producer command. The ordinary guard lets a pass start while fewer than half of its sampled notes are missing. This one allows none, because the server never deletes or renames a note.
+
+```text
+ob sync-config --path <absolute-vault> --mode bidirectional --conflict-strategy conflict
+node scripts/obsidian-sync-heartbeat.mjs --vault <absolute-vault> --heartbeat <absolute-receipt-file> --ob-cli <absolute-cli-entrypoint> --server-copy --save-journal <absolute-save-journal-folder>
+```
+
+The receipt becomes `running` before the copy is read, so the server refuses new writes during the check and the pass. The producer then compares every file on disk with `state.db`, using the same filters as `ob` (attachment types, settings, excluded folders). Refusals work as above, with these codes. Output and receipt hold counts, never a path.
+
+| `refusal` | Meaning | Way out |
+| --- | --- | --- |
+| `server_copy_missing_files` | At least one file or folder that `ob` would delete on the server is missing. No option accepts it. | Put the missing files back, or repair the copy (below). |
+| `server_copy_too_many_changes` | More files are new or different from the server than `--max-changes` allows (5 by default). Only the content counts, not the dates. | If these changes are expected, run once by hand with `--accept-changes <number>`, the exact number the refusal shows. Otherwise repair the copy. |
+| `server_copy_partial_download` | A file matches neither the version before nor the one the server announced: a stopped pass probably cut its download, and `ob` would send that piece. No option accepts it. | Delete that file from the copy, and the next pass downloads it again. If you do not know which one, repair the copy. |
+| `server_copy_conflict_strategy` | `ob` merges conflicts instead of keeping both versions. | `ob sync-config --path <absolute-vault> --conflict-strategy conflict` |
+| `server_copy_deletion_stopped` | `ob` started to delete a file or folder on the server during the pass, and was killed. One deletion may already have left. | Look at the deleted files in Obsidian on another device and restore what is missing. The next pass checks the copy again. |
+
+`vault_root_changed`, `vault_unreadable` and `sync_state_unknown` keep their meaning. `sync_state_unknown` also covers a symbolic link that leaves the vault: remove it.
+
+**Many writes between two passes.** Without `--save-journal`, a sixth note written since the last pass blocks the next one. With it, the producer leaves out each file whose path and exact content the server put in its save journal since the last successful pass began. It must be the folder the server uses to replace notes, and to create them (`OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR`). A journal that cannot be read leaves nothing out. Without a journal, raise `--max-changes` to the largest burst you expect.
+
+**Repair the copy.** Stop the timer and the server. Save elsewhere any note written here that has not reached the server: this pass removes it. Then let `ob` download what is missing and undo what differs, without sending anything:
+
+```text
+ob sync-config --path <absolute-vault> --mode mirror-remote
+ob sync --path <absolute-vault>
+ob sync-config --path <absolute-vault> --mode bidirectional
+```
+
+Never restore a backup of this copy over it: earlier versions would look like recent changes. Use a backup only to take one note back. For a first start, use an empty folder. A stopped first start resumes by itself.
+
+Never put `--accept-changes` or `--accept-vault-root` in a service or timer. In `pull-only` mode `ob` sends nothing, and the ordinary guard applies.
+
+Not covered: up to `--max-changes` earlier versions in one pass; a file other than a note (canvas, base, attachment) changed here and elsewhere between two passes, where `ob` sends this copy's version; a change made during the pass, except for deletions; another `ob` version than 0.0.14, whose rules must be compared first.
+
 The internal admission check requires `OBSIDIAN_RUNTIME_MODE=headless-filesystem`, a write policy other than `readonly`, and an explicit whole number of seconds from 1 to 600 in `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` (for example 60). The receipt must be a regular file: a symbolic link, a junction or a hard-linked file is refused. It bounds age from the **start** of the last successful pull and requires a v3 receipt with both bindings. This prepares later governed filesystem writes. MCP and HTTP operations retain their existing permissions.
 
 ## Required Dependencies

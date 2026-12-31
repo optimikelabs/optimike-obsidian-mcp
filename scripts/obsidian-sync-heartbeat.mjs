@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { jsonLine, writeSynced } from "./semantic-index/generation.mjs";
 import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
+import { serverCopyRefusal } from "./obsidian-sync-server-copy.mjs";
 
 async function main() {
   const { values } = parseArgs({ options: {
@@ -17,6 +18,10 @@ async function main() {
     "ob-cli": { type: "string" },
     "timeout-seconds": { type: "string", default: "300" },
     "accept-vault-root": { type: "boolean", default: false },
+    "server-copy": { type: "boolean", default: false },
+    "max-changes": { type: "string" },
+    "accept-changes": { type: "string" },
+    "save-journal": { type: "string" },
   } });
   if (![values.vault, values.heartbeat, values["ob-cli"]].every(value => value && path.isAbsolute(value))) {
     throw Error("Pass absolute paths with --vault, --heartbeat, and --ob-cli");
@@ -25,6 +30,13 @@ async function main() {
   if (!/^\d+$/u.test(values["timeout-seconds"]) || timeout < 1 || timeout > 86_400) {
     throw Error("--timeout-seconds must be an integer from 1 to 86400");
   }
+  const copyOptions = ["max-changes", "accept-changes", "save-journal"].filter(name => values[name] !== undefined);
+  if (copyOptions.length && !values["server-copy"]) throw Error("--" + copyOptions.join(" and --") + " need --server-copy");
+  const [limit, accepted] = [values["max-changes"] ?? "5", values["accept-changes"] ?? "0"].map(value => {
+    if (!/^\d{1,6}$/u.test(value)) throw Error("--max-changes and --accept-changes must be whole numbers");
+    return Number(value);
+  });
+  if (values["save-journal"] && !path.isAbsolute(values["save-journal"])) throw Error("Pass an absolute path with --save-journal");
   const vault = await realpath(values.vault);
   const vaultBinding = await syncVaultBinding(vault);
   // Creation time tells a recreated folder from one that reuses its inode; 0 means unsupported.
@@ -43,12 +55,13 @@ async function main() {
       const { stdout } = await promisify(execFile)(process.execPath,
         [cli, "sync-status", "--path", vault, "--json"],
         { maxBuffer: 16 * 1024, windowsHide: true, signal });
-      const { vaultId, vaultPath, syncMode, configDir, excludedFolders } = JSON.parse(stdout);
+      const { vaultId, vaultPath, syncMode, configDir, excludedFolders, conflictStrategy, fileTypes, configs } = JSON.parse(stdout);
       if (typeof vaultId !== "string" || !/^[a-f0-9]{32}$/iu.test(vaultId) ||
           typeof vaultPath !== "string" || !path.isAbsolute(vaultPath) ||
           path.relative(vault, await realpath(vaultPath)) !== "" ||
           !["bidirectional", "pull-only"].includes(syncMode) || typeof configDir !== "string") return null;
-      return { vaultId, excluded: Array.isArray(excludedFolders) ? excludedFolders : [], binding: createHash("sha256").update(JSON.stringify({ vaultBinding, vaultId, syncMode, configDir })).digest("hex") };
+      return { vaultId, syncMode, configDir, conflictStrategy, fileTypes, configs,
+        excluded: Array.isArray(excludedFolders) ? excludedFolders : [], binding: createHash("sha256").update(JSON.stringify({ vaultBinding, vaultId, syncMode, configDir })).digest("hex") };
     } catch { return null; }
   };
   const controller = new AbortController();
@@ -81,25 +94,49 @@ async function main() {
     await publish("error", startedAt);
     throw Error("The Sync client configuration does not bind to the served vault");
   }
-  const refusal = await guardRefusal(vault, client, lastRoot && lastRoot !== vaultRoot && !values["accept-vault-root"])
-    .catch(error => error.vaultUnreadable ? "vault_unreadable" : "sync_state_unknown");
+  const rootChanged = lastRoot && lastRoot !== vaultRoot && !values["accept-vault-root"];
+  // Only a bidirectional pass sends anything: pull-only keeps the ordinary guard.
+  const serverCopy = values["server-copy"] && client.syncMode === "bidirectional";
+  let refusal, detail;
+  if (serverCopy) {
+    // The server writes only while the receipt is "ok": stop it before the copy is read.
+    await publish("running", startedAt);
+    ({ refusal, detail } = rootChanged ? { refusal: "vault_root_changed" }
+      : await serverCopyRefusal(vault, stateDirectory(client.vaultId), client,
+        { limit, accepted, saveJournal: values["save-journal"], since: lastSuccessfulPull?.startedAt })
+        .catch(error => ({ refusal: UNREADABLE.includes(error.code) ? "vault_unreadable" : "sync_state_unknown" })) ?? {});
+  } else {
+    refusal = await guardRefusal(vault, client, rootChanged)
+      .catch(error => error.vaultUnreadable ? "vault_unreadable" : "sync_state_unknown");
+  }
   if (refusal) {
     await publish("error", startedAt, refusal);
-    throw Error("Sync pass refused: " + refusal);
+    throw Error("Sync pass refused: " + refusal + (detail ? " (" + detail + ")" : ""));
   }
   await publish("running", startedAt);
   const stop = () => controller.abort();
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   let exitCode;
+  let deletionStopped = false;
   try {
     exitCode = await new Promise(resolve => {
       const child = spawn(process.execPath, [cli, "sync", "--path", vault], {
-        stdio: "ignore", windowsHide: true, signal, killSignal: "SIGKILL",
+        stdio: ["ignore", serverCopy ? "pipe" : "ignore", "ignore"], windowsHide: true, signal, killSignal: "SIGKILL",
       });
       let failed = false;
+      // ob names each remote deletion just before it sends it, and a server copy expects none.
+      let line = "";
+      child.stdout?.setEncoding("latin1").on("data", chunk => {
+        line += chunk;
+        if (/^Deleting remote (?:file|folder)/mu.test(line)) {
+          deletionStopped = true;
+          child.kill("SIGKILL");
+        }
+        line = line.slice(line.lastIndexOf("\n") + 1);
+      });
       child.on("error", () => { failed = true; });
-      child.once("close", code => resolve(failed || signal.aborted ? null : code));
+      child.once("close", code => resolve(failed || deletionStopped || signal.aborted ? null : code));
     });
     if (exitCode === 0 && (await inspect(signal))?.binding !== clientBinding) exitCode = null;
   } finally {
@@ -111,8 +148,19 @@ async function main() {
     lastSuccessfulPull = { startedAt, completedAt };
     lastRoot = vaultRoot;
   }
-  await publish(exitCode === 0 ? "ok" : "error", completedAt);
+  await publish(exitCode === 0 ? "ok" : "error", completedAt, deletionStopped && "server_copy_deletion_stopped");
+  if (deletionStopped) throw Error("Sync pass stopped: server_copy_deletion_stopped");
   if (exitCode !== 0) throw Error("Obsidian Sync did not complete successfully");
+}
+
+const UNREADABLE = ["EACCES", "EPERM", "EIO"];
+
+// The state location of obsidian-headless 0.0.14, under the environment it inherits.
+function stateDirectory(vaultId) {
+  const home = process.platform === "linux"
+    ? path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "obsidian-headless")
+    : path.join(os.homedir(), ".obsidian-headless");
+  return path.join(home, "sync", vaultId);
 }
 
 // Refuse a pass that obsidian-headless 0.0.14 could turn into remote deletions:
@@ -120,12 +168,8 @@ async function main() {
 async function guardRefusal(vault, { vaultId, excluded }, rootChanged) {
   if (rootChanged) return "vault_root_changed";
   // Only a failure to read the vault itself is vault_unreadable; any other is sync_state_unknown.
-  const unreadable = error => { throw Object.assign(error, { vaultUnreadable: ["EACCES", "EPERM", "EIO"].includes(error.code) }); };
-  // The state location of obsidian-headless 0.0.14, under the environment it inherits.
-  const home = process.platform === "linux"
-    ? path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "obsidian-headless")
-    : path.join(os.homedir(), ".obsidian-headless");
-  const state = path.join(home, "sync", vaultId);
+  const unreadable = error => { throw Object.assign(error, { vaultUnreadable: UNREADABLE.includes(error.code) }); };
+  const state = stateDirectory(vaultId);
   if (!existsSync(path.join(state, "config.json"))) {
     for await (const entry of await opendir(vault).catch(unreadable)) if (!entry.name.startsWith(".")) return null;
     return "sync_state_unknown";
