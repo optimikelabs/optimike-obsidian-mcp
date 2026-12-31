@@ -91,7 +91,9 @@ A note without a creation date is dated by the plugin before the plan. If that w
 remove comments, the plan is refused with `date_preparation_would_remove_comments`.
 If it would change the text of a value (`007` read as `7`, `1.50` as `1.5`, a very long
 number rounded), it is refused with `date_preparation_would_change_values`. Nothing
-changes in either case. Changes to quotes, spacing, list style or order do not block
+changes in either case. Add the creation date in Obsidian, in source mode, then plan
+again: the plan names what the date plugin will rewrite. Quotes turn a number into text;
+use them only for a code or a phone number, such as `007` or `0612345678`. Changes to quotes, spacing, list style or order do not block
 the plan: `datePreparation.frontmatterNormalization` lists them.
 
 The Bridge's read-only format capability is mandatory and identity-bound; an absent

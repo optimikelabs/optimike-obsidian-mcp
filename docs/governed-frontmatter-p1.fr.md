@@ -98,7 +98,10 @@ Une note sans date de création est datée par le plugin avant le plan. Si cela 
 supprimer des commentaires, le plan est refusé avec
 `date_preparation_would_remove_comments`. Si cela devait changer le texte d’une valeur
 (`007` lu comme `7`, `1.50` comme `1.5`, un très grand nombre arrondi), il est refusé avec
-`date_preparation_would_change_values`. Dans les deux cas, rien ne change. Les guillemets,
+`date_preparation_would_change_values`. Dans les deux cas, rien ne change.
+Ajoutez la date de création dans Obsidian, en mode source, puis relancez le plan : il nomme
+ce que le plugin de dates réécrira. Les guillemets transforment un nombre en texte : ne les
+mettez que pour un code ou un numéro de téléphone, comme `007` ou `0612345678`. Les guillemets,
 les espaces, le style des listes et l’ordre ne bloquent pas le plan :
 `datePreparation.frontmatterNormalization` nomme ce qui a changé.
 
