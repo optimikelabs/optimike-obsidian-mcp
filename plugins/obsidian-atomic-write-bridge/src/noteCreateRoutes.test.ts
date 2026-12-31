@@ -96,13 +96,11 @@ test("restore gives a note back under its old name, never over another note or i
     handlers.get("/extensions/obsidian-atomic-write-bridge/note-create/" + suffix)!({ body }, res);
     return { code, result };
   }
-  // Reserved on Windows, and a text that a creation refuses: BOM, mixed line endings, unclosed properties.
-  const name = "CON.md", content = "\uFEFF---\ntitle: a\r\nbroken";
+  // A decomposed accent, which a new name may not have, and a text that a creation refuses: BOM, mixed line endings, unclosed properties.
+  const name = "Cafe\u0301.md", content = "\uFEFF---\ntitle: a\r\nbroken";
   try {
-    if (process.platform !== "win32") {
-      assert.notEqual(call("preflight", { contractVersion: 1, path: name }).code, 200, "a creation still refuses this name");
-      assert.equal(call("preflight", { contractVersion: 1, path: name, restore: true }).code, 200);
-    }
+    assert.notEqual(call("preflight", { contractVersion: 1, path: name }).code, 200, "a creation still refuses this name");
+    assert.equal(call("preflight", { contractVersion: 1, path: name, restore: true }).code, 200);
     const p = call("preflight", { contractVersion: 1, path: "Old.md", restore: true });
     assert.equal(p.code, 200);
     const request = { contractVersion: 1, operationId: randomUUID(), path: "Old.md", content, contentSha256: noteCreateHash(content),
