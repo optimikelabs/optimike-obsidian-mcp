@@ -201,13 +201,14 @@ test("a server that closed its port is not stopped until its process is gone: it
     // Like a server with an open connection: the port closes at once, the process stays until "leave" exists. Windows has no such signal.
     const noted = [], started = []; let leaves = false; // some time after it was asked
     process.kill = (pid, signal) => signal === "SIGTERM" ? (asked += 1, noted.push(JSON.parse(fs.readFileSync(file("backend-stopping.json"), "utf8")).pid === pid), fs.writeFileSync(file("asked"), ""), leaves && setTimeout(() => fs.writeFileSync(file("leave"), ""), 1500), true) : kill(pid, signal);
+    // running() asks the system: on a busy computer Node announces the end of a child some time after it is gone.
     const start = async () => {
       for (const name of ["asked", "leave"]) fs.rmSync(file(name), { force: true });
       const child = spawn(process.execPath, ["-e", 'const fs=require("fs"),s=require("net").createServer().listen(0,"127.0.0.1",()=>console.log(s.address().port));setInterval(()=>{if(fs.existsSync(process.argv[2]+"/asked"))s.close();if(fs.existsSync(process.argv[2]+"/leave"))process.exit()},50)', paths.serverEntryPath(), paths.installRoot()], { stdio: ["ignore", "pipe", "ignore"] });
       started.push(child);
       const port = Number(await new Promise((resolve) => child.stdout.once("data", (data) => resolve(String(data)))));
       fs.writeFileSync(file("backend.json"), JSON.stringify({ pid: child.pid }));
-      return { port, pid: child.pid, running: () => child.exitCode === null };
+      return { port, pid: child.pid, running: () => { try { return kill(child.pid, 0); } catch { return false; } } };
     };
     // When a check fails, the servers left must not keep the test waiting.
     try {
