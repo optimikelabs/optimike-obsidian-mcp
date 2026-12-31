@@ -4,12 +4,24 @@
  * never edits an AI configuration again.
  */
 import path from "node:path";
+import { compileToolProfileNames } from "../mcp-server/toolProfiles.js";
 import { sha256 } from "./files.js";
 import { readLocalRest } from "./localRest.js";
 import { installRoot, serverEntryPath } from "./paths.js";
 import type { InstallState } from "./state.js";
 
 export const backendPidFile = (): string => path.join(installRoot(), "backend.json");
+
+/**
+ * The only tools of an installed server, whatever the address called or the environment of the AI application.
+ * Older tools of the other profiles write without any switch in Obsidian; the shared server would still hold them.
+ */
+export const installedTools = (): readonly string[] =>
+  compileToolProfileNames({
+    profile: "standard",
+    registrationMode: "live",
+    availableStaticRequirements: ["vault-cache", "direct-vault-read", "save-journal"],
+  });
 
 export function serverEnvironment(state: InstallState): Record<string, string> {
   const rest = readLocalRest(state.vault);
@@ -26,6 +38,8 @@ export function serverEnvironment(state: InstallState): Record<string, string> {
     OBSIDIAN_API_KEY: rest.key,
     OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(root, "cache", `${sha256(state.vault).slice(0, 16)}.sqlite`),
     MCP_WRITE_MODE: state.writeMode,
+    MCP_TOOL_PROFILE: "standard",
+    MCP_TOOL_ALLOWLIST: installedTools().join(","),
     MCP_HTTP_HOST: "127.0.0.1",
     MCP_HTTP_PORT: String(state.backendPort),
     // A busy computer can take more than the default 20 seconds.

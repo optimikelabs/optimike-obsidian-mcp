@@ -1,0 +1,94 @@
+// The server started by the installer's own launcher: which tools an AI reaches, and what it reads when one is refused.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const BRIDGE = JSON.parse(fs.readFileSync(path.join(root, "plugins", "obsidian-atomic-write-bridge", "manifest.json"), "utf8")).version;
+const module = (name) => JSON.stringify(pathToFileURL(path.join(root, "dist", name)).href);
+const listen = (server) => new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
+const freePort = async () => { const server = net.createServer(); const port = await listen(server); await new Promise((resolve) => server.close(resolve)); return port; };
+const names = async (client) => (await client.listTools()).tools.map((tool) => tool.name).sort();
+const refusal = async (client, name, args) => {
+  const answer = await client.callTool({ name, arguments: args }).catch((error) => ({ isError: true, content: [{ text: JSON.stringify({ error: { message: error.message } }) }] }));
+  assert.equal(answer.isError, true, name);
+  return JSON.parse(answer.content[0].text).error;
+};
+
+/** An installed server in a disposable profile, an Obsidian that refuses, and an AI application with a hostile environment. */
+async function installed(t, writeMode, extraEnv = {}) {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "optimike surface é-")));
+  const seen = [];
+  const obsidian = http.createServer((request, response) => {
+    seen.push(`${request.method} ${request.url}`);
+    request.resume().on("end", () => {
+      const send = (code, body) => response.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(body));
+      if (request.url.includes("/native-note-move/")) return send(400, { ok: false, contractVersion: 1, retryable: false, error: { code: "native_move_rejected", reasonCode: "native_moves_disabled", message: "refused" } });
+      if (request.url.endsWith("/obsidian-atomic-write-bridge/status")) return send(200, { ok: true, contractVersion: 1, plugin: { id: "obsidian-atomic-write-bridge", version: BRIDGE }, backend: { kind: "obsidian-vault-process", bindingFingerprint: "a".repeat(64), atomicCas: true, writeEnabled: true }, nativeMove: { supported: true, enabled: false } });
+      send(200, { authenticated: true, ok: true });
+    });
+  });
+  const restPort = await listen(obsidian);
+  const vault = path.join(home, "Mes notes");
+  const rest = path.join(vault, ".obsidian", "plugins", "obsidian-local-rest-api", "data.json");
+  fs.mkdirSync(path.dirname(rest), { recursive: true });
+  fs.writeFileSync(path.join(vault, "A.md"), "a\n");
+  fs.writeFileSync(rest, JSON.stringify({ apiKey: "key", enableInsecureServer: true, insecurePort: restPort }));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: path.join(home, "AppData", "Local"), MCP_LOG_LEVEL: "error", SEMANTIC_SEARCH_PREWARM: "false", ...extraEnv };
+  for (const name of ["XDG_STATE_HOME", "MCP_BACKEND_ENTRY", "NODE_OPTIONS"]) if (!(name in extraEnv)) delete env[name];
+  const backendPort = await freePort();
+  const launcher = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", `
+    const { writeState } = await import(${module("setup/state.js")}); const paths = await import(${module("setup/paths.js")});
+    const fs = await import("node:fs"); fs.mkdirSync(paths.installRoot(), { recursive: true });
+    const starter = (run) => 'import { launch, launchServer } from ' + ${JSON.stringify(module("setup/launch.js"))} + '; import { readState } from ' + ${JSON.stringify(module("setup/state.js"))} + '; await ' + run + '(readState());';
+    fs.writeFileSync(paths.launcherPath(), starter("launch")); fs.writeFileSync(paths.serverEntryPath(), starter("launchServer"));
+    writeState({ schemaVersion: 1, stateBase: paths.stateBase(), current: { version: "0", directory: ${JSON.stringify(root)}, integrity: "", source: "" }, vault: ${JSON.stringify(vault)}, writeMode: ${JSON.stringify(writeMode)}, backendPort: ${backendPort}, vaults: [], clients: [] });
+    process.stdout.write(JSON.stringify(paths.launcherPath()));`], { env, encoding: "utf8" }));
+  const clients = [];
+  const connect = async (transport) => { const client = new Client({ name: "setup-surface", version: "1" }); await client.connect(transport); clients.push(client); return client; };
+  t.after(async () => {
+    for (const client of clients) await client.close().catch(() => undefined);
+    try { process.kill(JSON.parse(fs.readFileSync(path.join(path.dirname(launcher), "backend.json"), "utf8")).pid); } catch { /* never started */ }
+    obsidian.closeAllConnections();
+    await new Promise((resolve) => obsidian.close(resolve));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+  const ai = await connect(new StdioClientTransport({ command: process.execPath, args: [launcher], env, stderr: "ignore" }));
+  return { ai, seen, direct: (address) => connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${backendPort}${address}`))) };
+}
+
+const WITHOUT_SWITCH = ["obsidian_delete_note", "obsidian_update_note", "obsidian_search_replace", "obsidian_manage_frontmatter", "obsidian_manage_tags", "bases_create", "bases_upsert_config", "bases_upsert_rows", "asset_import_apply"];
+const HOSTILE = { MCP_TOOL_PROFILE: "full", MCP_TOOL_ALLOWLIST: "obsidian_delete_note,obsidian_update_note", MCP_WRITE_MODE: "full" };
+
+test("an installed server offers the standard tools only, by its launcher and by any address, and says so", async (t) => {
+  const { ai, direct } = await installed(t, "guarded", HOSTILE);
+  const offered = await names(ai);
+  assert.ok(offered.includes("obsidian_note_move_plan") && offered.includes("obsidian_read_note"), offered.join(" "));
+  assert.deepEqual(offered.filter((name) => WITHOUT_SWITCH.includes(name)), []);
+  const all = await direct("/mcp/full");
+  assert.deepEqual(await names(all), offered);
+  for (const client of [ai, all]) for (const name of ["obsidian_delete_note", "obsidian_update_note"]) {
+    assert.match((await refusal(client, name, { filePath: "A.md" })).message, /not part of this installation.*Nothing was changed/u);
+  }
+});
+
+test("the list follows the standard profile of the installed version: a tool added there appears", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "optimike-surface-hook-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const hook = path.join(directory, "hook.mjs");
+  fs.writeFileSync(hook, `import { registerHooks } from "node:module";
+    registerHooks({ load(url, context, next) { const loaded = next(url, context);
+      return url.endsWith("/toolSurfaceRegistry.js") ? { ...loaded, source: String(loaded.source).replace(/("obsidian_manage_tags",\\s*)"metadata\\.direct\\.tags"/u, '$1"metadata.direct.frontmatter"') } : loaded; } });`);
+  const { ai } = await installed(t, "guarded", { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` });
+  assert.ok((await names(ai)).includes("obsidian_manage_tags"));
+});

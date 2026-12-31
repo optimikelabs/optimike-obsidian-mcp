@@ -150,6 +150,8 @@ agreement. No application setting changes.
   the user turned writing off in the settings of the plugin. Forbid it: the same with `off`,
   without a question.
 - Another vault: `setup --vault "<path>"`. One vault is connected at a time.
+- Another tool profile, for example the task tools: not with this command, which installs the
+  standard tools only. It needs the manual installation of `docs/getting-started.md`.
 - Remove: `npx -y optimike-obsidian-mcp@latest uninstall`. It removes what setup added
   and puts previous settings back. Notes are never deleted.
 

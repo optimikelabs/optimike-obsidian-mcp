@@ -56,6 +56,8 @@ function release(home, version, { plugin = "", server = "" } = {}) {
     return { path: name.replace(/^bridge-bundle\//u, ""), sha256: sha256(text), size: Buffer.byteLength(text) };
   };
   fs.cpSync(path.join(root, "dist", "setup"), path.join(directory, "dist", "setup"), { recursive: true });
+  // The launcher reads the list of standard tools there.
+  for (const name of ["toolProfiles.js", "toolSurfaceRegistry.js"]) fs.cpSync(path.join(root, "dist", "mcp-server", name), path.join(directory, "dist", "mcp-server", name));
   put("package.json", JSON.stringify({ name: NAME, version, type: "module" }));
   put("dist/stdio-proxy.js", SERVER);
   if (server) put("broken", server);
