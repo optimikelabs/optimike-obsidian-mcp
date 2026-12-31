@@ -9,8 +9,23 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 const activeTool = new AsyncLocalStorage<string>();
 
-export function withActiveToolName<T>(name: string, operation: () => T): T {
-  return activeTool.run(name, operation);
+let runningCalls = 0;
+
+export async function withActiveToolName<T>(
+  name: string,
+  operation: () => T | Promise<T>,
+): Promise<T> {
+  runningCalls += 1;
+  try {
+    return await activeTool.run(name, operation);
+  } finally {
+    runningCalls -= 1;
+  }
+}
+
+/** Tool calls still running, including those whose client has disconnected. */
+export function runningToolCalls(): number {
+  return runningCalls;
 }
 
 export function activeToolName(): string | undefined {

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS and Linux, the HTTP server stops when it is asked to, even with an application or a stdio relay connected. It released its port but never exited, so `docker stop` and `launchctl` had to kill it. Running requests now have up to 7 seconds to finish, and the process exits within 9 seconds.
+
 ## [4.1.1] - 2026-12-31
 
 Update the MCP server. The Bridges are unchanged: Atomic Write Bridge 0.11.2, Bases Bridge 1.3.4 and Operon Bridge 0.9.10. See the [English](docs/releases/4.1.1.md) and [French](docs/releases/4.1.1.fr.md) release notes.

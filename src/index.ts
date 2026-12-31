@@ -8,6 +8,7 @@ import { config, environment } from "./config/index.js"; // This loads .env via 
 import { disableOnnxRuntimeTelemetry } from "./services/semanticEncoderProfile.js";
 
 disableOnnxRuntimeTelemetry();
+import { stopHttpTransport } from "./mcp-server/transports/httpTransport.js";
 import { closeShadow, initializeShadow } from "./mcp-server/transports/shadowTransport.js";
 import { initializeAndStartServer } from "./mcp-server/server.js";
 import { requestContextService, retryWithDelay } from "./utils/index.js";
@@ -59,6 +60,12 @@ let governedBaseFormulaRuntime: GovernedBaseFormulaRuntime | undefined;
 let governedCanvasRuntime: GovernedCanvasRuntime | undefined;
 
 let shutdownExitCode = 0;
+let shutdownRun: Promise<void> | undefined;
+
+/** Time given to running calls, most of all a write. */
+const STOP_GRACE_MS = 7_000;
+/** `docker stop` kills the process after 10 seconds. */
+const STOP_LIMIT_MS = 9_000;
 
 /**
  * Gracefully shuts down the main MCP server.
@@ -67,9 +74,18 @@ let shutdownExitCode = 0;
  * @param signal - The signal or event name that triggered the shutdown (e.g., "SIGTERM", "uncaughtException").
  * @param code - Exit code after a clean shutdown: 0 for a signal, 1 for a fatal error, so a supervisor restarts it.
  */
-const shutdown = async (signal: string, code: 0 | 1) => {
+const shutdown = (signal: string, code: 0 | 1): Promise<void> => {
   // A fatal error during a normal shutdown still counts as a failure.
   if (code) shutdownExitCode = code;
+  // A second signal joins the shutdown in progress.
+  return (shutdownRun ??= runShutdown(signal));
+};
+
+const runShutdown = async (signal: string) => {
+  setTimeout(() => {
+    logger.warning(`Shutdown exceeded ${STOP_LIMIT_MS} ms; exiting.`);
+    process.exit(shutdownExitCode);
+  }, STOP_LIMIT_MS);
   // Define context for the shutdown operation
   const shutdownContext = requestContextService.createRequestContext({
     operation: "Shutdown",
@@ -100,17 +116,14 @@ const shutdown = async (signal: string, code: 0 | 1) => {
     // Close the main HTTP server instance (if it exists)
     if (httpServerInstance) {
       logger.info("Closing main HTTP server...", shutdownContext);
-      await new Promise<void>((resolve, reject) => {
-        httpServerInstance!.close((err?: Error) => {
-          if (err) {
-            logger.error("Error closing HTTP server", err, shutdownContext);
-            reject(err);
-            return;
-          }
-          logger.info("Main HTTP server closed successfully", shutdownContext);
-          resolve();
+      const { interruptedToolCalls } = await stopHttpTransport(httpServerInstance, STOP_GRACE_MS);
+      if (interruptedToolCalls > 0) {
+        logger.warning("The server stopped before running tool calls ended.", {
+          ...shutdownContext,
+          interruptedToolCalls,
         });
-      });
+      }
+      logger.info("Main HTTP server closed successfully", shutdownContext);
     }
 
     if (!server && !httpServerInstance) {
