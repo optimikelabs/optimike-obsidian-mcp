@@ -116,7 +116,8 @@ const CONFIGURATION = {
     inlineTaskTargetFile: `${FOLDER}/Zorglub.md`, inlineTaskHeading: "", inlineTaskDailyNoteAddStartDate: false,
     inlineTaskDailyNoteAddScheduledDate: false, taskCreatorDefaultToFileTask: false, taskCreatorDefaultFileTemplateId: null,
     fileTaskTemplateFolder: "", fileTaskParentInlineTargetMode: "same-folder", fileTaskParentFileTargetMode: "same-folder",
-    availableFileTaskTemplates: [{ id: "tpl1", name: "Zorglub modele", path: `${FOLDER}/Zorglub modele.md`, kind: "file", pipelineId: null, description: null }],
+    availableFileTaskTemplates: [{ id: "tpl1", name: "Zorglub modele", path: `${FOLDER}/Zorglub modele.md`, kind: "file", pipelineId: null, description: null },
+      { id: "tpl2", name: "Modele", path: "Notes/Modele.md", kind: "file", pipelineId: null, description: null }],
   },
   automation: {
     autoCompleteParentWhenAllChildrenTerminal: false, cascadeCancelToDescendants: true, fileTaskAutoArchiveEnabled: false,
@@ -346,7 +347,7 @@ export async function startObsidian(vault, { secret = true } = {}) {
     response.end(typeof payload === "string" ? payload : JSON.stringify(payload));
   });
   await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-  return { baseUrl: `http://127.0.0.1:${server.address().port}`, writes, requests,
+  return { baseUrl: `http://127.0.0.1:${server.address().port}`, writes, requests, tasks,
     close: () => { server.closeAllConnections(); return new Promise((done) => server.close(done)); } };
 }
 

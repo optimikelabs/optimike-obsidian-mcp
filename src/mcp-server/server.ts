@@ -37,6 +37,7 @@ import path from "node:path";
 import { z } from "zod/v3";
 // Import validated configuration and environment details.
 import { config, environment } from "../config/index.js";
+import { assertNoTemplateCodeCopied } from "../services/deniedFolders.js";
 import { installDeniedFoldersGate } from "./deniedFoldersGate.js";
 // Import core utilities: ErrorHandler, logger, requestContextService.
 import {
@@ -911,6 +912,7 @@ function registerHeadlessGuardedWriteTools(
             "File changed since the caller-provided expectedMtime.",
           );
         }
+        assertNoTemplateCodeCopied(current.content);
         // Same name rule as the real move, so a dry run does not promise a refused name.
         await vaultFileService.assertNewFileName(
           params.targetPath,
@@ -1159,6 +1161,7 @@ function registerHeadlessGuardedWriteTools(
           }
           if (params.dryRun) {
             if (params.operation !== "batch_delete") {
+              assertNoTemplateCodeCopied(current.content);
               await vaultFileService.assertNewFileName(
                 targetPath!,
                 vaultFileService.resolveVaultPath(targetPath!, context),
