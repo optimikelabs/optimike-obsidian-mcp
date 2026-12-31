@@ -246,6 +246,33 @@ try {
     try { assert.equal(journal.get(small.operationId).status, "planned"); } finally { DatabaseSync.prototype.prepare = prepare; }
     journal.close();
 
+    // Without Obsidian no attempt is recorded before the note is written: a full disk must not read as "nothing written",
+    // which the publication takes for a proof and records as a refusal.
+    const { applyHeadlessNoteReplace } = await import("../dist/services/operations/headlessNoteReplaceApply.js"), { config } = await import("../dist/config/index.js");
+    const headless = new ObsidianNoteReplaceJournal(path.join(folder, "headless.sqlite")), configured = Object.getOwnPropertyDescriptor(config, "headlessCreateSaveJournalDirectory");
+    const publication = headless.create({ idempotencyKey: "h", path: "N.md", nextContent: "x", beforeSha256: "a", afterSha256: "b", bindingFingerprint: "c", requestDigest: "d", headlessMarkdown: { family: "note-replace" } });
+    let asked = 0, written = false, failing = 0;
+    // Required by the first check only: this test keeps no real save journal.
+    Object.defineProperty(config, "headlessCreateSaveJournalDirectory", { configurable: true, get: () => asked++ === 0 ? folder : undefined });
+    DatabaseSync.prototype.prepare = function (sql) {
+      if (/^\s*UPDATE obsidian_note_replace_plans/u.test(sql) && failing-- > 0) throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+      return prepare.call(this, sql);
+    };
+    try {
+      const result = await applyHeadlessNoteReplace(headless, { replacementCommand: async () => ({ command: {} }), reserveReplacement: (command) => command,
+        replaceNote: async () => { written = true; failing = 1; return { phase: "committed" }; }, appliedDates: () => undefined }, publication);
+      assert.deepEqual([written, result.status], [true, "outcome_unknown"], "a written note is never recorded as refused");
+    } finally { DatabaseSync.prototype.prepare = prepare; if (configured) Object.defineProperty(config, "headlessCreateSaveJournalDirectory", configured); }
+    headless.close();
+
+    // A server that cannot start says that the disk is full.
+    const { exec } = DatabaseSync.prototype;
+    DatabaseSync.prototype.exec = function (sql) {
+      if (/journal_mode/u.test(sql)) throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+      return exec.call(this, sql);
+    };
+    try { assert.throws(() => new ObsidianNoteReplaceJournal(path.join(folder, "start.sqlite")), (error) => error.details?.reasonCode === "disk_full"); } finally { DatabaseSync.prototype.exec = exec; }
+
     // Another server left this file: go on in the same new one.
     const shared = path.join(folder, "shared.sqlite"), late = new UndoStore(shared, { retentionDays: 30, maxBytes: 1e6 });
     late.putChange(change("k"), []);

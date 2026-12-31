@@ -932,9 +932,43 @@ sections.disk = async () => {
   t.vault.after = () => { t.vault.after = undefined; full("-undo.sqlite"); };
   const view = await t.apply(plan);
   assert.deepEqual([view.isError, view.state, t.vault.notes.get("Note.md")], [false, "done", "un\n"], JSON.stringify(view));
+  // Called again on the same full disk: an earlier call wrote, so nothing says that nothing was written.
+  refused(await t.apply(plan), "disk_full_after_write", true);
   full("");
   assert.equal((await t.apply(plan)).state, "done");
   assert.equal(t.vault.effects.length, 2, "the finished step is not repeated");
+
+  // The disk fills up while the previous text is read: the refusal cannot be recorded either. It is, once there is room.
+  const route = t.vault.route.bind(t.vault);
+  let filling = false;
+  t.vault.route = (method, url, body) => {
+    if (filling && url.pathname.endsWith("/notes/read")) { filling = false; full(".sqlite"); }
+    return route(method, url, body);
+  };
+  for (const [family, args] of writes.slice(2)) {
+    t.reset(notes);
+    const key = randomUUID(), before = t.vault.bytes(), planned = await t.server.call(`${family}_plan`, { ...args, idempotencyKey: key });
+    filling = true;
+    refused(await t.server.call(`${family}_apply`, { planRef: planned.planRef, idempotencyKey: key }), "disk_full", false);
+    full("");
+    const known = await t.server.call(`${family}_status`, { planRef: planned.planRef });
+    assert.deepEqual([known.outcome, known.refusal?.reasonCode, t.vault.bytes()], ["rejected", "disk_full", before], `${family} ${JSON.stringify(known)}`);
+  }
+  t.reset(notes);
+  const moved = await t.plan((await t.server.write(...writes[2])).planRef);
+  // The undo reads the note twice before its move is sent, then the move keeps its text.
+  t.vault.route = (method, url, body) => {
+    if (filling && url.pathname.endsWith("/native-note-move/preflight")) { filling = false; armed = true; }
+    if (armed && url.pathname.endsWith("/notes/read")) { armed = false; full(".sqlite"); }
+    return route(method, url, body);
+  };
+  let armed = false;
+  filling = true;
+  assert.notEqual((await t.apply(moved)).state, "done");
+  assert.ok(t.vault.notes.has("Autre.md"));
+  full("");
+  assert.equal((await t.apply(moved)).state, "done", "room again: the undo goes on without a restart");
+  assert.deepEqual(t.vault.bytes(), Object.fromEntries(Object.entries(notes).sort()));
   await t.end();
 };
 

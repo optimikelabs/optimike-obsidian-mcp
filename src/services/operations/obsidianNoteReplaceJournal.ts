@@ -218,6 +218,8 @@ function isTransientSqliteContention(error: unknown): boolean {
 /** Whether a request of this operation may already have reached the vault, as far as the journal knows. */
 function earlierEffect(plan: ObsidianNoteReplacePlan): boolean {
   if (plan.status === "planned") return false;
+  // Published without Obsidian: its worker records no attempt here, and may have written.
+  if (plan.headlessMarkdown) return true;
   return !plan.effectTracking || plan.effectTracking.untracked || plan.effectTracking.attempts.length > 0;
 }
 
@@ -269,6 +271,8 @@ export class ObsidianNoteReplaceJournal {
   private nextExecutionSweepAt = 0;
   private walCheckpointRequired = false;
   private closed = false;
+  /** Attempts a full disk stopped before any effect, when even that could not be recorded: operation id -> attempt id. */
+  private readonly stoppedByFullDisk = new Map<string, string>();
 
   constructor(
     private readonly databasePath: string,
@@ -297,7 +301,8 @@ export class ObsidianNoteReplaceJournal {
       Math.floor(options.startupRetryDelayMs ?? SQLITE_STARTUP_RETRY_DELAY_MS),
     );
     mkdirSync(path.dirname(databasePath), { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(databasePath);
+    try { this.db = new DatabaseSync(databasePath); }
+    catch (error) { throw isDiskFull(error, databasePath) ? diskFullRefusal(false) : error; }
     try {
       // This policy must exist before WAL negotiation, schema creation, lease
       // writes, or any other statement that can encounter another MCP process.
@@ -305,7 +310,7 @@ export class ObsidianNoteReplaceJournal {
       this.initializeWithContentionRetry();
     } catch (error) {
       this.db.close();
-      throw error;
+      throw isDiskFull(error, databasePath) ? diskFullRefusal(false) : error;
     }
     for (const privatePath of [
       databasePath,
@@ -419,11 +424,27 @@ export class ObsidianNoteReplaceJournal {
   }
 
   /** Every durable step of a governed write goes through here: a full disk is named, with what is known of the vault. */
-  private recording<T>(mayHaveWritten: boolean, work: () => T): T {
+  private recording<T>(mayHaveWritten: boolean, work: () => T, executing?: ObsidianNoteReplacePlan): T {
     try { return work(); }
     catch (error) {
-      if (isDiskFull(error, this.databasePath)) throw diskFullRefusal(mayHaveWritten);
-      throw error;
+      if (!isDiskFull(error, this.databasePath)) throw error;
+      // This attempt ends here without its request: a dispatch needs its own record first.
+      if (!mayHaveWritten && executing?.status === "applying") this.stoppedByFullDisk.set(executing.operationId, executing.executionOwner!.attemptId);
+      throw diskFullRefusal(mayHaveWritten);
+    }
+  }
+
+  /** Records what the full disk prevented. Otherwise the operation stays "applying" as long as this server lives. */
+  private settleStopped(operationId: string): void {
+    const attemptId = this.stoppedByFullDisk.get(operationId);
+    if (attemptId === undefined) return;
+    this.stoppedByFullDisk.delete(operationId);
+    const plan = this.get(operationId);
+    if (plan?.status !== "applying" || plan.executionOwner?.attemptId !== attemptId || earlierEffect(plan)) return;
+    try { this.transition(operationId, ["applying"], "rejected", "disk_full", attemptId); }
+    catch (error) {
+      // Still full: remembered again by the failed record. Changed meanwhile: the journal already says more.
+      if (!(error instanceof ObsidianNoteReplaceConcurrencyError) && !(error instanceof McpError && error.details?.reasonCode === "disk_full")) throw error;
     }
   }
 
@@ -557,6 +578,7 @@ export class ObsidianNoteReplaceJournal {
   }
 
   get(operationId: string): ObsidianNoteReplacePlan | undefined {
+    this.settleStopped(operationId);
     this.maybeMarkInterruptedPlans();
     this.maybePurgeTerminalPlans();
     const row = this.db
@@ -911,7 +933,7 @@ export class ObsidianNoteReplaceJournal {
         updated.updatedAt,
         operationId,
         JSON.stringify(current),
-      ));
+      ), current);
     if (Number(result.changes) !== 1) {
       throw new ObsidianNoteReplaceConcurrencyError();
     }
@@ -1048,7 +1070,7 @@ export class ObsidianNoteReplaceJournal {
         operationId,
         ...expected,
         JSON.stringify(current),
-      ));
+      ), current);
     if (Number(result.changes) !== 1) {
       throw new ObsidianNoteReplaceConcurrencyError();
     }
