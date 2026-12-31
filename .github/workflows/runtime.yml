@@ -89,7 +89,7 @@ jobs:
         run: npm run test:audit-suite
       # The suite above has just built the server.
       - if: env.RUN_SUITE == 'true'
-        run: node scripts/test-undo-capture.mjs && node scripts/test-undo.mjs && node scripts/test-note-move-batch.mjs
+        run: node scripts/test-standard-needs-consent.mjs
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-filesystem-authority.mjs
       - if: env.RUN_SUITE == 'true'
@@ -506,6 +506,32 @@ jobs:
       - name: Test the headless targeted patches
         if: runner.os == 'Linux'
         run: npm run test:headless-targeted-patch
+
+  # Undo and the batches of moves cut and restart many servers: too long for the budgets of
+  # the runtime job and of the MCP 2026 matrix runner, which therefore delegates them here.
+  undo-and-moves:
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - uses: ./.github/actions/npm-ci
+      - run: npm run build
+      - run: node scripts/test-undo-capture.mjs
+      - run: node scripts/test-undo.mjs
+      - run: node scripts/test-note-move-batch.mjs
 
   packaging:
     needs: changes

@@ -31,6 +31,7 @@ const delegatedGates = [
   { script: "test-agentgateway-compatibility.mjs", owner: "MCP 2026 dual-stack / gateway (Linux)" },
   { script: "test-tool-routing-scorer.mjs", owner: "P6 Tool Routing Evaluation / Linux" },
   { script: "test-headless-note-create.mjs", owner: "Runtime / headless-note-create (Linux and Windows)" },
+  ...["test-undo-capture.mjs", "test-undo.mjs", "test-note-move-batch.mjs"].map((script) => ({ script, owner: "Runtime / undo-and-moves (Linux and Windows)" })),
 ];
 if (mode === "all") {
   for (const file of (await readdir("scripts"))
@@ -41,7 +42,8 @@ if (mode === "all") {
     // many nested npm installs exceed this runner's per-script budget and are
     // intentionally not duplicated on Windows (see the existing P6 workflow).
     // The headless note creation suite also exceeds that budget on Windows; its
-    // own Runtime job runs it on Linux and Windows.
+    // own Runtime job runs it on Linux and Windows, as another one does for undo
+    // and the batches of moves.
     if (delegatedGates.some(gate => gate.script === file)) continue;
     jobs.push({ label: file, file, env: { MCP_PROTOCOL_MODE: "legacy" } });
   }

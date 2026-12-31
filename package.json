@@ -290,6 +290,7 @@
     "maintenance:foreign-journals": "node scripts/list-foreign-journals.mjs",
     "test:undo": "npm run build && node scripts/test-undo-capture.mjs && node scripts/test-undo.mjs",
     "test:audit-suite": "npm run build && node scripts/test-inline-tags.mjs && node scripts/test-journal-hygiene.mjs && node scripts/test-wal-maintenance.mjs && node scripts/test-operon-recovery-policy.mjs && node scripts/test-proxy-mutation-failure.mjs && node scripts/test-note-delete.mjs",
+    "test:standard-needs-consent": "npm run build && node scripts/test-standard-needs-consent.mjs",
     "test:note-move-batch": "npm run build && node scripts/test-note-move-batch.mjs",
     "test:native-note-move": "npm run build && node scripts/test-native-note-move-m3.mjs && node scripts/test-native-note-move-surface.mjs && node scripts/test-native-note-move-refusal-reason.mjs",
     "test:note-names": "npm run build && node scripts/test-note-name-rules.mjs",
