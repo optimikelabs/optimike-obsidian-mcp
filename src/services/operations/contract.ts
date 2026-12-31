@@ -58,8 +58,8 @@ export type OperationReceipt = {
     mutationMayHaveApplied: boolean;
   };
   datePreparation?: { kind: "date-manager-before-plan" | "outside-date-management"; message: string; lineEndingsNormalized?: true;
-    frontmatterNormalization?: { applied: true; reason: "date_preparation"; sourceSha256: string; preparedSha256: string;
-      reformattedProperties?: Array<{ before: string; after: string }> } };
+    frontmatterNormalization?: { applied: true; reason: "date_preparation"; sourceSha256: string; preparedSha256: string }
+      & Partial<Omit<FrontmatterChange, "cause" | "plugins" | "removedComments">> };
   frontmatterFormat?: FrontmatterAssessment;
   /** What the header loses or may lose beyond the requested values, with its text. Absent when nothing is lost. */
   frontmatterChanges?: FrontmatterChange[];

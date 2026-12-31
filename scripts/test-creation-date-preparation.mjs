@@ -46,6 +46,7 @@ let targetPath = "Test.md";
 let preparedDate = "";
 let overridePreparedDate;
 let preparationGate;
+let headerOnly = false; // Obsidian's own frontmatter write: LF between the two "---", the rest of the note untouched.
 let content = initial,
   active = true,
   preparations = 0,
@@ -117,12 +118,11 @@ const fake = {
     if (failPreparation) throw Error("technical fixture failure");
     if (preparationGate) { preparationGate.enter(); await preparationGate.wait; preparationGate = undefined; }
     assert.equal(request.expectedSha256, hash(content));
-    const lineEndingsNormalized = content.includes("\r\n");
+    const lineEndingsNormalized = !headerOnly && content.includes("\r\n");
     // Synthetic FDM: the file was created and last modified now (UTC fixture offset).
     const statMs = Date.now();
     preparedDate = overridePreparedDate ?? new Date(statMs).toISOString().slice(0, 16);
-    content = content
-      .replace(/\r\n/g, "\n")
+    content = (headerOnly ? content.replace(/(?<=^---\r\n)[^]*?(?=^---)/mu, (yaml) => yaml.replace(/\r\n/g, "\n")) : content.replace(/\r\n/g, "\n"))
       .replace(
         /^statut: (?:actif|'actif')$/mu,
         `statut: actif\n${createdKey}: ${preparedDate}\n${modifiedKey}: ${preparedDate}`,
@@ -270,6 +270,22 @@ try {
     (await text.status(planned.planRef)).datePreparation.kind,
     "date-manager-before-plan",
   );
+  // A CRLF note dated without an editor: only the lines between the two "---" become LF, and the plan says so.
+  for (const source of [initial, nonCanonical]) {
+    content = source;
+    headerOnly = true;
+    const key = `dated-header-only-${hash(source)}`;
+    const headerDated = await text.plan({ path: "Test.md", operations: [{ op: "replace_literal", search: "needle", replacement: "accepted" }], idempotencyKey: key });
+    headerOnly = false;
+    assert.equal(headerDated.datePreparation.frontmatterNormalization.lineEndings, "LF");
+    assert.deepEqual(headerDated.datePreparation.frontmatterNormalization.reformattedProperties,
+      source === initial ? [] : [{ before: "statut: 'actif'", after: "statut: actif" }]);
+    assert.equal((await text.apply(headerDated.planRef, key, "verified")).outcome, "committed");
+    assert.match(content, /^---\r\nstatut: actif\ncréation: \S+\nmodification: \S+\n---\r\naccepted\r\n$/u);
+  }
+  preparations = 1;
+  writes = 1;
+  content = after;
   // G1 conflict remains sealed against the dated state.
   const conflict = await text.plan({
     path: "Test.md",

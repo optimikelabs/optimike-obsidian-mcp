@@ -1575,7 +1575,8 @@ export class ObsidianNoteReplaceOperationAdapter
   }
 
   /** An active date plugin writes the whole header again through Obsidian, which drops comments and spelling.
-   * That exact form is sealed next to the requested one; undefined when both are the same. */
+   * That exact form is sealed next to the requested one; undefined when both are the same. Obsidian also writes the
+   * lines between the two "---" with LF, whatever the rest of the note uses. */
   private async pluginRewrite(content: string, bindingFingerprint: string) {
     if (!this.backend.inspectFrontmatterFormat || !frontmatterEnvelope(content)) return undefined;
     let format;
@@ -1586,8 +1587,10 @@ export class ObsidianNoteReplaceOperationAdapter
       if (error instanceof McpError && error.details?.reasonCode === "frontmatter_format_capability_missing") return undefined;
       throw error;
     }
-    if (!format.normalized) return undefined;
-    return { yaml: frontmatterEnvelope(format.content)!.yaml, loss: frontmatterLoss(content, format.content) };
+    const windowsLines = frontmatterEnvelope(content)!.yaml.includes("\r\n");
+    if (!format.normalized && !windowsLines) return undefined;
+    return { yaml: frontmatterEnvelope(format.content)!.yaml,
+      loss: { ...frontmatterLoss(content, format.content), ...(windowsLines ? { lineEndings: "LF" as const } : {}) } };
   }
 
   private modifiedTimeSettlement(
@@ -1610,12 +1613,16 @@ export class ObsidianNoteReplaceOperationAdapter
     };
     const exact = resolveModifiedTimeSettlement(plan.nextContent, observedContent, plan.modifiedTimeSettlementPolicy, window);
     if (exact || plan.pluginFrontmatter === undefined) return exact;
-    const rewritten = withFrontmatter(plan.nextContent, plan.pluginFrontmatter);
-    const dated = resolveModifiedTimeSettlement(rewritten, observedContent, plan.modifiedTimeSettlementPolicy, window);
-    if (dated) return { ...dated, frontmatterRewritten: true };
+    // The same words, with the line endings of the note or with the LF Obsidian writes: nothing else is compared loosely.
+    const forms = [...new Set([plan.pluginFrontmatter, plan.pluginFrontmatter.replace(/\r\n/gu, "\n")])]
+      .map(yaml => withFrontmatter(plan.nextContent!, yaml));
+    for (const rewritten of forms) {
+      const dated = resolveModifiedTimeSettlement(rewritten, observedContent, plan.modifiedTimeSettlementPolicy, window);
+      if (dated) return { ...dated, frontmatterRewritten: true };
+    }
     // The plugin may write the header again and leave the same date (same minute).
     const integration = plan.modifiedTimeSettlementPolicy.integrations[0];
-    return integration && observedContent === rewritten
+    return integration && forms.includes(observedContent)
       ? { contractVersion: 1, kind: "modified-time-frontmatter", pluginId: integration.pluginId, propertyName: integration.propertyName,
         observedSha256: createHash("sha256").update(observedContent, "utf8").digest("hex"),
         observedAt: new Date(window.settlementObservedAtEpochMs).toISOString(), frontmatterRewritten: true }

@@ -29,6 +29,8 @@ export type FrontmatterAssessment = {
 export type FrontmatterChange = FrontmatterLoss & {
   cause: "requested_property" | "server_rewrite" | "date_plugin_rewrite";
   plugins?: string[];
+  /** The note uses CRLF: Obsidian writes the lines between the two "---" with LF. */
+  lineEndings?: "LF";
 };
 
 export function requestedPropertyChange(removedComments: string[]): FrontmatterChange[] {

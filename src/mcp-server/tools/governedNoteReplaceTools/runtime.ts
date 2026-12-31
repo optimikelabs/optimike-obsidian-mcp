@@ -571,7 +571,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     // baseline; without it the raw source bytes are the (stricter) baseline.
     const baselineFormat = originalFormat ?? await inspectNativeFrontmatter(this.delegate, source.content, source.bindingFingerprint).catch(() => undefined);
     // The date plugin would write the header again before the caller has agreed to anything: never at the cost of a comment.
-    const preparationLoss = baselineFormat?.normalized ? frontmatterLoss(source.content, baselineFormat.content) : undefined;
+    const preparationLoss = baselineFormat ? frontmatterLoss(source.content, baselineFormat.content) : undefined;
     if (preparationLoss?.removedComments.length)
       throw new McpError(BaseErrorCode.CONFLICT,
         "La note n'a pas encore de date de création, et la faire dater par le plugin de dates supprimerait les commentaires de ses propriétés. Rien n'a été modifié.",
@@ -619,12 +619,15 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
         : error instanceof McpError && (error.details as { reason?: unknown } | undefined)?.reason === "date_preparation_unqualified" ? "format_unqualified"
           : "unclassified");
     }
+    const { removedComments: _none, ...rewritten } = preparationLoss ?? { removedComments: [], reformattedProperties: [] };
+    const headerLines = (content: string) => frontmatterEnvelope(content)?.yaml.includes("\r\n") ?? false;
+    const lineEndings = headerLines(source.content) && !headerLines(current.content) && prepared.datePreparation.lineEndingsNormalized !== true;
     const result = { ...current, ...(prepared.datePreparation?.kind === "date-manager-before-plan" ? { datePreparation: {
       kind: "date-manager-before-plan" as const, message: "Note datée par le gestionnaire de dates avant le plan." + (prepared.datePreparation.lineEndingsNormalized === true
         ? " fins de ligne normalisées par Obsidian pendant la datation." : ""),
       ...(prepared.datePreparation.lineEndingsNormalized === true ? { lineEndingsNormalized: true as const } : {}),
-      ...(originalFormat?.normalized ? { frontmatterNormalization: { applied: true as const, reason: "date_preparation" as const, sourceSha256: source.sha256, preparedSha256: current.sha256,
-        ...(preparationLoss?.reformattedProperties.length ? { reformattedProperties: preparationLoss.reformattedProperties } : {}) } } : {})
+      ...(baselineFormat?.normalized || lineEndings ? { frontmatterNormalization: { applied: true as const, reason: "date_preparation" as const, sourceSha256: source.sha256, preparedSha256: current.sha256,
+        ...rewritten, ...(lineEndings ? { lineEndings: "LF" as const } : {}) } } : {})
     }} : {}) };
     if (requireNativeFormat) this.preparationFences.set(result, { key: fenceKey, attempt });
     else {
@@ -656,8 +659,11 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     }
     const dateKeys = [...new Set([...input.dateKeys, ...input.created])];
     const originalDelimiters = preparationDelimiters(input.baseline, input.lineEndingsNormalized);
+    // Obsidian writes the lines between the two "---" with LF, even in a CRLF note.
+    const baselines = [input.baseline, withFrontmatter(input.baseline, (frontmatterEnvelope(input.baseline)?.yaml ?? "").replace(/\r\n/gu, "\n"))];
+    const prepared = preparationNonDateBytes(input.current, dateKeys, input.lineEndingsNormalized);
     check(!input.preparedNormalized && (originalDelimiters === undefined || originalDelimiters === preparationDelimiters(input.current, input.lineEndingsNormalized)) &&
-      preparationNonDateBytes(input.baseline, dateKeys, input.lineEndingsNormalized) === preparationNonDateBytes(input.current, dateKeys, input.lineEndingsNormalized),
+      baselines.some(baseline => preparationNonDateBytes(baseline, dateKeys, input.lineEndingsNormalized) === prepared),
     "non_date_drift");
     check(input.created.every(key => entriesForKey(afterDates, normalizeKey(key)).length === 1), "created_missing_or_duplicate");
     const proof = DatePreparationFileStatSchema.safeParse(input.fileStat);

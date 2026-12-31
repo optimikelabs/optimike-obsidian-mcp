@@ -27,6 +27,7 @@ const native = nativeFormatFixture(binding);
 const NOTE = "Note.md";
 let content = "";
 let plugin = "none"; // none | rewrites | silent
+let pluginLines = "LF"; // Obsidian writes the lines between the two "---" with LF; "kept" leaves CRLF
 let drift = (value) => value;
 let writes = 0;
 let preparations = 0;
@@ -34,7 +35,7 @@ let formatOverride;
 const canonical = async (note) => {
   const [, open, yaml, rest] = /^(---\r?\n)([\s\S]*?)(^---[\s\S]*)$/mu.exec(note);
   const text = (await native.inspectFrontmatterFormat(yaml)).canonicalYaml;
-  return open + (yaml.includes("\r\n") ? text.replace(/\n/gu, "\r\n") : text) + rest;
+  return open + (yaml.includes("\r\n") && pluginLines === "kept" ? text.replace(/\n/gu, "\r\n") : text) + rest;
 };
 // The minute may change between the write and the comparison.
 const undated = (note) => note.replace(/^modification: \d{4}-\d\d-\d\dT\d\d:\d\d(?=\r?$)/mu, "modification:");
@@ -125,15 +126,20 @@ const TABLE = Object.fromEntries(Object.entries(HEADERS).map(([name, lines]) => 
 TABLE["comment last"] = note("", "# fin de bloc\n\n");
 TABLE["Windows line endings"] = note("tags: [a, 'b'] # un\n# seul\n").replace(/\n/gu, "\r\n");
 TABLE["already in Obsidian's format"] = `---\nstatut: ouvert\n${DATES}fin: x\n---\navant\n`;
+TABLE["already in Obsidian's format, Windows line endings"] = TABLE["already in Obsidian's format"].replace(/\n/gu, "\r\n");
+// What Obsidian leaves in a CRLF note: LF between the two "---", CRLF everywhere else.
+TABLE["LF header in a CRLF note"] = `---\r\nstatut: ouvert\n${DATES}liens: [a] # un\nfin: x\n---\r\navant\r\n`;
 
 try {
-  for (const mode of ["none", "rewrites", "silent"]) for (const [header, source] of Object.entries(TABLE)) for (const [write, [runtime, input, expect]] of Object.entries(WRITES)) {
+  for (const mode of ["none", "rewrites", "rewrites, CRLF kept", "silent"]) for (const [header, source] of Object.entries(TABLE)) for (const [write, [runtime, input, expect]] of Object.entries(WRITES)) {
     const label = `${mode} | ${header} | ${write}`;
-    plugin = mode;
+    plugin = mode.split(",")[0];
+    pluginLines = mode.includes("kept") ? "kept" : "LF";
+    if (pluginLines === "kept" && !source.includes("\r\n")) continue;
     content = source;
     let plan, result;
     try { ({ plan, result } = await run(runtime, input())); } catch (error) { error.message = `${label}: ${error.message} ${JSON.stringify(error.details)}`; throw error; }
-    const kept = expect(source, source.includes("\r\n") ? "\r\n" : "\n");
+    const kept = expect(source, /fin: x(\r?\n)/u.exec(source)[1]);
     assert.notEqual(kept, source, label);
     assert.equal(result.outcome, "committed", `${label} ${JSON.stringify(result.postflight)}`);
     assert.equal(result.postflight.status, "verified", label);
@@ -142,10 +148,20 @@ try {
     if (mode === "none" || mode === "silent") assert.equal(content, kept, label);
     else assert.equal(undated(content), undated(rewritten), label);
     // The loss is announced before the write exactly when a date plugin is active and the header is not already in its form.
-    assert.equal(Boolean(announced), mode !== "none" && rewritten !== kept, label);
+    const windowsLines = /^---\r\n[^]*?\r\n---/u.test(kept);
+    assert.equal(Boolean(announced), mode !== "none" && (rewritten !== kept || windowsLines), label);
+    assert.equal(announced?.lineEndings, announced && windowsLines ? "LF" : undefined, label);
     const own = plan.frontmatterChanges?.filter((change) => change !== announced) ?? [];
     assert.deepEqual(own.flatMap((change) => change.removedComments), write === "property deleted" && source.includes("# suivi") ? ["# suivi"] : [], label);
   }
+
+  // In a CRLF note only the line endings of the header may differ from the sealed form, never those of the body.
+  plugin = "rewrites";
+  pluginLines = "LF";
+  drift = (value) => value.replace(/avant\r\n/u, "avant\n");
+  content = TABLE["Windows line endings"];
+  assert.notEqual((await run(properties, { operations: [set("statut", "clos")] })).result.outcome, "committed");
+  drift = (value) => value;
 
   // What the plan says, in the note's own words, in the default compact answer too.
   plugin = "rewrites";
