@@ -166,6 +166,7 @@ const GOVERNED_ADMISSION_SCENARIOS = {
 };
 const state = {
   governedAdmission: {},
+  cutStream: {},
   initializeAttempts: 0,
   initializeCount: 0,
   failedReplacementInitializations: 0,
@@ -462,6 +463,23 @@ const backend = createServer(async (request, response) => {
   if (args.governedLoss) {
     state.governedLossRequests = (state.governedLossRequests ?? 0) + 1;
     response.destroy(Object.assign(new Error("PRIVATE_BACKEND_MESSAGE"), { code: "ECONNRESET" }));
+    return;
+  }
+  if (args.cutStream) {
+    // The real server opens the reply stream at once and answers later.
+    const calls = (state.cutStream[args.cutStream] ??= []);
+    calls.push(message.params.name);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(": open\n\n");
+    if (calls.length > 1 || args.cutStream === "slow") {
+      if (args.cutStream === "slow") await new Promise((resolve) => setTimeout(resolve, 2_000));
+      const answer = rpcResult(message.id, { content: [{ type: "text", text: "answered" }] });
+      response.end(`event: message\ndata: ${JSON.stringify(answer)}\n\n`);
+    } else if (args.cutStream.startsWith("ended")) {
+      response.end();
+    } else {
+      setTimeout(() => response.destroy(), 50);
+    }
     return;
   }
   if (args.networkLoss) {
@@ -1035,6 +1053,36 @@ try {
     assert.equal(error.details.nextAction, "obsidian_text_patch_status", scenario);
     assert.equal(state.governedAdmission[scenario].length, 1, `${scenario}: never sent again`);
   }
+
+  // A server that dies after it opened the reply stream: the caller learns it
+  // at once, not at the 60 s request timeout, and a write is never sent again.
+  fixtureStage = "reply stream cut before the answer";
+  const cutCall = async (name, cutStream) => {
+    const started = performance.now();
+    const result = await client.callTool({ name, arguments: {
+      cutStream, planRef: "obsidian-text-patch:v1:30414766-9f49-4a61-9842-ddf6fc7574e8",
+    } }, undefined, { timeout: 10_000 }).catch((error) => error);
+    return { result, elapsedMs: performance.now() - started };
+  };
+  for (const cut of ["killed", "ended"]) {
+    const { result } = await cutCall("obsidian_text_patch_apply", `${cut}-governed`);
+    assert.ok(!(result instanceof Error), `${cut}: ${result}`);
+    const { error } = JSON.parse(result.content[0].text);
+    assert.equal(error.code, "OUTCOME_UNKNOWN", cut);
+    assert.equal(error.details.mutationMayHaveApplied, true, cut);
+    assert.match(String((await cutCall("mutation_probe", `${cut}-write`)).result), /backend_outcome_unknown/u);
+    assert.equal((await cutCall("read_probe", `${cut}-read`)).result.content?.[0].text, "answered");
+    assert.deepEqual(
+      ["governed", "write", "read"].map((kind) => state.cutStream[`${cut}-${kind}`].length),
+      [1, 1, 2],
+      `${cut}: only the read is sent again`,
+    );
+  }
+  // A slow answer on a live stream is still waited for.
+  const slow = await cutCall("obsidian_text_patch_apply", "slow");
+  assert.equal(slow.result.content?.[0].text, "answered");
+  assert.ok(slow.elapsedMs >= 1_900);
+  assert.equal(state.cutStream.slow.length, 1);
 
   // Bootstrap failures must not dump the caught error, which can contain a
   // private configured path. The deliberately missing config path is the

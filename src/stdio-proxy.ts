@@ -898,6 +898,35 @@ function withoutClientVaultInstructionsMode(
   return copy;
 }
 
+/**
+ * The SDK only reports the end of a reply stream; a request whose answer was
+ * still due would wait for its own timeout. Fail it as the network loss it is.
+ * A stream that stays open, however slow, is left alone.
+ */
+function failRequestsOnReplyStreamEnd(
+  transport: StreamableHTTPClientTransport,
+): void {
+  const answered = new Map<unknown, () => void>();
+  const receive = transport.onmessage;
+  transport.onmessage = (message) => {
+    if (!("method" in message)) answered.get(message.id)?.();
+    receive?.(message);
+  };
+  const send = transport.send.bind(transport);
+  transport.send = async (message, options) => {
+    if (Array.isArray(message) || !("method" in message && "id" in message) || options?.onRequestStreamEnd) {
+      return send(message, options);
+    }
+    await new Promise<void>((resolve, reject) => {
+      answered.set(message.id, resolve);
+      options?.requestSignal?.addEventListener("abort", () => resolve(), { once: true });
+      const onRequestStreamEnd = () =>
+        reject(Object.assign(new Error("Backend reply stream ended without an answer."), { code: "UND_ERR_SOCKET" }));
+      send(message, { ...options, onRequestStreamEnd }).catch(reject);
+    }).finally(() => answered.delete(message.id));
+  };
+}
+
 async function createBackendConnection(): Promise<BackendConnection> {
   await ensureLocalBackendRunning({
     serviceName: packageName,
@@ -946,6 +975,7 @@ async function createBackendConnection(): Promise<BackendConnection> {
     },
   );
   await client.connect(transport);
+  failRequestsOnReplyStreamEnd(transport);
   const era = client.getProtocolEra();
   if (era !== "legacy" && era !== "modern") {
     await client.close();
