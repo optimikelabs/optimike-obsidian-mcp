@@ -1293,8 +1293,12 @@ export class ObsidianNoteReplaceOperationAdapter
           executionAttemptId,
         );
       }
-      const rejected =
-        error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN;
+      // Likewise for a date plugin turned on after the plan: refused before the first CAS, nothing was sent.
+      const datePluginTurnedOn =
+        !recoveredFromUnknown && !casDispatched && error instanceof McpError &&
+        error.details?.reasonCode === "atomic_write_creation_property_missing";
+      const rejected = datePluginTurnedOn ||
+        (error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN);
       if (rejected) {
         return this.transitionOrReload(
           plan,

@@ -277,12 +277,41 @@ function assertCurrentWritePolicy(
   });
 }
 
+type DateProtection = ReturnType<typeof effectiveAtomicWriteDateProtection>;
+
+function assertDateIntegrationsSupported({ unsupportedIntegrations }: DateProtection): void {
+  if (unsupportedIntegrations.length === 0) return;
+  const summaries = unsupportedIntegrations.map(
+    ({ pluginId, activeRoles }) => `${pluginId} (${activeRoles.join(", ")})`,
+  );
+  throw new McpError(
+    BaseErrorCode.FORBIDDEN,
+    `Atomic note replacement cannot safely represent active date-property settings for: ${summaries.join("; ")}`,
+    {
+      reason: "unsupported_date_property_configuration",
+      unsupportedDatePluginConfigurations: unsupportedIntegrations,
+    },
+  );
+}
+
+function assertModifiedDatesSupported({ unsupportedModifiedPropertyNames }: DateProtection): void {
+  if (unsupportedModifiedPropertyNames.length === 0) return;
+  throw new McpError(
+    BaseErrorCode.FORBIDDEN,
+    `Atomic note replacement cannot safely settle the active modified-time configuration for: ${unsupportedModifiedPropertyNames.join(", ")}`,
+    {
+      reason: "unsupported_date_property_configuration",
+      unsupportedModifiedProperties: unsupportedModifiedPropertyNames,
+    },
+  );
+}
+
 function validateReplacement(
   currentContent: string,
   nextContent: string,
   phase: "plan" | "effect",
   effectiveProtectedKeys: readonly string[] = config.mcpProtectedFrontmatterKeys,
-  dateProtection: ReturnType<typeof effectiveAtomicWriteDateProtection> = {
+  dateProtection: DateProtection = {
     createdPropertyNames: [],
     unsupportedModifiedPropertyNames: [],
     unsupportedIntegrations: [],
@@ -323,21 +352,7 @@ function validateReplacement(
 
   let changed: string[];
   try {
-    if (dateProtection.unsupportedIntegrations.length > 0) {
-      const summaries = dateProtection.unsupportedIntegrations.map(
-        ({ pluginId, activeRoles }) =>
-          `${pluginId} (${activeRoles.join(", ")})`,
-      );
-      throw new McpError(
-        BaseErrorCode.FORBIDDEN,
-        `Atomic note replacement cannot safely represent active date-property settings for: ${summaries.join("; ")}`,
-        {
-          reason: "unsupported_date_property_configuration",
-          unsupportedDatePluginConfigurations:
-            dateProtection.unsupportedIntegrations,
-        },
-      );
-    }
+    assertDateIntegrationsSupported(dateProtection);
     const currentFrontmatter = parseFrontmatter(currentContent);
     const missingCreated = dateProtection.createdPropertyNames.filter(
       (key) =>
@@ -353,16 +368,7 @@ function validateReplacement(
         },
       );
     }
-    if (dateProtection.unsupportedModifiedPropertyNames.length > 0) {
-      throw new McpError(
-        BaseErrorCode.FORBIDDEN,
-        `Atomic note replacement cannot safely settle the active modified-time configuration for: ${dateProtection.unsupportedModifiedPropertyNames.join(", ")}`,
-        {
-          unsupportedModifiedProperties:
-            dateProtection.unsupportedModifiedPropertyNames,
-        },
-      );
-    }
+    assertModifiedDatesSupported(dateProtection);
     changed = changedProtectedKeys(
       currentContent,
       nextContent,
@@ -515,10 +521,22 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     const originalFormat = requireNativeFormat ? await inspectNativeFrontmatter(this.delegate, source.content, source.bindingFingerprint) : undefined;
     if (source.dateManagement?.managed === false) return { ...source, datePreparation: { kind: "outside-date-management" as const, message: "Note hors gestion des dates." } };
     const protection = effectiveAtomicWriteDateProtection(status);
+    const datePlugins = status.protection?.frontmatterDateProperties;
+    const datePluginsKnown = Array.isArray(datePlugins?.integrations) && Array.isArray(datePlugins.unsupportedIntegrations);
+    // Without an active date plugin nothing adds a date after the write: none is required, none is prepared.
+    if (datePluginsKnown && !datePlugins.integrations.length && !datePlugins.unsupportedIntegrations!.length) return source;
     const created = [...new Set([...protection.createdPropertyNames,
       ...(protection.createdPropertyNames.length || !status.datePreparation?.supported ? [] : config.mcpProtectedFrontmatterKeys.filter(key => /^(création|creation|created)$/iu.test(key)))])];
     const fm = parseFrontmatter(source.content);
     if (!created.some(key => entriesForKey(fm, normalizeKey(key)).length === 0)) return source;
+    const bridgeUpgradeRequired = () => new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
+      "La note n'a pas encore de date de création et ce Bridge ne fournit pas la preuve nécessaire pour la vérifier. Mettez à jour Atomic Write Bridge (0.9.2 ou plus récent) ; rien n'a été modifié.",
+      { reasonCode: "date_preparation_bridge_upgrade_required", mutationMayHaveApplied: false });
+    // An unreported date plugin could add its date after the write.
+    if (!datePluginsKnown && !protection.createdPropertyNames.length) throw bridgeUpgradeRequired();
+    // The plan would be refused anyway: refuse before the date manager touches the note.
+    assertDateIntegrationsSupported(protection);
+    assertModifiedDatesSupported(protection);
     if (strictBase) {
       throw new McpError(BaseErrorCode.CONFLICT, "The note needs date preparation before strict replacement planning.", {
         reasonCode: "note_replace_date_preparation_required",
@@ -539,10 +557,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     // An added creation date is accepted only as the exact file creation time
     // observed by the Bridge. Without that proof the result could never be
     // qualified: refuse before any lock, dispatch or effect.
-    if (!atomicWriteFileStatProvenance(status))
-      throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
-        "La note n'a pas encore de date de création et ce Bridge ne fournit pas la preuve nécessaire pour la vérifier. Mettez à jour Atomic Write Bridge (0.9.2 ou plus récent) ; rien n'a été modifié.",
-        { reasonCode: "date_preparation_bridge_upgrade_required", mutationMayHaveApplied: false });
+    if (!atomicWriteFileStatProvenance(status)) throw bridgeUpgradeRequired();
     // The proof is the same for every caller. Native inspection, when the
     // caller requires it or the Bridge offers it, only sets the comparison
     // baseline; without it the raw source bytes are the (stricter) baseline.

@@ -156,6 +156,13 @@ Le doctor distingue trois causes courantes d’absence :
 | Le mode runtime ne peut pas héberger la famille                             | `runtime_mode_unavailable` | `use_live_runtime`    |
 | Le mode et le profil l’autorisent, mais son runtime ne s’est pas initialisé | `runtime_not_initialized`  | `restart_mcp_runtime` |
 
+La création de notes et les modifications de notes, de propriétés et de lignes
+de Base sont `blocked` avec
+`unsupported_date_property_configuration` et `review_date_plugin_settings` quand
+un plugin de dates actif utilise des réglages impossibles à vérifier après une
+écriture. Les modèles et les chemins exclus de la gestion des dates restent
+modifiables.
+
 Un catalogue de profil statique ne peut donc pas déclarer qu’un outil gouverné
 est découvrable lorsque le runtime du Bridge correspondant n’a pas réellement
 été monté.

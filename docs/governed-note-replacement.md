@@ -143,10 +143,12 @@ Update Time and Update time on edit. Its protection contract reports their
 actual creation, modification and last-viewed property names. The MCP adds
 those names to its structural protection automatically;
 `MCP_PROTECTED_FRONTMATTER_KEYS` remains additive for custom fields and older
-Bridges. A configured creation property must already exist in the target note,
-otherwise planning fails closed because the plugin could insert a second line
-after the CAS. Last-viewed is protected but never settled: opening a note is a
-separate user event, not an expected consequence of the write.
+Bridges. It never makes a date mandatory: a vault without an active date plugin
+edits notes that have no date. For an active plugin, the configured
+creation property must already exist in the target note, otherwise planning
+fails closed because the plugin could insert a second line after the CAS.
+Last-viewed is protected but never settled: opening a note is a separate user
+event, not an expected consequence of the write.
 
 Only a compatible modification property enters the settlement contract. The
 Bridge also reports the bounded observation delay implied by each plugin's

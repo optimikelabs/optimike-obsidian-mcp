@@ -151,9 +151,10 @@ Update Time et Update time on edit. Son contrat de protection annonce les vrais
 noms configurés des propriétés de création, modification et dernière vue. Le
 MCP ajoute automatiquement ces noms à sa protection structurelle ;
 `MCP_PROTECTED_FRONTMATTER_KEYS` reste additif pour les champs personnalisés et
-les anciens Bridges. Une propriété de création active doit déjà exister dans la
-note cible, sinon le planning échoue fermé car le plugin pourrait insérer une
-seconde ligne après le CAS. La dernière vue est protégée mais jamais admise en
+les anciens Bridges. Ce réglage ne rend jamais une date obligatoire : un coffre
+sans plugin de dates actif modifie des notes sans date. La propriété de création
+d’un plugin actif doit déjà exister dans la note cible, sinon le planning échoue
+fermé car le plugin pourrait insérer une seconde ligne après le CAS. La dernière vue est protégée mais jamais admise en
 settlement : ouvrir une note est un événement utilisateur distinct, pas une
 conséquence attendue de l’écriture.
 

@@ -28,7 +28,7 @@ const { governedResponse } = await import(
   "../dist/services/governedResponse.js"
 );
 const { preparationPlanRejection } = await import("../dist/services/obsidianFrontmatterFormat.js");
-const { ErrorHandler, publicMcpToolErrorPayload } = await import(
+const { publicMcpToolErrorPayload } = await import(
   "../dist/utils/internal/errorHandler.js"
 );
 const { McpError, BaseErrorCode } = await import("../dist/types-global/errors.js");
@@ -87,6 +87,7 @@ const fake = {
                 },
               ]
             : [],
+          unsupportedIntegrations: [],
         },
       },
       settlement: {
@@ -283,40 +284,23 @@ try {
   );
   assert.equal(content, human);
   assert.equal(preparations, 1);
-  // Without a manager a fresh note is refused with a safe public remedy, without a write.
+  // Without a manager nothing would date the note: the plan needs and prepares no date.
   content = initial;
   active = false;
-  await assert.rejects(
-    text.plan({
-      path: "Test.md",
-      operations: [{ op: "append_body", text: "blocked" }],
-      idempotencyKey: "no-manager",
-    }),
-    (error) => {
-      const publicError = ErrorHandler.handleError(error, {
-        operation: "test",
-        input: { path: "Test.md" },
-      });
-      assert.equal(publicError.code, "VALIDATION_ERROR");
-      assert.match(
-        publicError.message,
-        /propriétaire du coffre/,
-      );
-      assert.equal(
-        publicError.details.reasonCode,
-        "atomic_write_creation_property_missing",
-      );
-      const wire = publicMcpToolErrorPayload(error, {
-        operation: "test",
-        toolName: "obsidian_text_patch_plan",
-        params: { path: "Test.md" },
-      });
-      assert.equal(wire.error.message, publicError.message);
-      return true;
-    },
-  );
+  const undated = await text.plan({
+    path: "Test.md",
+    operations: [{ op: "append_body", text: "undated" }],
+    idempotencyKey: "no-manager",
+  });
+  assert.equal(undated.phase, "planned");
+  assert.equal(undated.datePreparation, undefined);
+  assert.equal(content, initial);
+  // A manager enabled before apply would date the note after the write: nothing is sent.
+  active = true;
+  assert.notEqual((await text.apply(undated.planRef, "no-manager", "verified")).outcome, "committed");
   assert.equal(content, initial);
   assert.equal(writes, 1);
+  assert.equal(preparations, 1);
   // Whole-note callers also continue while preserving only manager-produced dates.
   active = true;
   const canonicalDirect = initial.replace("statut: actif\r\n", "statut: actif\n").replace("needle", "direct");
@@ -487,7 +471,7 @@ try {
     assert.equal(preparations, callsBeforeFailure + 1);
   } finally { reopened.close(); }
   console.log(
-    "PASS: FDM preparation, dated source sealing, compact/durable receipt, verified commit, replay, G1 conflict, no-manager public refusal, direct replacement, date protection.",
+    "PASS: FDM preparation, dated source sealing, compact/durable receipt, verified commit, replay, G1 conflict, undated edit without a manager, direct replacement, date protection.",
   );
 } finally {
   runtime.close();

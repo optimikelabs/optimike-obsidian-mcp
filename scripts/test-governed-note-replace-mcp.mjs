@@ -45,6 +45,10 @@ const PUBLIC_MESSAGES = {
   FORBIDDEN: "This request is not authorized.",
   CONFLICT: "The request conflicts with the current resource state.",
 };
+const DATE_REFUSAL_MESSAGES = {
+  atomic_write_creation_property_missing: "La date de création est absente ou sa préparation indisponible. Demandez au propriétaire du coffre de la faire ajouter par le gestionnaire de dates, puis relancez le plan.",
+  unsupported_date_property_configuration: "Un plugin de dates actif utilise un réglage que ce serveur ne sait pas vérifier après une écriture. Demandez au propriétaire du coffre de revoir ce réglage (nom de propriété, format de date, fuseau, délai) ou de désactiver le plugin, puis relancez le plan. Ne réessayez pas avant.",
+};
 
 function defaultJournalPath(baseUrl) {
   const env = { ...process.env };
@@ -420,10 +424,9 @@ function assertPublicError(payload, code, forbiddenMarker, label) {
   assert.equal(payload.error.code, code, `${label} error code`);
   assert.equal(
     payload.error.message,
-    payload.error.details?.reasonCode === "atomic_write_creation_property_missing"
-      ? "La date de création est absente ou sa préparation indisponible. Demandez au propriétaire du coffre de la faire ajouter par le gestionnaire de dates, puis relancez le plan."
-      : TEXT_PATCH_REFUSAL_MESSAGES[payload.error.details?.reasonCode] ??
-        PUBLIC_MESSAGES[code],
+    DATE_REFUSAL_MESSAGES[payload.error.details?.reasonCode] ??
+      TEXT_PATCH_REFUSAL_MESSAGES[payload.error.details?.reasonCode] ??
+      PUBLIC_MESSAGES[code],
     `${label} catalog message`,
   );
   const requestId = payload.requestId ?? payload.error.details?.requestId;
