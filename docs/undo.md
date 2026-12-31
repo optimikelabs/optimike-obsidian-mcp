@@ -67,6 +67,8 @@ Undoing uses the permissions of what it does:
 
 Moving, deleting and giving back a note also need `MCP_WRITE_MODE=full`. If the vault has folder instructions (`AGENTS.md`), they must have been read for every note the undo touches, as for any other write.
 
+When a permission is missing, nothing is changed: the answer names the setting and where to find it. Only you can turn it on.
+
 ## Where the previous texts are kept
 
 Before each covered write, the server keeps the text about to be replaced. If it cannot because another program holds the file, the write is refused with `undo_capture_failed` and nothing changes in the vault. A deletion of a note over 2 MiB goes on, and its receipt says that it cannot be undone.

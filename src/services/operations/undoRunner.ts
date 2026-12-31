@@ -8,6 +8,7 @@ import {
   RUN_PREFIXES, UNDO_CONTRACT_VERSION, type RunKind, type RunState, type RunView, type Step, type StepRunner, type StepState,
 } from "./undoContract.js";
 import { isUnavailable, reasonOf, type UndoEngine, type UndoOperation, type UndoReceipt } from "./undoEngine.js";
+import { capability, grantOf, isServerModeRefusal, permissionMessage, SERVER_SETTING, settingName } from "./undoPermission.js";
 import { refuseUndo as refuse } from "./undoRefusal.js";
 import { textSha256, type StoredRun, type UndoStore } from "./undoStore.js";
 import { withCurrentDates, withoutDates } from "./undoText.js";
@@ -27,12 +28,14 @@ type StepRecord = {
   attempt: number;
   planRef?: string;
   reasonCode?: string;
+  /** The setting only the person can change, when that is what stopped the step. */
+  setting?: string;
   /** Texts only: the note is what was kept (true), or only its links were repaired (false). */
   exact?: boolean;
   /** Texts only: an active date plugin writes the header of this text again after it. */
   reformatted?: boolean;
 };
-type StepEnd = Pick<StepRecord, "state" | "reasonCode" | "exact" | "reformatted" | "planRef">;
+type StepEnd = Pick<StepRecord, "state" | "reasonCode" | "setting" | "exact" | "reformatted" | "planRef">;
 type Prepared = { operation: UndoOperation; exact?: boolean; reformatted?: boolean };
 class TakenOver extends Error {}
 /** One call of `run`: how it records its steps, and whether it sent anything to the vault. */
@@ -43,13 +46,15 @@ const REASONS: Readonly<Record<string, string>> = {
   move_destination_not_free: "undo_path_taken", note_create_target_exists: "undo_path_taken", create_target_exists: "undo_path_taken",
   note_name_case_collision: "undo_path_taken", note_not_found: "undo_note_missing", delete_note_not_found: "undo_note_missing",
   move_bridge_grant_disabled: "undo_permission_missing", note_delete_disabled: "undo_permission_missing", delete_bridge_grant_disabled: "undo_permission_missing",
-  note_create_disabled: "undo_permission_missing", write_mode_readonly: "undo_permission_missing",
+  note_create_disabled: "undo_permission_missing", write_mode_readonly: "undo_permission_missing", write_requires_full_mode: "undo_permission_missing",
 };
 /** A reason that is not in the public catalogue is not told, as in any other answer. */
 function publicReason(reason: string | undefined): string {
   const known = reason === undefined ? undefined : REASONS[reason] ?? reason;
   return known !== undefined && isPublicReasonCode(known) ? known : "undo_step_refused";
 }
+const refusedFor = (reason: string | undefined, planRef: string | undefined): StepEnd =>
+  ({ state: "refused", reasonCode: publicReason(reason), planRef, ...(isServerModeRefusal(reason) ? { setting: SERVER_SETTING } : {}) });
 /** An earlier call of this run may have written. */
 const wroteBefore = (steps: readonly StepRecord[]) => steps.some(({ state, planRef }) => state === "done" || (planRef !== undefined && ["running", "uncertain"].includes(state)));
 const settledWithoutEffect = (outcome: string | null) => ["rejected", "conflict", "failed", "expired"].includes(outcome ?? "");
@@ -87,16 +92,18 @@ export class UndoRunner implements StepRunner {
 
   viewOf(run: StoredRun): RunView {
     const steps = JSON.parse(run.steps) as StepRecord[], state = run.state as RunState;
+    const missing = steps.find((record) => record.setting)?.setting;
     const texts = new Map<string, boolean>(), reformatted = steps.filter((record) => record.state === "done" && record.reformatted).map(({ step }) => (step as { path: string }).path);
     for (const { step, state: done, exact } of steps) if (done === "done" && "operationId" in step && step.type !== "trash") texts.set(step.path, exact !== false);
     return {
       contractVersion: UNDO_CONTRACT_VERSION, planRef: RUN_PREFIXES[run.kind] + run.runId, state, ...(run.changeRef ? { changeRef: run.changeRef } : {}),
-      steps: steps.map(({ step, state: stepState, reasonCode, planRef }, index) => ({ index, action: step.type,
+      steps: steps.map(({ step, state: stepState, reasonCode, setting, planRef }, index) => ({ index, action: step.type,
         path: step.type === "move" ? step.from : step.path, ...(step.type === "move" ? { newPath: step.to } : {}), state: stepState,
-        ...(reasonCode ? { reasonCode } : {}), ...(planRef ? { planRef } : {}) })),
+        ...(reasonCode ? { reasonCode } : {}), ...(setting ? { setting } : {}), ...(planRef ? { planRef } : {}) })),
       exactNotes: [...texts].filter(([path, exact]) => exact && !reformatted.includes(path)).length,
       linksRepairedOnly: [...texts].filter(([, exact]) => !exact).map(([path]) => path),
       ...(reformatted.length ? { headersReformatted: reformatted } : {}),
+      ...(missing ? { guidance: permissionMessage(missing, true) } : {}),
       // Calling again is always safe: a step is launched again only once its earlier attempt is proven without effect.
       nextAction: state === "done" ? "none" : "apply",
     };
@@ -160,8 +167,8 @@ export class UndoRunner implements StepRunner {
       for (const [index, record] of steps.entries()) {
         if (record.state === "done") continue;
         if (this.now() - started > budgetMs) return this.viewOf({ ...run, steps: JSON.stringify(steps), state: "in_progress" });
-        const end = await runTrace.run({ runId, index }, () => this.execute(runId, index, steps, execution));
-        Object.assign(record, { reasonCode: undefined }, end);
+        const end = await this.withSetting(record.step, await runTrace.run({ runId, index }, () => this.execute(runId, index, steps, execution)));
+        Object.assign(record, { reasonCode: undefined, setting: undefined }, end);
         if (end.state === "done") { save("in_progress"); continue; }
         state = end.state === "uncertain" ? "uncertain" : "stopped";
         save(state);
@@ -218,9 +225,18 @@ export class UndoRunner implements StepRunner {
     }
   }
 
+  /** Names the setting of the Bridge that stopped this step: some operations refuse without saying which one is off. */
+  private async withSetting(step: Step, end: StepEnd): Promise<StepEnd> {
+    const grant = grantOf(step);
+    if (end.state !== "refused" || end.setting || !grant || !["undo_step_refused", "undo_permission_missing"].includes(end.reasonCode ?? "")) return end;
+    let off = end.reasonCode === "undo_permission_missing";
+    if (!off) try { off = capability(await this.engine.status(), grant)?.enabled === false; } catch { /* Obsidian no longer answers: the refusal stays as it is. */ }
+    return off ? { ...end, reasonCode: "undo_permission_missing", setting: settingName(grant) } : end;
+  }
+
   private refused(error: unknown, record: StepRecord): StepEnd {
     if (isUnavailable(error)) return { state: "pending", reasonCode: "undo_requires_obsidian", planRef: record.planRef };
-    return { state: "refused", reasonCode: publicReason(reasonOf(error)), planRef: record.planRef };
+    return refusedFor(reasonOf(error), record.planRef);
   }
 
   private async launch(runId: string, index: number, record: StepRecord, operation: UndoOperation, execution: Execution): Promise<StepEnd> {
@@ -254,7 +270,7 @@ export class UndoRunner implements StepRunner {
     const planRef = record.planRef ?? receipt.planRef;
     if (receipt.outcome === "committed") return { state: "done", planRef };
     if (!settledWithoutEffect(receipt.outcome)) return undefined;
-    return { state: "refused", planRef, reasonCode: publicReason(receipt.refusal?.reasonCode ?? (receipt.outcome === "conflict" ? "undo_note_changed" : undefined)) };
+    return refusedFor(receipt.refusal?.reasonCode ?? (receipt.outcome === "conflict" ? "undo_note_changed" : undefined), planRef);
   }
 
   /** What became of an operation whose answer was lost. `absent`: it had no effect and never will. */

@@ -100,6 +100,8 @@ export type StepView = {
   state: StepState;
   /** An `UndoReasonCode`, or the closed reason code of the operation the step launched. */
   reasonCode?: string;
+  /** With `undo_permission_missing`: the setting only the person can change. */
+  setting?: string;
   /** `planRef` of the operation launched by the step, itself usable as a `changeRef`. */
   planRef?: string;
 };
@@ -117,6 +119,8 @@ export type RunView = {
   linksRepairedOnly: string[];
   /** Notes given back whose header an active date plugin writes again: comments and spelling of the properties go. */
   headersReformatted?: string[];
+  /** Where the person finds the setting that stopped this run. */
+  guidance?: string;
   nextAction: "apply" | "status" | "none";
 };
 

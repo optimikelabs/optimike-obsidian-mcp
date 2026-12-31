@@ -67,6 +67,8 @@ Une annulation demande les autorisations de ce qu’elle fait :
 
 Déplacer, supprimer ou rendre une note demande aussi `MCP_WRITE_MODE=full`. Si le coffre a des consignes de dossier (`AGENTS.md`), elles doivent avoir été lues pour chaque note touchée, comme pour toute écriture.
 
+Quand une autorisation manque, rien n’est changé : la réponse nomme le réglage et dit où le trouver. Vous seul pouvez l’activer.
+
 ## Où sont gardés les anciens textes
 
 Avant chaque écriture couverte, le serveur garde le texte qui va être remplacé. S’il ne peut pas parce qu’un autre programme tient le fichier, l’écriture est refusée avec `undo_capture_failed` et rien ne change dans le coffre. La suppression d’une note de plus de 2 Mio continue, et son reçu dit qu’elle ne pourra pas être annulée.

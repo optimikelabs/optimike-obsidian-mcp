@@ -1,7 +1,9 @@
+import { config } from "../../config/index.js";
 import { maskedLinksSha256 } from "./linkForms.js";
 import { MOVE_BATCH_PREFIX, RUN_PREFIXES, UNDO_CONTRACT_VERSION, UNDO_PREFIX, type RunView, type Step, type UndoReasonCode } from "./undoContract.js";
 import { isUnavailable, reasonOf, type UndoEngine } from "./undoEngine.js";
 import { EARLIER_CHANGES_LOST, type UndoRecorder } from "./undoRecorder.js";
+import { capability, isServerModeRefusal, permissionMessage, settingName, type Grant } from "./undoPermission.js";
 import { refuseUndo as refuse, type UndoFacts } from "./undoRefusal.js";
 import { RUN_PLAN_LIFETIME_MS, unchangedSince, UndoRunner } from "./undoRunner.js";
 import type { StoredChange, StoredRun, UndoStore } from "./undoStore.js";
@@ -11,25 +13,10 @@ import { withoutDates } from "./undoText.js";
 const APPLY_BUDGET_MS = 20_000;
 const RUN_REFERENCE = new RegExp(`^(${UNDO_PREFIX}|${MOVE_BATCH_PREFIX})([0-9a-f-]{36})$`, "u");
 
-const SETTINGS = {
-  edit: ["Allow note edits", "Autoriser les écritures atomiques"], create: ["Allow note creation", "Autoriser la création exclusive de notes"],
-  move: ["Allow note moves and renames", "Autoriser les déplacements natifs gouvernés"], delete: ["Allow note deletion", "Autoriser les suppressions gouvernées de notes"],
-} as const;
-type Grant = keyof typeof SETTINGS;
 function refusePermission(grant: Grant | "server"): never {
-  if (grant === "server") refuse("undo_permission_missing", { setting: "MCP_WRITE_MODE=full" },
-    "This server is not allowed to do this: moving, deleting or giving back a note needs MCP_WRITE_MODE=full. Ask the person.");
-  const [setting, french] = SETTINGS[grant];
-  refuse("undo_permission_missing", { setting },
-    `Undoing this needs the setting "${setting}" (in French: "${french}") of the Atomic Write Bridge plugin in Obsidian. Ask the person to turn it on.`);
+  const setting = settingName(grant);
+  refuse("undo_permission_missing", { setting }, permissionMessage(setting));
 }
-
-type Capability = { bindingFingerprint?: unknown; enabled?: unknown; supported?: unknown; restore?: unknown } | undefined;
-const capability = (status: unknown, grant: Grant): Capability => {
-  const value = status as Record<string, any> | null;
-  if (grant === "edit") return value?.backend && { bindingFingerprint: value.backend.bindingFingerprint, enabled: value.backend.writeEnabled, supported: true };
-  return value?.[grant === "create" ? "noteCreate" : grant === "move" ? "nativeMove" : "noteDelete"];
-};
 
 export type UndoWarning = { code: "content_changed_since_move" | "incoming_links_will_break" | "links_repaired_not_exact" | "copy_stays_in_trash" | "file_dates_not_restored" | "header_reformatted_by_date_plugin"; paths?: string[] };
 export type ChangeView = {
@@ -198,6 +185,7 @@ export class UndoService {
     const needed = capability(status, grant);
     if (needed?.supported !== true) refuse("undo_bridge_update_required", {}, "This Atomic Write Bridge cannot do this. Ask the person to update it in Obsidian.");
     if (needed.enabled !== true) refusePermission(grant);
+    if (config.mcpWriteMode === "readonly") refusePermission("server");
   }
 
   /**
@@ -278,7 +266,7 @@ export class UndoService {
   }
   private bridgeRefusal(error: unknown, grant: Grant): never {
     const reason = reasonOf(error);
-    if (reason?.startsWith("write_")) refusePermission("server");
+    if (isServerModeRefusal(reason)) refusePermission("server");
     if (reason === "move_bridge_grant_disabled" || reason === "delete_bridge_grant_disabled" || reason === "note_delete_disabled") refusePermission(grant);
     throw error;
   }
