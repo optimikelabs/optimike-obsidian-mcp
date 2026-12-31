@@ -268,7 +268,8 @@ assert.equal(
   }),
   'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp", error="insufficient_scope"',
 );
-assert.equal(buildOAuthWwwAuthenticateHeader({}), "Bearer");
+// RFC 6750 section 3: the Bearer scheme carries at least one parameter.
+assert.equal(buildOAuthWwwAuthenticateHeader({}), 'Bearer realm="mcp"');
 assert.equal(
   buildOAuthWwwAuthenticateHeader({ error: "invalid_token" }),
   'Bearer error="invalid_token"',
@@ -716,6 +717,17 @@ async function readAllLogs(directory) {
   return chunks.join("\n");
 }
 
+// The startup line that tells an owner whether the account list is active.
+async function accountListStates(instance) {
+  const combined = await readFile(path.join(instance.logDir, "combined.log"), "utf8");
+  return combined
+    .split(/\r?\n/u)
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.operation === "oauthAccountAllowlist")
+    .map((entry) => entry.enabled);
+}
+
 async function waitForPersistedCompletion(instance, requestId, timeoutMs = 15_000) {
   if (!instance.completedRequestIds.has(requestId)) {
     await new Promise((resolve, reject) => {
@@ -1049,6 +1061,7 @@ try {
     OAUTH_AUDIENCE: "api://optimike-no-prm",
     OAUTH_JWKS_URI: jwks.jwksUri,
     OAUTH_RESOURCE_URL: undefined,
+    OAUTH_ALLOWED_SUBJECTS: "auth0|Allowed-Account",
   });
   for (const prmPath of [
     "/.well-known/oauth-protected-resource",
@@ -1059,7 +1072,20 @@ try {
   }
   const noPrm401 = await protocolRequest({ baseUrl: oauthNoResourceServer.baseUrl, body: initBody });
   assert.equal(noPrm401.response.status, 401);
-  assert.equal(noPrm401.response.headers.get("www-authenticate"), "Bearer");
+  assert.equal(noPrm401.response.headers.get("www-authenticate"), 'Bearer realm="mcp"');
+  const noPrmOtherAccount = await protocolRequest({
+    baseUrl: oauthNoResourceServer.baseUrl,
+    token: await jwks.sign(
+      { client_id: "oauth-client-1", sub: "auth0|Other-Account", scope: "vault:read" },
+      { issuer, audience: "api://optimike-no-prm" },
+    ),
+    body: initBody,
+  });
+  assert.equal(noPrmOtherAccount.response.status, 403);
+  assert.equal(
+    noPrmOtherAccount.response.headers.get("www-authenticate"),
+    'Bearer realm="mcp"',
+  );
   const noPrmInvalid = await protocolRequest({
     baseUrl: oauthNoResourceServer.baseUrl,
     token: "bad.jwt.value",
@@ -1118,6 +1144,11 @@ try {
     401,
     "normalized issuer must not replace the exact configured issuer",
   );
+  await waitForPersistedCompletion(
+    oauthNoScopesServer,
+    normalizedIssuerStatusz.headers.get("x-request-id"),
+  );
+  assert.deepEqual(await accountListStates(oauthNoScopesServer), [false]);
   await stopServer(oauthNoScopesServer);
   oauthNoScopesServer = undefined;
 
@@ -1241,6 +1272,7 @@ try {
     oauthAccountsServer,
     accountStatus.response.headers.get("x-request-id"),
   );
+  assert.deepEqual(await accountListStates(oauthAccountsServer), [true]);
   const accountLogs = await readAllLogs(oauthAccountsServer.logDir);
   assert.match(accountLogs, /"operation":"oauthAccountRejected"/u);
   for (const sensitive of [...allowedSubjects, "Other-Account", listedToken, otherToken]) {

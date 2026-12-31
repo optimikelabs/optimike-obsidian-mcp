@@ -628,6 +628,7 @@ profils `/mcp/*` ; un suffixe de profil tel que
   `resource_metadata="<metadataUrl>"` (si `OAUTH_RESOURCE_URL` est défini) et
   `error="invalid_token"` ou `error="insufficient_scope"` selon RFC 6750 /
   RFC 9728. Le `403` d’un compte absent de la liste n’a pas de code `error`.
+  Quand aucun de ces paramètres ne s’applique, l’en-tête est `Bearer realm="mcp"`.
 - En mode `MCP_AUTH_MODE=jwt` ou sans authentification (développement), les
   routes `/.well-known/oauth-protected-resource*` renvoient toujours `404` et
   aucun en-tête `WWW-Authenticate` n’est émis.
@@ -657,6 +658,13 @@ OAUTH_ALLOWED_SUBJECTS=id-du-premier-compte,id-du-second-compte
   tout comme une liste en HTTP dans un autre mode que `oauth`, où elle ne
   protégerait rien. Le message est `oauth_allowed_subjects_invalid` et n’affiche
   jamais la valeur. Le transport stdio ignore une liste valide.
+- **À vérifier après chaque démarrage.** Sans la variable, tous les comptes sont
+  acceptés : un mauvais fichier d’environnement ne provoque donc aucune erreur.
+  Lire la dernière ligne `"operation":"oauthAccountAllowlist"` de `combined.log`,
+  dans `LOGS_DIR` : son `timestamp` doit être celui de ce démarrage, et elle doit
+  dire `"enabled":true`. `"enabled":false` veut dire qu’aucune liste n’est active.
+  La ligne ne nomme jamais un compte. Elle demande `MCP_LOG_LEVEL` à `info` (par
+  défaut) ou `debug`.
 - **Refus.** `/mcp`, chaque profil `/mcp/*`, `/statusz` et `/external-handoff`
   répondent `403` avec `WWW-Authenticate: Bearer` et sans code `error` : le jeton
   est valable, et se reconnecter avec le même compte ne change rien. Le journal

@@ -611,6 +611,7 @@ that profile discoverable):
   `resource_metadata="<metadataUrl>"` (when `OAUTH_RESOURCE_URL` is set) and
   `error="invalid_token"` or `error="insufficient_scope"` per RFC 6750 /
   RFC 9728. The `403` of an account that is not listed has no `error` code.
+  When neither parameter applies, the header is `Bearer realm="mcp"`.
 - In `MCP_AUTH_MODE=jwt` or unauthenticated development mode, the
   `/.well-known/oauth-protected-resource*` routes always return `404` and
   `WWW-Authenticate` is not emitted.
@@ -639,6 +640,12 @@ OAUTH_ALLOWED_SUBJECTS=first-user-id,second-user-id
   does a list with HTTP in another mode than `oauth`, where it would protect
   nothing. The message is `oauth_allowed_subjects_invalid` and never shows the
   value. The stdio transport ignores a valid list.
+- **Check after every start.** Without the variable every account is accepted, so
+  a wrong environment file gives no error. Read the last
+  `"operation":"oauthAccountAllowlist"` line of `combined.log` in `LOGS_DIR`: its
+  `timestamp` must be the one of this start, and it must say `"enabled":true`.
+  `"enabled":false` means that no list is active. The line never names an account.
+  It needs `MCP_LOG_LEVEL` at `info` (the default) or `debug`.
 - **Refusal.** `/mcp`, every `/mcp/*` profile, `/statusz` and `/external-handoff`
   answer `403` with `WWW-Authenticate: Bearer` and no `error` code: the token is
   valid, and signing in again with the same account changes nothing. The log

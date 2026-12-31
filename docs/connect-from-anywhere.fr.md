@@ -332,6 +332,24 @@ curl -i http://127.0.0.1:3014/mcp/standard
 Attendez-vous à `200`, puis `200` avec votre adresse de serveur dans `resource`,
 puis **`401`**. Si la dernière réponse n’est pas `401`, arrêtez-vous ici.
 
+Vérifiez ensuite que votre liste de comptes est active, maintenant et **après chaque
+démarrage**. Depuis le dossier du serveur, dans PowerShell :
+
+```powershell
+Select-String -Path logs/combined.log -Pattern oauthAccountAllowlist | Select-Object -Last 1
+```
+
+Sous macOS et Linux :
+
+```bash
+grep oauthAccountAllowlist logs/combined.log | tail -n 1
+```
+
+La ligne doit dire **`"enabled":true`**, avec l’heure de ce démarrage dans `timestamp`
+(UTC). Si elle dit `false`, ou s’il n’y a pas de ligne, arrêtez-vous ici : le serveur
+accepte peut-être tous les comptes de votre tenant Auth0. Vérifiez
+`OAUTH_ALLOWED_SUBJECTS` et le chemin de `remote.env`.
+
 ### B4. Ouvrir l’adresse
 
 Regardez d’abord ce que cet ordinateur partage déjà :

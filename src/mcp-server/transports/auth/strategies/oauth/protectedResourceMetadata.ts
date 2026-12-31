@@ -234,7 +234,8 @@ export function buildProtectedResourceMetadata(input: {
 
 /**
  * Formats an RFC 6750 / RFC 9728 `WWW-Authenticate` Bearer challenge header
- * without echoing caller input, secrets, or internal paths.
+ * without echoing caller input, secrets, or internal paths. RFC 6750 section 3
+ * requires at least one parameter, hence the neutral realm when no other applies.
  */
 export function buildOAuthWwwAuthenticateHeader(input: {
   resourceUrl?: string;
@@ -249,5 +250,5 @@ export function buildOAuthWwwAuthenticateHeader(input: {
   if (input.error) {
     params.push(`error="${input.error}"`);
   }
-  return params.length > 0 ? `Bearer ${params.join(", ")}` : "Bearer";
+  return `Bearer ${params.join(", ") || 'realm="mcp"'}`;
 }
