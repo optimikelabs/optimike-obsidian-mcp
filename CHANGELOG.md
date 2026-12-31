@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `OAUTH_ALLOWED_SUBJECTS` (optional) limits `MCP_AUTH_MODE=oauth` to the accounts you list. Only access tokens whose `sub` is exactly in the list pass; any other account gets `403` on `/mcp`, `/mcp/*`, `/statusz` and `/external-handoff`. Without the variable, nothing changes. A list without an account, or a list in another HTTP mode, stops startup with `oauth_allowed_subjects_invalid`. At each HTTP start in this mode, the log says whether the list is active: `operation: oauthAccountAllowlist`, `enabled: true` or `false`.
+
+### Fixed
+
+- In OAuth mode without `OAUTH_RESOURCE_URL`, a refusal without an error code now sends `WWW-Authenticate: Bearer realm="mcp"`. It sent `Bearer` alone, but RFC 6750 requires at least one parameter.
+
 ## [4.0.3] - 2026-12-30
 
 Update the MCP server. The Bridges are unchanged: Atomic Write Bridge 0.11.2, Bases Bridge 1.3.4 and Operon Bridge 0.9.10. See the [English](docs/releases/4.0.3.md) and [French](docs/releases/4.0.3.fr.md) release notes.

@@ -113,7 +113,10 @@ For a remote pilot, additionally require:
 - standards-compliant OAuth mode (`MCP_AUTH_MODE=oauth`, `OAUTH_ISSUER_URL`,
   `OAUTH_AUDIENCE`, optional `OAUTH_JWKS_URI`, and `OAUTH_RESOURCE_URL` for
   native RFC 9728 Protected Resource Metadata discovery) so Optimike validates
-  issuer, audience, RFC 9068 `client_id`/`cid` claims, and scopes. When
+  issuer, audience, RFC 9068 `client_id`/`cid` claims, and scopes. For a
+  personal server, also set `OAUTH_ALLOWED_SUBJECTS`: only the
+  [accounts you list](../OPERATIONS.md#limit-the-server-to-your-accounts) pass,
+  and the `403` of any other account has no `error` code. When
   `MCP_AUTH_MODE=oauth` and `OAUTH_RESOURCE_URL` are configured, Optimike
   serves read-only `GET /.well-known/oauth-protected-resource` and
   `GET /.well-known/oauth-protected-resource/mcp` (plus the resource-specific

@@ -594,6 +594,10 @@ that profile discoverable):
   `oauth_issuer_url_invalid` without echoing the value. Set `OAUTH_AUDIENCE` to
   match `OAUTH_RESOURCE_URL` so RFC 8707 resource indicators (used by clients
   such as ChatGPT and claude.ai) align with access token audience validation.
+- `OAUTH_ALLOWED_SUBJECTS` (optional) lists the accounts that may use the
+  server. Without it, every account that gets a valid token from your identity
+  provider for this audience is accepted. See
+  [Limit the server to your accounts](#limit-the-server-to-your-accounts).
 - When `MCP_AUTH_MODE=oauth` and `OAUTH_RESOURCE_URL` are both configured, the
   server exposes read-only `GET /.well-known/oauth-protected-resource` and
   `GET /.well-known/oauth-protected-resource/mcp` (plus the RFC 9728
@@ -606,10 +610,46 @@ that profile discoverable):
 - OAuth `401` and `403` responses emit `WWW-Authenticate: Bearer` with
   `resource_metadata="<metadataUrl>"` (when `OAUTH_RESOURCE_URL` is set) and
   `error="invalid_token"` or `error="insufficient_scope"` per RFC 6750 /
-  RFC 9728.
+  RFC 9728. The `403` of an account that is not listed has no `error` code.
+  When neither parameter applies, the header is `Bearer realm="mcp"`.
 - In `MCP_AUTH_MODE=jwt` or unauthenticated development mode, the
   `/.well-known/oauth-protected-resource*` routes always return `404` and
   `WWW-Authenticate` is not emitted.
+
+#### Limit the server to your accounts
+
+Set `OAUTH_ALLOWED_SUBJECTS` to the `sub` claim of each allowed account,
+separated by commas or new lines, then restart the server:
+
+```dotenv
+OAUTH_ALLOWED_SUBJECTS=first-user-id,second-user-id
+```
+
+- **Where to find a `sub`.** It is the user id in your identity provider: in
+  Auth0, the `user_id` on the page of the user. If your provider gives a
+  different `sub` to each application, list the `sub` of every access token
+  issued for this server, not the one of another application. Do not paste a
+  token into a website to read it.
+- **Comparison.** Exact and case-sensitive. A token without a text `sub` is
+  refused. Spaces around an entry are ignored; `|`, `:`, `/`, `;` and inner
+  spaces are part of the entry.
+- **Limits.** A `sub` that contains a comma, or that starts or ends with a space,
+  cannot be listed: a comma always separates two entries. In a `.env` file, put
+  the value in quotes if it contains `#`, otherwise the rest is read as a comment.
+- **Startup.** A variable that is set but lists no account stops startup, and so
+  does a list with HTTP in another mode than `oauth`, where it would protect
+  nothing. The message is `oauth_allowed_subjects_invalid` and never shows the
+  value. The stdio transport ignores a valid list.
+- **Check after every start.** Without the variable every account is accepted, so
+  a wrong environment file gives no error. Read the last
+  `"operation":"oauthAccountAllowlist"` line of `combined.log` in `LOGS_DIR`: its
+  `timestamp` must be the one of this start, and it must say `"enabled":true`.
+  `"enabled":false` means that no list is active. The line never names an account.
+  It needs `MCP_LOG_LEVEL` at `info` (the default) or `debug`.
+- **Refusal.** `/mcp`, every `/mcp/*` profile, `/statusz` and `/external-handoff`
+  answer `403` with `WWW-Authenticate: Bearer` and no `error` code: the token is
+  valid, and signing in again with the same account changes nothing. The log
+  records the operation `oauthAccountRejected`, without the account.
 
 Verify locally with `npm run test:http-multiclient` (which runs
 `scripts/test-oauth-rfc9728.mjs`).

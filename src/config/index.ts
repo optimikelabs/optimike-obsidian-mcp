@@ -16,13 +16,13 @@ import {
   validateOAuthResourceUrl,
 } from "../mcp-server/transports/auth/strategies/oauth/protectedResourceMetadata.js";
 
-/** Operon and Markdown publication both accept comma- or newline-separated vault paths. */
-function splitPathPrefixes(raw = "") {
+/** Vault path prefixes and OAuth subjects are comma- or newline-separated. */
+function splitListEntries(raw = "") {
   return raw.split(/[\r\n,]+/u).filter(value => value.trim());
 }
 
 function headlessPublicationPrefixes(raw = "") {
-  return splitPathPrefixes(raw).map(value => value.trimStart().replace(/\\/gu, "/")
+  return splitListEntries(raw).map(value => value.trimStart().replace(/\\/gu, "/")
     .replace(/^\.\//u, "").replace(/\/+$/u, "").normalize("NFC"));
 }
 
@@ -162,6 +162,9 @@ const EnvSchema = z
     OAUTH_AUDIENCE: z.string().optional(),
     OAUTH_JWKS_URI: z.string().url().optional(),
     OAUTH_RESOURCE_URL: z.string().optional(),
+    // Present but without a usable entry stops startup: it never means "every account".
+    OAUTH_ALLOWED_SUBJECTS: z.string().optional()
+      .transform(raw => raw === undefined ? undefined : splitListEntries(raw).map(value => value.trim())),
     // --- Obsidian Specific Config ---
     OBSIDIAN_RUNTIME_MODE: RuntimeModeSchema,
     OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: z.string().optional(),
@@ -350,7 +353,7 @@ const EnvSchema = z
       .string()
       .optional()
       .superRefine((raw, ctx) => {
-        for (const value of splitPathPrefixes(raw)) {
+        for (const value of splitListEntries(raw)) {
           const prefix = value
             .trim()
             .replace(/\\/gu, "/")
@@ -470,6 +473,25 @@ const EnvSchema = z
             "OAUTH_ISSUER_URL must be an https:// URL (or http://127.0.0.1 / http://localhost / http://[::1] outside production) without credentials, query, or fragment when RFC 9728 Protected Resource Metadata is active.",
         });
       }
+    }
+    if (env.OAUTH_ALLOWED_SUBJECTS?.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["OAUTH_ALLOWED_SUBJECTS"],
+        message:
+          "OAUTH_ALLOWED_SUBJECTS is set but lists no account. List at least one token subject, or remove the variable to accept every account.",
+      });
+    } else if (
+      env.OAUTH_ALLOWED_SUBJECTS &&
+      env.MCP_TRANSPORT_TYPE === "http" &&
+      env.MCP_AUTH_MODE !== "oauth"
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["OAUTH_ALLOWED_SUBJECTS"],
+        message:
+          "OAUTH_ALLOWED_SUBJECTS protects HTTP only when MCP_AUTH_MODE is 'oauth'. Set that mode, or remove the variable.",
+      });
     }
     const lexicalCacheMb = env.OBSIDIAN_HEADLESS_LEXICAL_CACHE_MAX_MB;
     if (lexicalCacheMb !== undefined &&
@@ -621,6 +643,8 @@ if (!parsedEnv.success) {
             ? issue.message
             : "OAUTH_ISSUER_URL must be a valid URL."),
       );
+    if (issue.path[0] === "OAUTH_ALLOWED_SUBJECTS")
+      console.error("oauth_allowed_subjects_invalid: " + issue.message);
     if (issue.path[0] === "MCP_AUTH_JWT_AUDIENCE")
       console.error("jwt_audience_invalid: " + issue.message);
     if (issue.path[0] === "MCP_HTTP_CHATGPT_RESULT_COMPAT")
@@ -756,6 +780,7 @@ export const config = {
       : env.OAUTH_ISSUER_URL,
   oauthAudience: env.OAUTH_AUDIENCE,
   oauthJwksUri: env.OAUTH_JWKS_URI,
+  oauthAllowedSubjects: env.OAUTH_ALLOWED_SUBJECTS,
   oauthResourceUrl:
     env.OAUTH_RESOURCE_URL !== undefined
       ? validateOAuthResourceUrl(env.OAUTH_RESOURCE_URL, {
@@ -899,7 +924,7 @@ export const config = {
   operonHeadlessReads: env.OBSIDIAN_HEADLESS_OPERON_READS === "true",
   operonTimeZone: env.OPERON_TIMEZONE || undefined,
   operonMutationsEnabled: env.OPERON_MUTATIONS_ENABLED,
-  operonMutationAllowedPathPrefixes: splitPathPrefixes(env.OPERON_MUTATION_ALLOWED_PATH_PREFIXES)
+  operonMutationAllowedPathPrefixes: splitListEntries(env.OPERON_MUTATION_ALLOWED_PATH_PREFIXES)
     .map((prefix) =>
       prefix
         .trim()

@@ -117,8 +117,11 @@ Pour un pilote distant, exiger en plus :
   `OAUTH_AUDIENCE`, `OAUTH_JWKS_URI` facultatif et `OAUTH_RESOURCE_URL` pour la
   découverte native RFC 9728 Protected Resource Metadata) afin qu’Optimike
   valide l’issuer, l’audience, les claims RFC 9068 `client_id`/`cid` et les
-  scopes. Lorsque `MCP_AUTH_MODE=oauth` et `OAUTH_RESOURCE_URL` sont
-  configurés, Optimike expose en lecture seule
+  scopes. Pour un serveur personnel, définir aussi `OAUTH_ALLOWED_SUBJECTS` :
+  seuls les [comptes que vous listez](../OPERATIONS.fr.md#limiter-le-serveur-à-vos-comptes)
+  passent, et le `403` de tout autre compte n’a pas de code `error`. Lorsque
+  `MCP_AUTH_MODE=oauth` et `OAUTH_RESOURCE_URL` sont configurés, Optimike
+  expose en lecture seule
   `GET /.well-known/oauth-protected-resource` et
   `GET /.well-known/oauth-protected-resource/mcp` (ainsi que le chemin
   well-known propre à la ressource si un autre suffixe de chemin est configuré)
