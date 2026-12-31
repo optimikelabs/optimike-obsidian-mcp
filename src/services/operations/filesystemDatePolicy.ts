@@ -166,7 +166,7 @@ function timestamp(epochMs: number, seconds: boolean): string {
 }
 
 export function sealFilesystemDates(policy: FilesystemDatePolicy, path: string, content: string, now: number,
-  source?: { content: string; birthtimeMs: number }): string {
+  source?: { content: string }): string {
   // Preserve the note's envelope and use its existing EOL convention for a
   // whole replacement. A mixed note's untouched ranges stay byte-for-byte.
   const original = source?.content ?? content;
@@ -178,14 +178,15 @@ export function sealFilesystemDates(policy: FilesystemDatePolicy, path: string, 
   return stampDates(policy, path, bom, next, crlf ? "\r\n" : "\n", now, properties(original), source).content;
 }
 
-/** Set the managed date values on `next` (BOM removed) at `now`: the creation field when `fields` (the note's own
- * properties) has none, the modification field when the change counts for the policy and the save interval elapsed. */
+/** Set the managed date values on `next` (BOM removed) at `now`: the creation field of a note this write creates, the
+ * modification field when the change counts for the policy and the save interval elapsed. An existing note (`source`)
+ * without a creation date stays without one: nothing here knows it, and the file's birth time on a Sync copy is the
+ * time Sync downloaded it, which would then reach every device. */
 function stampDates(policy: FilesystemDatePolicy, path: string, bom: string, next: string, eol: string, now: number,
-  fields: Record<string, unknown>, source?: { content: string; birthtimeMs: number }): Stamped {
+  fields: Record<string, unknown>, source?: { content: string }): Stamped {
   if (!managedNote(policy, path, bom + next)) return { content: bom + next, set: [], values: {} };
   const { fdm } = policy;
-  const created = Object.entries(fields).find(([key]) => normalizeDateKey(key) === normalizeDateKey(fdm.headerCreated))?.[1];
-  const setCreated = fdm.enableCreateTime && (created == null || created === "");
+  const setCreated = !source && fdm.enableCreateTime && !hasCreationDate(policy, fields);
   const setUpdated = changesModification(policy, source?.content, bom + next) && saveIntervalElapsed(policy, source?.content, now);
   if (!setCreated && !setUpdated) return { content: bom + next, set: [], values: {} };
   const fm = frontmatterEnvelope(bom + next);
@@ -195,10 +196,21 @@ function stampDates(policy: FilesystemDatePolicy, path: string, bom: string, nex
   const values: FrontmatterPatchOperation[] = [];
   if (setUpdated) values.push({ op: "set", key: fdm.headerUpdated, value: timestamp(now, seconds) });
   if (setCreated) {
-    values.push({ op: "set", key: fdm.headerCreated, value: timestamp(source?.birthtimeMs ?? now, seconds) });
+    values.push({ op: "set", key: fdm.headerCreated, value: timestamp(now, seconds) });
   }
   return { content: bom + renderFilesystemDates(next, values), set: values.map(value => normalizeDateKey(value.key)),
     values: Object.fromEntries(values.map(value => [normalizeDateKey(value.key), String((value as { value: unknown }).value)])) };
+}
+
+function hasCreationDate(policy: FilesystemDatePolicy, fields: Record<string, unknown>) {
+  const created = Object.entries(fields).find(([key]) => normalizeDateKey(key) === normalizeDateKey(policy.fdm.headerCreated))?.[1];
+  return created != null && created !== "";
+}
+
+/** True when a sealed change gives a creation date to a note that has none: only a seal made by 4.1.0 or earlier does,
+ * from the file's birth time. */
+export function addsCreationDate(policy: FilesystemDatePolicy, current: string, sealed: string): boolean {
+  return !hasCreationDate(policy, properties(current)) && hasCreationDate(policy, properties(sealed));
 }
 
 /** Stamped content, the normalized keys given a value, and those values. */
@@ -215,10 +227,9 @@ function dateEntries(managed: Set<string>, content: string) {
 }
 
 /** At application: true only when every managed date field of `published` holds what the application may give it. A
- * field the policy set now holds exactly that value (`values`: the application's time, or the file's birth time for a
- * creation field added to a note without one). Any other field holds exactly the entry of `reference` (the replaced
- * note, read at application and bound by the seal's base; nothing for a creation), present or absent alike: a date
- * value the application does not set is never taken from the plan's preview. */
+ * field the policy set now holds exactly that value (`values`: the application's time). Any other field holds exactly
+ * the entry of `reference` (the replaced note, read at application and bound by the seal's base; nothing for a
+ * creation), present or absent alike: a date value the application does not set is never taken from the plan's preview. */
 export function datesMatchApplication(policy: Pick<FilesystemDatePolicy, "keys">, published: string, reference: string,
   values: Record<string, string>): boolean {
   const managed = new Set(policy.keys.map(normalizeDateKey));
@@ -239,7 +250,7 @@ export function datesMatchApplication(policy: Pick<FilesystemDatePolicy, "keys">
  * is kept; the caller refuses any other difference (`describeDateRewrite(...).unchangedOtherwise`), and any date
  * value the policy does not set now that is not the replaced note's (`datesMatchApplication`). */
 export function applyFilesystemDates(policy: FilesystemDatePolicy, path: string, sealed: string, now: number,
-  source?: { content: string; birthtimeMs: number }): Stamped {
+  source?: { content: string }): Stamped {
   const bom = sealed.startsWith("\uFEFF") ? "\uFEFF" : "";
   const eol = sealed.includes("\r\n") && !/(?<!\r)\n/u.test(sealed) ? "\r\n" : "\n";
   return stampDates(policy, path, bom, sealed.slice(bom.length), eol, now, source ? properties(source.content) : {}, source);
@@ -337,9 +348,9 @@ export type SealedDates = { policyDigest: string; undatedSha256: string; rewrite
 /** The dates of the attempt that publishes, taken by its worker under the vault lock, after every refusal. */
 export type StampedDates = { content: string; sha256: string; stampedAt: string; dateRewrite: DateRewrite };
 
-/** Date the sealed bytes now: the modification by the same rules as the seal, the creation kept (from the replaced
- * note) or added. Refused unless the result differs from the sealed bytes on the date lines only, every field the
- * seal dated is dated again, and no date value comes from the sealed preview. `source`: the note replaced, as read under
+/** Date the sealed bytes now: the modification by the same rules as the seal, the creation as the replaced
+ * note has it, set only for a new note. Refused unless the result differs from the sealed bytes on the date lines
+ * only, every field the seal dated is dated again, and no date value comes from the sealed preview. `source`: the note replaced, as read under
  * the lock (absent for a creation). A note whose date lines cannot be edited (a property outside the editable subset,
  * when no date was due at the seal but one is now) is refused like any other: nothing is written before this returns. */
 export function stampSealedDates(...input: Parameters<typeof stampDatesNow>): ReturnType<typeof stampDatesNow> {
@@ -347,7 +358,7 @@ export function stampSealedDates(...input: Parameters<typeof stampDatesNow>): Re
 }
 
 function stampDatesNow(policy: FilesystemDatePolicy, sealed: SealedDates, path: string, content: string,
-  source: { content: string; birthtimeMs: number } | undefined, now: number):
+  source: { content: string } | undefined, now: number):
   { refusal: "policy" | "seal" | "dates" | "size" } | StampedDates {
   if (policy.digest !== sealed.policyDigest) return { refusal: "policy" };
   if (undatedSha256(policy, content) !== sealed.undatedSha256) return { refusal: "seal" };

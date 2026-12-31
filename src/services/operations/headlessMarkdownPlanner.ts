@@ -18,7 +18,7 @@ import { checkConfiguredHeadlessSyncWrite } from "../upstreamSyncEvidence.js";
 import { syncReceiptAdmitsSeal, type SealedSyncReceipt } from "../upstreamSyncReceipt.js";
 import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
-import { describeDateRewrite, normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates, undatedSha256, type DateRewrite, type SealedDates } from "./filesystemDatePolicy.js";
+import { addsCreationDate, describeDateRewrite, normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates, undatedSha256, type DateRewrite, type SealedDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import type { FilesystemWriteAuthority, FilesystemWriteCommand } from "./headlessWriteAuthority.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
@@ -252,8 +252,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
           { reasonCode: "headless_markdown_plan_protected_key" });
       }
     }
-    const content = sealFilesystemDates(datePolicy, relative, proposed, Date.now(),
-      source && { content: source.content, birthtimeMs: Number(source.stat.birthtimeMs) });
+    const content = sealFilesystemDates(datePolicy, relative, proposed, Date.now(), source);
     if (Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES) changed();
     if (!isDeepStrictEqual(basis, await this.observeBasis(basis)) ||
         datePolicy.digest !== (await this.datePolicy()).digest) changed();
@@ -350,6 +349,9 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       || headlessPatchOutdated(seal)) return { refusal: "seal" };
     const checked = await this.checkSeal(plan, false);
     if (checked.refusal || !checked.datePolicy) return { refusal: checked.refusal ?? "policy" };
+    // The worker compares the base again under the lock: here a note that changed or left is its refusal to give.
+    const current = await this.snapshot(plan.path).catch(() => undefined);
+    if (current?.sha256 === seal.basis.sha256 && addsCreationDate(await this.datePolicy(), current.content, plan.nextContent)) return { refusal: "dates" };
     const maximumAge = config.upstreamSyncWriteMaxAgeSeconds;
     if (maximumAge === undefined || !config.headlessCreateSaveJournalDirectory) return { refusal: "sync_receipt" };
     return { command: { kind: "replace", operationId: this.replacementId(plan), relativePath: plan.path, ...this.sealedDates(plan, checked.datePolicy),

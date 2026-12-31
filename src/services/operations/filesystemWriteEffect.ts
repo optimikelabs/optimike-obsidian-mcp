@@ -51,8 +51,7 @@ async function observe(target: string, relative: string) {
     }
     const after = await file.stat();
     if (bytesRead !== entry.size || after.mtimeMs !== entry.mtimeMs || after.ctimeMs !== entry.ctimeMs) throw changed();
-    return { bytes: keep ? buffer.subarray(0, bytesRead) : undefined, digest: hash.digest("hex"), mode: entry.mode & 0o777,
-      birthtimeMs: entry.birthtimeMs };
+    return { bytes: keep ? buffer.subarray(0, bytesRead) : undefined, digest: hash.digest("hex"), mode: entry.mode & 0o777 };
   } finally {
     await file.close();
   }
@@ -523,7 +522,7 @@ export async function executeFilesystemWrite(
       // An unreadable date policy is a refusal too: nothing has been written yet, and the caller must be told so.
       const policy = await readVaultDatePolicy(context.root).catch(() => undefined);
       const stamped = policy ? stampSealedDates(policy, command.dates, plan.relativePath, utf8(plan.bytes),
-        { content: utf8(current.state.bytes), birthtimeMs: current.state.birthtimeMs }, Date.now()) : { refusal: "policy" as const };
+        { content: utf8(current.state.bytes) }, Date.now()) : { refusal: "policy" as const };
       assertVaultBinding(context.root, context.binding);
       if ("refusal" in stamped) {
         throw new McpError(BaseErrorCode.CONFLICT, "The sealed plan cannot be dated now, so the note was not changed.",

@@ -627,9 +627,15 @@ d'un remplacement) :
 - l'application ne fixe à l'heure du serveur que les champs que la politique
   de dates date à ce moment : pour une création, les deux champs ; pour un
   remplacement, le champ de modification quand le mode d'empreinte et
-  `minSecondsBetweenSaves`, jugés à ce moment, le demandent, et le champ de
-  création seulement si la note n'en a pas (il prend alors la date de naissance
-  du fichier, comme au scellement) ;
+  `minSecondsBetweenSaves`, jugés à ce moment, le demandent ;
+- le serveur n'écrit jamais une date de création qu'il ne connaît pas. Une note
+  existante sans date de création (champ absent ou vide) reste telle quelle, et
+  `dateRewrite.rewrittenFields` ne nomme pas ce champ : sur une copie Sync, la
+  date de naissance du fichier est celle de son téléchargement par Sync, pas
+  celle de la création de la note. Un plan scellé par la 4.1.0 ou une version
+  antérieure qui en ajoute une est refusé avant tout effet
+  (`headless_markdown_seal_dates`) : replanifier la modification avec une
+  nouvelle clé ;
 - toute autre valeur de date reste scellée : un champ que l'application ne
   fixe pas porte exactement l'entrée de la note remplacée, relue à
   l'application et liée par la base du sceau (une création n'en a pas).
@@ -686,7 +692,8 @@ l'application ou d'un status ultérieur (`dateRewrite.appliedAt` présent) :
 
 Les plans scellés avant cette règle n'ont pas de `datesSetAt` et gardent
 l'ancien comportement : leurs dates ont été fixées au scellement et sont
-publiées telles quelles. Un patch de texte ou de frontmatter scellé par la 4.1.0
+publiées telles quelles, sauf s'ils ajoutent une date de création à une note qui
+n'en a pas (refusés, voir plus haut). Un patch de texte ou de frontmatter scellé par la 4.1.0
 ou une version antérieure fait exception : aucun serveur ne pouvait l'appliquer,
 et son statut répond `applyAllowed: false` avec
 `headless_markdown_plan_outdated`. Son apply est refusé, note inchangée :
@@ -1516,7 +1523,7 @@ Le contrat du résultat :
 
 - le corps et toutes les autres propriétés du frontmatter sont ceux de la
   version choisie, à l'octet près ;
-- le champ de création garde sa valeur actuelle, ou il est ajouté si la note
+- le champ de création garde sa valeur actuelle, et reste absent si la note
   actuelle n’en a pas ;
 - le champ de modification prend l'heure du serveur à l'application, si la
   politique de dates date ce changement (corps changé, ou frontmatter changé en

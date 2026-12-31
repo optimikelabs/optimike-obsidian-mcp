@@ -264,7 +264,9 @@ try {
     assert.match(row.headlessMarkdown.syncReceiptFingerprint, /^[a-f0-9]{64}$/u);
     assert.match(row.headlessMarkdown.policyDigest, /^[a-f0-9]{64}$/u);
     assert.equal(sha(row.nextContent), row.afterSha256);
-    assert.match(row.nextContent, /created_at:/u, "plan must prepare dates in sealed bytes");
+    // The source has no creation date: only a new note is given one.
+    assert.equal(/^created_at:/mu.test(row.nextContent), family === "note_create", family + ": creation date");
+    assert.ok(/^updated_at:/mu.test(row.nextContent), family + ": modification date");
     assert.ok(await planner.matchesSeal(row), family);
   }
   const text = durable.find(row => row.operationId === sealed[1].operationId);

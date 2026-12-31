@@ -574,8 +574,13 @@ a patch follows what is said of a replacement):
 - the application sets at the server's time only the fields the date policy
   dates at that moment: for a creation, both fields; for a replacement, the
   modification field when the hash mode and `minSecondsBetweenSaves`, judged
-  then, call for it, and the creation field only when the note has none (it
-  then takes the file's birth time, as at the seal);
+  then, call for it;
+- the server never writes a creation date it does not know. An existing note
+  without a creation date (field absent or empty) stays as it is, and
+  `dateRewrite.rewrittenFields` does not name that field: on a Sync copy, the
+  file's birth time is the time Sync downloaded it, not the creation of the
+  note. A plan sealed by 4.1.0 or earlier that adds one is refused before any
+  effect (`headless_markdown_seal_dates`): plan the change again with a new key;
 - every other date value stays sealed: a field the application does not set
   holds exactly the entry of the replaced note, read at the application and
   bound by the seal's base (a creation has none). The application refuses any
@@ -628,7 +633,8 @@ later status (`dateRewrite.appliedAt` present): the creation's
 `dateRewrite.resultSha256` then name the published bytes.
 
 Plans sealed before this rule have no `datesSetAt` and keep the former
-behaviour: their dates were set at the seal and are published as they are. A
+behaviour: their dates were set at the seal and are published as they are,
+unless they add a creation date to a note that has none (refused, see above). A
 text or frontmatter patch sealed by 4.1.0 or earlier is the exception: no server
 could apply it. Its status answers `applyAllowed: false` with
 `headless_markdown_plan_outdated`, and its apply is refused, the note unchanged.
@@ -1391,7 +1397,7 @@ The contract of the result:
 
 - the body and every other frontmatter property are those of the chosen
   version, byte for byte;
-- the creation field keeps its current value, or is added when the current
+- the creation field keeps its current value, and stays absent when the current
   note has none;
 - the modification field takes the server's time at the application, if the
   date policy dates this change (a changed body, or a changed frontmatter in

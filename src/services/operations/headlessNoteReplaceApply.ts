@@ -160,6 +160,7 @@ const MESSAGES: Record<string, string> = {
   [NOT_STARTED_RETRY]: "Recover proved, under the vault lock, that the interrupted replacement never started: the note was not changed and the plan stays valid. Send the same apply again.",
   [DATED_ATTEMPT_STOPPED]: "The replacement stopped after its dates were set and before any write, so the note was not changed. A plan is dated once: plan the replacement again.",
   [PATCH_OUTDATED]: "This patch was planned by an earlier version of the server, which could not publish it, so it cannot be applied. The note was not changed. Plan the same change again with a new idempotencyKey.",
+  headless_markdown_seal_dates: "The dates this plan was sealed with cannot be written: they are no longer due, the note's properties cannot be edited around them, or an earlier version of the server planned a creation date for a note that has none. The note was not changed. Read the note, then plan the same change again with a new idempotencyKey.",
   save_journal_required: "This replacement needs the save journal (OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR) to keep both versions first. The note was not changed.",
   save_journal_prepare_refused: "The save journal could not keep both versions of the note (absent, full, misplaced, closed for maintenance or another generation), so the note was not changed.",
   headless_atomic_exchange_unavailable: "This server cannot atomically exchange an existing note (Linux renameat2 is required), so the note was not changed.",
