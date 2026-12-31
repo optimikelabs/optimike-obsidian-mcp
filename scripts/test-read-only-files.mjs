@@ -214,6 +214,23 @@ try {
     assert.deepEqual(await content(), before);
   });
 
+  await check("dates", "a direct tool that changes one property or tag keeps every date of the note as it is written", async () => {
+    const dates = "created_at: 2024-01-05T10:00:00\nupdated_at: 2024-02-05T10:00\nday: 2024-03-01\n", dated = `---\n${dates}tags:\n  - a\n---\nBody.\n`;
+    const file = "Allowed/Dated.md", set = { label: "x" };
+    await using({}, async client => {
+      for (const [name, args] of [["obsidian_manage_frontmatter", { filePath: file, operation: "set", key: "label", value: "x" }],
+        ["obsidian_manage_tags", { filePath: file, operation: "add", tags: ["b"] }],
+        ["obsidian_batch_frontmatter", { operations: [{ filePath: file, set }], dryRun: false }],
+        ["bases_upsert_rows", { base_id: "Allowed/Rows.base", operations: [{ file, set }] }]]) {
+        await writeFile(path.join(vault, file), dated);
+        await call(client, name, args);
+        const written = await readFile(path.join(vault, file), "utf8");
+        assert.notEqual(written, dated, name);
+        assert.ok(written.includes(dates), `${name}: ${written}`);
+      }
+    });
+  });
+
   await check("unset", "without the setting, or with an empty one, nothing changes: the rules files are ordinary notes", async () => {
     for (const [index, setting] of [{}, { OBSIDIAN_READ_ONLY_FILES: " " }].entries()) await using(setting, async client => {
       await call(client, "obsidian_update_note", { targetType: "filePath", targetIdentifier: "AGENTS.md", modificationType: "wholeFile", wholeFileMode: "append", content: "added" });
@@ -223,7 +240,7 @@ try {
   });
 
   await check("invalid", "a value the server cannot read stops it at startup, without repeating the value", async () => {
-    for (const value of [",", "Rules/AGENTS.md", "AGENTS.md, ${RULES}"]) {
+    for (const value of [",", "Rules/AGENTS.md", "AGENTS.md, ${RULES}", "AGENTS.md; CLAUDE.md", "AGENTS.md CLAUDE.md"]) {
       const probe = spawnSync(process.execPath, [entry], { cwd: scratch, input: "", encoding: "utf8", timeout: 60_000, env: { ...process.env, ...settings(), OBSIDIAN_READ_ONLY_FILES: value } });
       assert.notEqual(probe.status, 0, value);
       assert.match(probe.stdout + probe.stderr, /read_only_files_invalid: /u, value);

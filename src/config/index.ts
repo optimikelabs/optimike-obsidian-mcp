@@ -275,7 +275,8 @@ const EnvSchema = z
       .string()
       .default("")
       .superRefine((raw, ctx) => {
-        if (raw.trim() && parseVaultInstructionFileNames(raw) === undefined) {
+        // "A.md; B.md" or "A.md B.md" would read as one name, and protect neither file.
+        if (raw.trim() && (parseVaultInstructionFileNames(raw) === undefined || /\.md[^\S\r\n]*[^\s,.]/iu.test(raw))) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             message:
