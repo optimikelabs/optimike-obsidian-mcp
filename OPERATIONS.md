@@ -198,7 +198,7 @@ A pass succeeds only when `ob` prints `Fully synced` and exits with code 0. An `
 
 The server writes only while the receipt is `ok` and the last success is recent enough, so its new writes pile up only between two passes. But a successful pass does not always bring the counts back to zero: a file that `ob` does not send, for example one that is too large, counts again at every pass. For each limit, take the largest number of notes the server can change or create in one interval, plus these known differences. Shorten the interval before you raise `--max-changes`.
 
-**Space the passes.** Leave at least 60 seconds between the end of a pass and the start of the next one. The name of a conflict copy gives the time to the minute: a second conflict on the same note in the same minute would overwrite the first copy. `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` must then exceed this interval plus the duration of a pass; 60 would be too short.
+**Space the passes.** Leave at least 60 seconds between the end of a pass and the start of the next one. The name of a conflict copy gives the time to the minute: a second conflict on the same note in the same minute would overwrite the first copy. `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` must then exceed this interval plus the duration of a pass; 60 would be too short. After a transfer of a few megabytes, `ob` can stay open for 60 more seconds: count them in the duration.
 
 **Attachments that are too large.** `ob` never sends a file above the size limit of the account, and its state does not say so. Such a file counts at every pass, as new or as a change, even after `--accept-changes`. Keep it outside the vault, or exclude its folder from Sync.
 

@@ -198,7 +198,7 @@ Une passe ne compte comme réussie que si `ob` écrit `Fully synced` et sort ave
 
 Le serveur n’écrit que si le reçu est `ok` et le dernier succès assez récent. Ses nouvelles écritures ne s’accumulent donc qu’entre deux passes. Mais une passe réussie ne remet pas toujours les comptes à zéro : un fichier que `ob` n’envoie pas, par exemple trop grand, est compté de nouveau à chaque passe. Pour chaque plafond, prendre le plus grand nombre de notes que le serveur peut modifier ou créer dans un intervalle, plus ces écarts connus. Raccourcir l’intervalle avant de monter `--max-changes`.
 
-**Espacer les passes.** Laisser au moins 60 secondes entre la fin d’une passe et le début de la suivante. Le nom d’une copie de conflit donne l’heure à la minute près : un second conflit sur la même note dans la même minute écraserait la première copie. `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` doit alors dépasser cet intervalle plus la durée d’une passe ; 60 serait trop court.
+**Espacer les passes.** Laisser au moins 60 secondes entre la fin d’une passe et le début de la suivante. Le nom d’une copie de conflit donne l’heure à la minute près : un second conflit sur la même note dans la même minute écraserait la première copie. `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` doit alors dépasser cet intervalle plus la durée d’une passe ; 60 serait trop court. Après un transfert de quelques mégaoctets, `ob` peut rester ouvert 60 secondes de plus : les compter dans cette durée.
 
 **Pièces jointes trop grandes.** `ob` n’envoie jamais un fichier au-dessus de la limite de taille du compte, et l’état ne le dit pas. Ce fichier compte donc à chaque passe, comme nouveau ou comme changement, même après `--accept-changes`. Le garder hors du coffre, ou exclure son dossier de Sync.
 
