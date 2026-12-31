@@ -63,7 +63,10 @@ test("the declared tier reads every admitted construction of the closed grammar"
     ['list(collection).contains(link("Hub/Projets"))', ["Archive/Old.md", "Projets/Beta.md", "Projets/Delta TP.md", "Projets/Gamma.md", "Projets/Été 2026.md"]],
     ['file.hasProperty("tags")', ["Projets/Beta.md"]],
     ['file.name.contains("tp")', ["Projets/Delta TP.md"]],
-    ['file.name == "Beta.md" || file.basename == "Gamma"', ["Projets/Beta.md", "Projets/Gamma.md"]],
+    // Obsidian 1.16.2: a note's file.name has no extension, in filters and columns.
+    ['file.name == "Beta" || file.basename == "Gamma"', ["Projets/Beta.md", "Projets/Gamma.md"]],
+    ['file.name == "Beta.md"', []],
+    ['file.name.endsWith(".md")', []],
     ['file.path.startsWith("Projets/É")', ["Projets/Été 2026.md"]],
     ['file.basename.endsWith("TP")', ["Projets/Delta TP.md"]],
     ['file.folder == "Archive" && file.ext == "md"', ["Archive/Old.md"]],
@@ -104,7 +107,7 @@ test("a declared reply is labeled: evaluate false, formulas omitted, path order,
   assert.equal(result.declared.groupingIgnored, true);
   assert.equal(result.total, 3);
   assert.deepEqual(paths(result), ["a.md", "b.md"]);
-  assert.deepEqual(result.rows[1].props, { "file.name": "b.md", "note.entité": "[[Client]]", "note.statut": "actif" });
+  assert.deepEqual(result.rows[1].props, { "file.name": "b", "note.entité": "[[Client]]", "note.statut": "actif" });
   assert.match(result.warnings.join("\n"), /not proven identical/u);
   assert.match(result.warnings.join("\n"), /deterministic by vault path/u);
   assert.match(result.warnings.join("\n"), /view limit is ignored/u);

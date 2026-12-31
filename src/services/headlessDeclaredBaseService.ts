@@ -135,12 +135,13 @@ async function inventory(root: string, exclusions: ReturnType<typeof createVault
 
 function fileValues(identity: string): Map<string, string> {
   const extension = path.posix.extname(identity);
-  const name = path.posix.basename(identity);
+  // Every row is a note: Obsidian shows its file.name without the extension.
+  const name = path.posix.basename(identity, extension);
   const slash = identity.lastIndexOf("/");
   return new Map([
     ["file.path", identity],
     ["file.name", name],
-    ["file.basename", path.posix.basename(identity, extension)],
+    ["file.basename", name],
     ["file.folder", slash < 0 ? "" : identity.slice(0, slash)],
     ["file.ext", extension.slice(1).toLowerCase()],
   ]);
@@ -246,9 +247,8 @@ function readColumnValue(item: Selected, reference: string): unknown {
 }
 
 function readRequestValue(item: Selected, reference: string): unknown {
-  // Match strict headless selection and Bridge base:query: request-level file.name
-  // is the basename without extension, and missing note properties stay undefined.
-  if (reference === "file.name") return item.files.get("file.basename");
+  // Match strict headless selection and Bridge base:query: missing note
+  // properties stay undefined.
   if (reference.startsWith("file.")) return item.files.get(reference);
   const raw = item.note ? lookup(item.note, noteKey(reference)) : undefined;
   return raw === undefined ? undefined : projectedValue(raw);

@@ -101,7 +101,7 @@ The declared tier reads the Base's global filter and the active view's filter
 in a closed grammar: `and`, `or` and `not` groups (`not` is true when no item
 is), `!`, `&&`, `||`, parentheses, `==`, `!=`, `<`, `<=`, `>`, `>=`,
 `.contains()`, `.startsWith()`, `.endsWith()`, `file.inFolder()`,
-`file.hasProperty()`, `file.name` (with its extension), `file.basename`,
+`file.hasProperty()`, `file.name` (without its extension, as in Obsidian), `file.basename`,
 `file.path`, `file.folder`, `file.ext`, `link()`, `list()` and note properties,
 bare or as `note.<name>`, including accented names. Property values come from
 the raw YAML frontmatter. Links are compared by note name, so a `#` or `[` in a

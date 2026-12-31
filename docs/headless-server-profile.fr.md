@@ -110,7 +110,7 @@ Le palier déclaré lit le filtre global de la Base et celui de la vue active
 dans une grammaire fermée : groupes `and`, `or` et `not` (`not` est vrai quand
 aucun élément ne l'est), `!`, `&&`, `||`, parenthèses, `==`, `!=`, `<`, `<=`,
 `>`, `>=`, `.contains()`, `.startsWith()`, `.endsWith()`, `file.inFolder()`,
-`file.hasProperty()`, `file.name` (avec son extension), `file.basename`,
+`file.hasProperty()`, `file.name` (sans son extension, comme dans Obsidian), `file.basename`,
 `file.path`, `file.folder`, `file.ext`, `link()`, `list()` et propriétés de
 note, nues ou sous la forme `note.<nom>`, noms accentués compris. Les valeurs
 viennent du frontmatter YAML brut. Les liens sont comparés par nom de note :
