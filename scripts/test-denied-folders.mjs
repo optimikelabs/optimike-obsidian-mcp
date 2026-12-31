@@ -193,6 +193,7 @@ const parts = {
       for (const index of bases.keys()) for (const request of requests) answers.push(await server.call("bases_query", { base_id: `Notes/b${index}.base`, ...request }));
       return answers.map(({ raw, isError }, index) => {
         assert.deepEqual(leaks(raw), [], `${mode} b${Math.floor(index / requests.length)}`);
+        assert.doesNotMatch(raw, /excludedByServerPolicy/u, "not even counted");
         // The fingerprint seals the location of the vault.
         return { isError, raw: normalise(raw, "").replace(/(bindingFingerprint\\*":\s*\\*")[0-9a-f]{64}/gu, "$1<digest>") };
       });
