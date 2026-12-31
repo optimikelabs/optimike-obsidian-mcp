@@ -160,6 +160,11 @@ export class NoteMoveBatch {
   /** Undo counts texts given back; a batch gives none back. */
   private worded(view: RunView) {
     const { exactNotes: _exact, linksRepairedOnly: _links, ...rest } = view;
-    return { ...rest, steps: view.steps.map((step) => step.reasonCode ? { ...step, reasonCode: REASONS[step.reasonCode] ?? step.reasonCode } : step) };
+    // Refused before any operation: the note is not the one of the plan, so calling again cannot move it.
+    const outdated = view.state === "stopped" && view.steps.some((step) => step.state === "refused" && !step.planRef && ["undo_note_changed", "undo_note_missing"].includes(step.reasonCode ?? ""));
+    return { ...rest, nextAction: outdated ? "plan" as const : view.nextAction, steps: view.steps.map((step) => {
+      if (step.state === "done" && step.planRef && this.undo?.isUndone(step.planRef)) return { ...step, reasonCode: "undo_already_undone" };
+      return step.reasonCode ? { ...step, reasonCode: REASONS[step.reasonCode] ?? step.reasonCode } : step;
+    }) };
   }
 }

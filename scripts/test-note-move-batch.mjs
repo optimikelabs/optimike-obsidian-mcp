@@ -1,5 +1,5 @@
 // Several notes moved behind one plan, on a disposable vault: `node scripts/test-note-move-batch.mjs [section...]`.
-// Sections: together-shortest, together-absolute, together-relative, stopped, cut-server-before-1 to -4, cut-server-after-1 to -4, cut-obsidian, order, refused, dates. Each starts its own server.
+// Sections: together-shortest, together-absolute, together-relative, stopped, cut-server-before-1 to -4, cut-server-after-1 to -4, cut-obsidian, order, refused, dates, links, changed, unfinished. Each starts its own server.
 import { startServer, UndoVault } from "./test-support/undo-vault.mjs";
 import { EffectFence } from "../plugins/obsidian-atomic-write-bridge/src/effectFence.ts";
 import assert from "node:assert/strict";
@@ -325,6 +325,64 @@ sections.dates = async () => {
   await wait(50);
   assert.deepEqual(undated(t.vault.bytes()), undated(before), "every note, its dates apart");
   assert.deepEqual(back.linksRepairedOnly, []);
+  await t.end();
+};
+
+// --- What an answer must not hide ----------------------------------------------------------------------------------------
+sections.links = async () => {
+  const t = await setup("links");
+  for (const verdict of ["failed", "indeterminate", "verified"]) {
+    t.reset(linked());
+    const route = t.vault.route;
+    t.vault.route = async function (...args) {
+      const answer = await route.apply(this, args);
+      return answer?.graphPostflight === "verified" ? { ...answer, graphPostflight: verdict } : answer;
+    };
+    const view = await t.apply(await t.planned(moves([1, 2])));
+    t.vault.route = route;
+    assert.deepEqual([view.state, view.steps.map((step) => step.reasonCode)], ["done", Array(2).fill(verdict === "verified" ? undefined : "move_links_unverified")], verdict);
+  }
+  await t.end();
+};
+sections.changed = async () => {
+  const t = await setup("changed");
+  t.reset(linked());
+  // The person writes in the third note after the plan: this plan can never move it, the lines left need another one.
+  const plan = await t.planned(moves(FOUR));
+  t.vault.notes.set(from(3), t.vault.notes.get(from(3)) + " une phrase");
+  const before = t.vault.bytes(), view = await t.apply(plan);
+  assert.deepEqual([view.state, states(view), view.steps[2].reasonCode], ["stopped", ["done", "done", "refused", "pending"], "move_note_changed"]);
+  assert.equal(view.nextAction, "plan");
+  assert.equal((await t.status(plan)).nextAction, "plan");
+  const rest = await t.planned(moves([3, 4]));
+  assert.equal((await t.apply(rest)).state, "done");
+  t.tidy(before, moves(FOUR), "in two plans");
+  await t.undo(rest.planRef);
+  await t.undo(plan.planRef);
+  assert.deepEqual(t.vault.bytes(), before);
+  await t.end();
+};
+sections.unfinished = async () => {
+  const t = await setup("unfinished");
+  const listed = async (plan) => (await t.server.call("obsidian_undo_status", {})).changes.find((change) => change.changeRef === plan.planRef);
+  t.reset(linked());
+  const plan = await t.planned(moves(FOUR));
+  // While the batch runs, none of its steps can be taken back.
+  let during;
+  t.vault.before = async (route, body) => { if (body.sourcePath === from(2)) during ??= await t.undoPlan((await t.status(plan)).steps[0].planRef); };
+  t.vault.set(to(3), "quelqu'un\n");
+  const stopped = await t.apply(plan);
+  t.vault.before = undefined;
+  assert.equal(stopped.state, "stopped");
+  assert.equal(during.error?.details.reasonCode, "undo_origin_uncertain", JSON.stringify(during));
+  assert.equal((await listed(plan)).unfinished, true, "another conversation sees that notes are left");
+  // One step taken back alone, then the batch goes on: the answer does not say that this note is moved.
+  await t.undo(stopped.steps[0].planRef);
+  t.vault.notes.delete(to(3));
+  const view = await t.apply(plan);
+  assert.ok(t.vault.notes.has(from(1)));
+  assert.deepEqual([view.state, view.steps.map((step) => step.reasonCode)], ["done", ["undo_already_undone", undefined, undefined, undefined]]);
+  assert.equal((await listed(plan)).unfinished, undefined);
   await t.end();
 };
 

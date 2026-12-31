@@ -146,6 +146,8 @@ export class UndoRunner implements StepRunner {
         if (record.state === "done") continue;
         if (this.now() - started > budgetMs) return this.viewOf({ ...run, steps: JSON.stringify(steps), state: "in_progress" });
         const end = await runTrace.run({ runId, index }, () => this.execute(runId, index, steps, () => save("in_progress")));
+        // Also when the answer of the move was lost: only links seen repaired are announced without a word.
+        if (end.state === "done" && record.step.type === "move" && await this.awaitLinkRepair(end.planRef!) !== "verified") end.reasonCode = "move_links_unverified";
         Object.assign(record, { reasonCode: undefined, blockingPath: undefined }, end);
         if (end.state === "done") { save("in_progress"); continue; }
         state = end.state === "uncertain" ? "uncertain" : "stopped";
@@ -212,10 +214,7 @@ export class UndoRunner implements StepRunner {
       if (receipt.phase === "planned") return this.refused(error, record);
     }
     const ended = this.endOf(receipt, record);
-    if (ended) {
-      if (ended.state === "done" && record.step.type === "move" && await this.awaitLinkRepair(receipt) === "failed") ended.reasonCode = "move_links_unverified";
-      return ended;
-    }
+    if (ended) return ended;
     const known = await this.reconcile(record);
     return known === "absent" ? { state: "refused", reasonCode: "undo_step_refused", planRef: record.planRef } : known;
   }
@@ -269,13 +268,15 @@ export class UndoRunner implements StepRunner {
   }
 
   /** What Obsidian shows of the links once repaired, as the status of the move reports it. */
-  private async awaitLinkRepair(receipt: UndoReceipt): Promise<string | undefined> {
+  private async awaitLinkRepair(planRef: string): Promise<string | undefined> {
     const until = this.now() + LINK_REPAIR_WAIT_MS;
-    while (receipt.graph_postflight === "pending" && this.now() < until) {
-      await this.sleep(100);
-      try { receipt = await this.engine.operationStatus(receipt.planRef); } catch { return undefined; }
-    }
-    return receipt.graph_postflight;
+    try {
+      for (;;) {
+        const { graph_postflight: seen } = await this.engine.operationStatus(planRef);
+        if (seen !== "pending" || this.now() >= until) return seen;
+        await this.sleep(100);
+      }
+    } catch { return undefined; }
   }
 
   private async prepare(step: Step, steps: readonly StepRecord[]): Promise<{ operation: UndoOperation; exact?: boolean } | StepEnd> {

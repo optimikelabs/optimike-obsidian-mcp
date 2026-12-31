@@ -35,6 +35,8 @@ export type UndoWarning = { code: "content_changed_since_move" | "incoming_links
 export type ChangeView = {
   changeRef: string | null; kind: string; tool: string; paths: string[]; noteCount: number; at: string; thisConnection: boolean;
   undo: { state: "kept" | "unavailable"; reasonCode?: string }; undoneBy: string | null; undoOf: string | null;
+  /** A batch of moves with notes left to move. */
+  unfinished?: true;
 };
 
 const pathsOf = (change: StoredChange) => [change.path, change.newPath, ...change.otherPaths].filter((path): path is string => path !== null);
@@ -58,6 +60,7 @@ export class UndoService {
     const undone = this.undoneBy(changeRef);
     if (undone) refuse("undo_already_undone", { redoRef: UNDO_PREFIX + undone.runId });
   }
+  isUndone(changeRef: string): boolean { return this.undoneBy(changeRef) !== undefined; }
   private wrote(run: StoredRun): boolean {
     return run.state === "done" || this.store.changesOfRun(run.runId).some((change) => change.outcome === "committed");
   }
@@ -80,7 +83,7 @@ export class UndoService {
         paths: paths.slice(0, 20), noteCount: run ? unique(members.map((item) => item.path)).length : change.kind === "other" ? paths.length : 1,
         at: new Date(change.at).toISOString(), thisConnection: connection !== undefined && members.some((item) => item.connection === connection),
         undo: reasonCode ? { state: "unavailable", reasonCode } : { state: "kept" },
-        undoneBy: undone ? UNDO_PREFIX + undone.runId : null, undoOf: run?.changeRef ?? null });
+        undoneBy: undone ? UNDO_PREFIX + undone.runId : null, undoOf: run?.changeRef ?? null, ...(run?.kind === "moves" && run.state !== "done" ? { unfinished: true as const } : {}) });
     }
     const mine = views.filter((view) => view.thisConnection && view.undoneBy === null);
     return { contractVersion: UNDO_CONTRACT_VERSION, changes: views, truncated, nextAction: views.length === 0 ? "none" : mine.length === 1 ? "obsidian_undo_plan" : "ask_person" };
@@ -147,7 +150,10 @@ export class UndoService {
       if (!change || change.changeRef !== changeRef || change.kind === "other") refuse("undo_not_recorded", change ? { tool: change.tool } : {});
       // One move of a batch that was taken back as a whole.
       const group = change!.runId === null ? undefined : this.store.getRun(change!.runId);
-      if (group?.kind === "moves") this.assertNotUndone(RUN_PREFIXES.moves + group.runId);
+      if (group?.kind === "moves") {
+        this.assertNotUndone(RUN_PREFIXES.moves + group.runId);
+        if (group.leaseUntil > this.now()) refuse("undo_origin_uncertain", { planRef: RUN_PREFIXES.moves + group.runId });
+      }
       changes = [change!];
     }
     if (changes.flatMap(pathsOf).some((path) => this.recorder.isDenied(path))) refuse("undo_not_recorded");

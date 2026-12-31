@@ -205,6 +205,8 @@ export function createNativeNoteMoveRoutes(
       const barrier = host.clock();
       // Effect point: the fence admits the attempt in the same tick that starts renameFile.
       let settleEffect: (() => void) | undefined;
+      // Only empty folders are removed, and only those this move announced and created.
+      const removeFolders = async () => { for (const folder of [...folders].reverse()) try { await app.vault.adapter.rmdir(folder, false); } catch { /* Used or absent. */ } };
       try { settleEffect = options.enterEffect?.(fence); }
       catch { throw new NativeMoveBeforeEffectConflict(); }
       // This is a native rename, not an atomic source-content CAS or an OS-wide directory lock.
@@ -216,12 +218,12 @@ export function createNativeNoteMoveRoutes(
             host.assertSettled(paths);
             if (source.path !== plan.sourcePath || !(await host.absent(plan.destinationPath))) throw new NativeMoveBeforeEffectConflict();
           } catch (error) {
-            // Only empty folders were created, and only this move announced them.
-            for (const folder of [...folders].reverse()) try { await app.vault.adapter.rmdir(folder, false); } catch { /* Used or absent. */ }
+            await removeFolders();
             throw error instanceof NativeMoveBlockedByFile ? error : new NativeMoveBeforeEffectConflict();
           }
         }
-        await app.fileManager.renameFile(source, plan.destinationPath);
+        try { await app.fileManager.renameFile(source, plan.destinationPath); }
+        catch (error) { if (source.path === plan.sourcePath) await removeFolders(); throw error; }
         await canvasesUpdated(plan);
       }
       finally { settleEffect?.(); }
