@@ -145,8 +145,9 @@ export class UndoRecorder implements ChangeRecorder {
 
   close(): void {
     clearTimeout(this.purge);
+    // Without waiting for a held file: a server that stops has a few seconds, and an undo then asks the operation itself.
+    this.saveOutcomes();
     clearTimeout(this.saving);
-    for (const [operationId, outcome] of this.unsaved) try { this.store.setOutcome(operationId, outcome); } catch (error) { this.warn("undoSettled", error); }
     this.closed = true;
     this.opened?.close();
   }

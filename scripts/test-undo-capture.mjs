@@ -294,6 +294,15 @@ try {
     holder.exec("ROLLBACK");
     recorder.close();
     assert.deepEqual(holder.prepare("SELECT outcome FROM changes").all().map((row) => row.outcome), ["not_applied"]);
+    // Still held when the server stops: it has nine seconds to exit in all, and an undo asks the operation itself.
+    const stopping = new UndoRecorder(held, { retentionDays: 30, maxBytes: 1e6 });
+    for (let id = 0; id < 30; id++) stopping.store.putChange({ ...change(`stop-${id}`), outcome: "prepared" }, []);
+    holder.exec("BEGIN IMMEDIATE");
+    for (let id = 0; id < 30; id++) stopping.settled(`stop-${id}`, "committed");
+    const stop = performance.now();
+    stopping.close();
+    assert.ok(performance.now() - stop < 400, `closing took ${performance.now() - stop} ms`);
+    holder.exec("ROLLBACK");
     holder.close();
 
     // Another server left this file: go on in the same new one.
