@@ -1,5 +1,5 @@
 // Undo through the public tools, on a disposable vault: `node scripts/test-undo.mjs [section...]`.
-// Sections: edit, create, delete, move, redo, cuts, list. Each one starts its own server, so they can run apart.
+// Without a name, every section runs. Each one starts its own server, so they can run apart.
 import { startServer, UndoVault } from "./test-support/undo-vault.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";

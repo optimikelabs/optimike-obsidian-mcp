@@ -1,0 +1,83 @@
+# Annuler un changement
+
+Un agent peut défaire un changement fait par ce serveur : une modification, une création, une suppression, un renommage ou un déplacement. L’ancien texte revient à l’octet près, et une annulation n’écrase jamais ce qui a été écrit depuis.
+
+Cela ne touche ni à l’historique d’Obsidian (Ctrl+Z) ni à la récupération de fichiers.
+
+## Les trois outils
+
+| Outil | Ce qu’il fait |
+| --- | --- |
+| `obsidian_undo_status` | Sans `planRef` : les changements récents faits par ce serveur, du plus récent au plus ancien, et si chacun peut être annulé. Avec `planRef` : où en est cette annulation, étape par étape. Lecture seule. |
+| `obsidian_undo_plan` | Montre ce que ferait l’annulation, étape par étape. N’écrit rien. Prend le `planRef` du changement, ou un `changeRef` de la liste. |
+| `obsidian_undo_apply` | Exécute l’annulation prévisualisée. Si elle s’arrête ou si la réponse se perd, rappeler avec les mêmes arguments : une étape finie n’est jamais refaite. |
+
+Un aperçu reste valable 24 heures. Chaque étape passe par les mêmes opérations gouvernées qu’une écriture ordinaire, avec les mêmes contrôles et les mêmes reçus.
+
+Une annulation est aussi un changement. Pour rétablir ce qui a été annulé, annuler l’annulation : donner sa référence (`redoRef`) comme `changeRef`.
+
+La liste marque par `thisConnection` les changements faits par la connexion qui demande. Quand plusieurs changements correspondent à la demande, l’agent reçoit la consigne de demander à la personne. Un appelant dont l’identité n’est pas vérifiée n’a pas cette marque.
+
+## Ce qui revient
+
+| Changement | Son annulation |
+| --- | --- |
+| Modification (`obsidian_text_patch_*`, `obsidian_frontmatter_patch_*`, `obsidian_note_replace_*`, `bases_rows_patch_*`) | L’ancien texte, exactement. |
+| Création (`obsidian_note_create_*`) | La note part à la corbeille choisie dans Obsidian. Les liens vers elle ne mèneront plus nulle part ; l’aperçu donne les notes concernées. |
+| Suppression (`obsidian_note_delete_*`) | La note est réécrite à sa place avec son texte exact. Les dates du fichier sont nouvelles, et la copie reste dans la corbeille. |
+| Renommage ou déplacement (`obsidian_note_move_*`) | La note retourne à sa place. Les notes dont Obsidian avait réécrit les liens retrouvent leur ancien texte exact, si seule la forme des liens y a changé depuis. Sinon leur texte est gardé, avec les liens réparés par Obsidian. |
+
+Non couverts : les tâches, les fichiers Base (vues, filtres, formules), les Canvas, les pièces jointes, les lots de tags et les outils directs (`obsidian_update_note`, `obsidian_delete_note`, etc.). Ces écritures apparaissent quand même dans la liste, marquées impossibles à annuler, pour que « annule ce que tu viens de faire » ne vise jamais un changement plus ancien.
+
+## Quand il refuse
+
+Un aperçu refusé n’écrit rien.
+
+| Raison | Sens |
+| --- | --- |
+| `undo_note_changed` | La note a changé depuis. `laterChanges` nomme les changements suivants faits par ce serveur ; les annuler d’abord. |
+| `undo_path_taken` | Une autre note occupe le chemin d’origine. |
+| `undo_note_missing` | La note n’est plus là où le changement l’avait laissée. |
+| `undo_folder_missing` | Le dossier d’origine n’existe plus. Le recréer, puis refaire l’aperçu. |
+| `undo_permission_missing` | Un réglage est coupé ; la réponse le nomme. |
+| `undo_text_expired` | L’ancien texte a été effacé (âge ou taille). |
+| `undo_note_too_large` | La note supprimée dépassait 2 Mio : son texte n’a pas été gardé. |
+| `undo_not_recorded` | L’outil n’est pas couvert, ou le changement date d’avant cette fonction. |
+| `undo_origin_uncertain` | On ne sait pas si le changement a été écrit. Lire d’abord son propre état. |
+| `undo_already_undone` | Déjà annulé, en tout ou en partie. `redoRef` permet de le rétablir. |
+| `undo_requires_obsidian` | Obsidian ne répond pas. La liste marche quand même. |
+| `undo_bridge_update_required` | Rendre une note supprimée demande un Atomic Write Bridge plus récent. |
+
+Les dates tenues à jour par un plugin de dates pris en charge ne comptent pas comme un changement. Une note sans date de création s’annule comme les autres.
+
+Une annulation coupée par un arrêt brutal peut attendre jusqu’à 30 secondes avant de reprendre. Elle ne reprend que si plus rien de la première tentative ne peut arriver dans le coffre. Quand ce n’est pas prouvable, l’étape reste `uncertain`, et rien n’est annoncé comme fait.
+
+## Autorisations
+
+Une annulation demande les autorisations de ce qu’elle fait :
+
+| Pour annuler | Réglage d’Atomic Write Bridge |
+| --- | --- |
+| Une modification | **Autoriser les écritures atomiques** |
+| Une création | **Autoriser les suppressions gouvernées de notes** |
+| Une suppression | **Autoriser la création exclusive de notes** |
+| Un renommage ou un déplacement | **Autoriser les déplacements natifs gouvernés** et **Autoriser les écritures atomiques** |
+
+Déplacer, supprimer ou rendre une note demande aussi `MCP_WRITE_MODE=full`. Si le coffre a des consignes de dossier (`AGENTS.md`), elles doivent avoir été lues pour chaque note touchée, comme pour toute écriture.
+
+## Où sont gardés les anciens textes
+
+Avant chaque écriture couverte, le serveur garde le texte qui va être remplacé. S’il ne peut pas (disque plein, fichier tenu par un autre programme), l’écriture est refusée avec `undo_capture_failed` et rien ne change dans le coffre. La suppression d’une note de plus de 2 Mio continue, et son reçu dit qu’elle ne pourra pas être annulée.
+
+| Réglage | Défaut | Effet |
+| --- | --- | --- |
+| `MCP_OBSIDIAN_UNDO_RETENTION_DAYS` | `30` | Jours pendant lesquels un ancien texte est gardé. `0` n’en garde aucun, efface ceux déjà gardés et retire les trois outils. |
+| `MCP_OBSIDIAN_UNDO_MAX_MB` | `200` | Taille maximale des textes gardés. Les plus anciens partent d’abord. |
+
+Les textes vivent dans un fichier SQLite, hors du coffre, à côté du journal des opérations : `obsidian-undo-….sqlite`, dans `%LOCALAPPDATA%\optimike-obsidian-mcp` sous Windows ou `~/.local/state/optimike-obsidian-mcp` ailleurs. Avec un `MCP_OBSIDIAN_NOTE_REPLACE_JOURNAL_PATH` personnalisé, le fichier prend ce nom suivi de `-undo`. Plusieurs serveurs qui partagent un journal partagent ce fichier.
+
+Ils sont compressés, **pas chiffrés** : qui peut lire ce fichier peut lire l’ancienne version de vos notes, y compris d’une note supprimée. Le garder sur cette machine, hors des dossiers synchronisés et des sauvegardes partagées. Pour tout effacer, mettre la durée à `0` et redémarrer le serveur.
+
+## Où c’est disponible
+
+Avec Obsidian ouvert (`live`, ou `hybrid` quand son API répond), dans les profils `standard`, `authoring`, `operational` et `full`. Les modes headless ne gardent aucun ancien texte et ne proposent pas ces outils.

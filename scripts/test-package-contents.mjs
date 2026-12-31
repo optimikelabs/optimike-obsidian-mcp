@@ -30,6 +30,8 @@ const requiredFiles = [
   "scripts/test-asset-surface.mjs",
   "docs/native-note-move-m3.md",
   "docs/governed-note-delete.md",
+  "docs/undo.md",
+  "docs/undo.fr.md",
   "docs/audit-followups-20261027.md",
   "scripts/list-foreign-journals.mjs",
   "scripts/notify-save-journal-alerts.mjs",

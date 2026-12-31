@@ -1,0 +1,83 @@
+# Undoing a change
+
+An agent can revert one change it made through this server: an edit, a creation, a deletion, or a rename or move. The previous text comes back byte for byte, and undoing never overwrites something written since.
+
+This does not touch Obsidian's own history (Ctrl+Z) or File Recovery.
+
+## The three tools
+
+| Tool | What it does |
+| --- | --- |
+| `obsidian_undo_status` | Without `planRef`: the recent changes made through this server, newest first, and whether each one can be undone. With `planRef`: where that undo stands, step by step. Read-only. |
+| `obsidian_undo_plan` | Shows what the undo would do, step by step. Writes nothing. Takes the `planRef` of the change, or a `changeRef` from the list. |
+| `obsidian_undo_apply` | Carries out the previewed undo. If it stops or the reply is lost, call it again with the same arguments: finished steps are never repeated. |
+
+A preview stays valid for 24 hours. Every step goes through the same governed operations as an ordinary write, with the same checks and the same receipts.
+
+An undo is a change too. To bring the change back (redo), undo the undo: pass its reference (`redoRef`) as `changeRef`.
+
+The list marks with `thisConnection` the changes made by the connection that asks. When several changes fit the request, the agent is told to ask the person. A caller whose identity is not verified has no such mark.
+
+## What comes back
+
+| Change | Undoing it |
+| --- | --- |
+| Edit (`obsidian_text_patch_*`, `obsidian_frontmatter_patch_*`, `obsidian_note_replace_*`, `bases_rows_patch_*`) | The previous text, exactly. |
+| Creation (`obsidian_note_create_*`) | The note goes to the trash chosen in Obsidian. Links to it will break; the preview lists the notes concerned. |
+| Deletion (`obsidian_note_delete_*`) | The note is written again at its path with its exact text. Its file dates are new, and the copy in the trash stays there. |
+| Rename or move (`obsidian_note_move_*`) | The note goes back to its path. The notes whose links Obsidian had rewritten get their exact previous text back, as long as only link forms changed in them since. Otherwise their own text is kept, with the links repaired by Obsidian. |
+
+Not covered: tasks, Base files (views, filters, formulas), Canvas files, attachments, tag batches, and the direct tools (`obsidian_update_note`, `obsidian_delete_note` and the like). These writes still appear in the list, marked as impossible to undo, so that "undo what you just did" never points at an older change.
+
+## When it refuses
+
+A refused preview writes nothing.
+
+| Reason | Meaning |
+| --- | --- |
+| `undo_note_changed` | The note changed since. `laterChanges` names the later changes made through this server; undo those first. |
+| `undo_path_taken` | Another note uses the original path. |
+| `undo_note_missing` | The note is no longer where the change left it. |
+| `undo_folder_missing` | The original folder is gone. Create it again, then preview again. |
+| `undo_permission_missing` | A setting is off; the answer names it. |
+| `undo_text_expired` | The previous text was erased (age or size limit). |
+| `undo_note_too_large` | The deleted note was over 2 MiB: its text was not kept. |
+| `undo_not_recorded` | The tool is not covered, or the change predates this feature. |
+| `undo_origin_uncertain` | It is not known whether the change was written. Read its own status first. |
+| `undo_already_undone` | Already undone, wholly or in part. `redoRef` brings it back. |
+| `undo_requires_obsidian` | Obsidian does not answer. The list still works. |
+| `undo_bridge_update_required` | Giving a deleted note back needs a newer Atomic Write Bridge. |
+
+Dates kept up to date by a supported date plugin do not count as a change. A note without a creation date can be undone like any other.
+
+An undo interrupted by a crash can wait up to 30 seconds before it resumes. It resumes only when nothing from the first attempt can still reach the vault. When that cannot be proven, the step stays `uncertain`, and nothing is announced as done.
+
+## Permissions
+
+Undoing uses the permissions of what it does:
+
+| To undo | Atomic Write Bridge setting |
+| --- | --- |
+| An edit | **Allow note edits** |
+| A creation | **Allow note deletion** |
+| A deletion | **Allow note creation** |
+| A rename or move | **Allow note moves and renames** and **Allow note edits** |
+
+Moving, deleting and giving back a note also need `MCP_WRITE_MODE=full`. If the vault has folder instructions (`AGENTS.md`), they must have been read for every note the undo touches, as for any other write.
+
+## Where the previous texts are kept
+
+Before each covered write, the server keeps the text about to be replaced. If it cannot (full disk, file held by another program), the write is refused with `undo_capture_failed` and nothing changes in the vault. A deletion of a note over 2 MiB goes on, and its receipt says that it cannot be undone.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `MCP_OBSIDIAN_UNDO_RETENTION_DAYS` | `30` | Days a previous text is kept. `0` keeps none, erases those already kept and removes the three tools. |
+| `MCP_OBSIDIAN_UNDO_MAX_MB` | `200` | Size limit of the kept texts. The oldest are erased first. |
+
+The texts live in one SQLite file, outside the vault, next to the operation journal: `obsidian-undo-….sqlite`, in `%LOCALAPPDATA%\optimike-obsidian-mcp` on Windows or `~/.local/state/optimike-obsidian-mcp` elsewhere. With a custom `MCP_OBSIDIAN_NOTE_REPLACE_JOURNAL_PATH`, the file takes that name followed by `-undo`. Several servers sharing one journal share this file.
+
+They are compressed, **not encrypted**: whoever can read this file can read the previous version of your notes, including a deleted one. Keep it on this machine, out of synchronized folders and shared backups. To erase everything, set the retention to `0` and restart the server.
+
+## Where it is available
+
+With Obsidian open (`live`, or `hybrid` while its API answers), in the `standard`, `authoring`, `operational` and `full` profiles. Headless modes keep no previous text and do not offer these tools.

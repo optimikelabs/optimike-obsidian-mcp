@@ -1,6 +1,6 @@
 // A disposable vault behind the REST routes the governed note tools use, and an MCP server over it.
 // Links follow Obsidian's rule: rewriting on rename uses the format chosen by `linkFormat`.
-import "./isolated-state.mjs";
+import "../test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import http from "node:http";
