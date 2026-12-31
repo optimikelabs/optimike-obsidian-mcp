@@ -245,6 +245,35 @@ test("consent, update with other plugins, broken versions, rollback and removal"
     assert.equal(allowed(), false);
     fs.writeFileSync(switches, before);
   });
+  await t.test("one single switch left on is said open, never \"cannot change it\", and its name is not among the closed ones", async () => {
+    const switches = path.join(plugins, WRITE, "data.json");
+    const before = fs.readFileSync(switches);
+    const kept = state();
+    const file = path.join(env.LOCALAPPDATA, NAME, "install", "install.json");
+    const ALL = [
+      ["allowWrites", "edit", "editing", "Allow note edits", "Autoriser les écritures atomiques"],
+      ["allowNoteCreates", "create", "creating", "Allow note creation", "Autoriser la création exclusive de notes"],
+      ["allowNativeMoves", "move", "moving", "Allow note moves and renames", "Autoriser les déplacements natifs gouvernés"],
+    ];
+    for (const [key, verb, noun, ...labels] of ALL) {
+      fs.writeFileSync(switches, JSON.stringify({ [key]: true }));
+      const outcome = await run(first, "setup");
+      expect(outcome, "INSTALLED", 0);
+      const line = /^NEXT: .*$/mu.exec(outcome.stdout)[0];
+      assert.doesNotMatch(outcome.stdout, /cannot change it|writing is turned off/iu, key);
+      const others = ALL.filter(([other]) => other !== key);
+      assert.ok(line.includes(`The AI can now ${verb} notes in this vault. Still closed: ${others.map(([, , closed]) => closed).join(" and ")} notes.`), line);
+      for (const [, , , ...closed] of others) for (const label of closed) assert.ok(line.includes(`"${label}"`), label);
+      for (const label of labels) assert.ok(!line.includes(label), label);
+      assert.ok(outcome.stdout.includes(ALL.map(([, , name]) => `${name} ${name === noun ? "on" : "off"}`).join(", ")), outcome.stdout);
+      assert.deepEqual(JSON.parse(fs.readFileSync(switches, "utf8")), { [key]: true });
+    }
+    // Guarded: the server itself refuses to move, so this switch alone opens nothing.
+    fs.writeFileSync(file, JSON.stringify({ ...kept, writeMode: "guarded" }));
+    assert.match((await run(first, "setup")).stdout, /^NEXT: .*cannot change it/mu);
+    fs.writeFileSync(file, JSON.stringify(kept));
+    fs.writeFileSync(switches, before);
+  });
 
   await t.test("an old server held by an open application stops the update before any plugin changes, and blames no version", async (t) => {
     const install = path.join(env.LOCALAPPDATA, NAME, "install");
@@ -327,7 +356,7 @@ test("consent, update with other plugins, broken versions, rollback and removal"
         const outcome = await run(cli, command);
         expect(outcome, result, 0);
         assert.equal(state().writeMode, mode, command);
-        if (command === "setup") assert.match(outcome.stdout, mode === "guarded" ? /Moving and deleting stay forbidden/u : /can read this vault and cannot change it/u);
+        if (command === "setup") assert.match(outcome.stdout, mode === "guarded" ? /can now edit and create notes in this vault\. This installation does not let the AI move notes\..*--writes on/u : /can read this vault and cannot change it/u);
       }
     }
     assert.equal(app.asked, before);

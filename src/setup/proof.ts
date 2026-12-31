@@ -4,7 +4,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { stopBackend } from "./backend.js";
-import { vaultAllowsWrites, WRITE_BRIDGE } from "./consent.js";
+import { switchPositions, vaultAllowsWrites, WRITE_BRIDGE } from "./consent.js";
 import { pluginStatus } from "./obsidian.js";
 import { launcherPath } from "./paths.js";
 import { enabledPlugins, readBundle } from "./plugins.js";
@@ -100,7 +100,7 @@ export async function prove(state: InstallState, writeNote: boolean, seconds = 4
 
     if (state.writeMode !== "readonly" && !vaultAllowsWrites(state.vault)) {
       // Their choice, made in the settings of the plugin: neither a failure nor ours to change.
-      proofs.push("writing is turned off in Obsidian, and stays off");
+      proofs.push(`the settings of the plugin in Obsidian stay as they are: ${switchPositions(state.vault)} (no note creation was tried)`);
     } else if (state.writeMode !== "readonly") {
       const exists = fs.existsSync(path.join(state.vault, FIRST_NOTE));
       const idempotencyKey = `setup-${randomUUID()}`;

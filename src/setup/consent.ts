@@ -11,9 +11,11 @@ import { readWriteRequest, REVIEW_WRITE_REQUEST_COMMAND, WRITE_REQUEST_LIFETIME_
 export const WRITE_BRIDGE = "obsidian-atomic-write-bridge";
 export const WRITE_SWITCHES = ["allowWrites", "allowNoteCreates"];
 export const writeBridgeSettings = (vault: string): string => path.join(pluginDirectory(vault, WRITE_BRIDGE), "data.json");
-/** What the person opens in Obsidian, never this installer; with the words of the settings screen. Not deletion: no installed tool offers it. */
-export const PERSON_SWITCHES = [
-  { key: "allowNativeMoves", change: "moving", english: "Allow note moves and renames", french: "Autoriser les déplacements natifs gouvernés" },
+/** What each switch opens, with the words of the settings screen. Not deletion: no installed tool offers it. */
+const CHANGES = [
+  { key: "allowWrites", verb: "edit", noun: "editing", english: "Allow note edits", french: "Autoriser les écritures atomiques" },
+  { key: "allowNoteCreates", verb: "create", noun: "creating", english: "Allow note creation", french: "Autoriser la création exclusive de notes" },
+  { key: "allowNativeMoves", verb: "move", noun: "moving", english: "Allow note moves and renames", french: "Autoriser les déplacements natifs gouvernés" },
 ] as const;
 const requestFile = (vault: string): string => path.join(pluginDirectory(vault, WRITE_BRIDGE), writeRequestFile(vault));
 
@@ -33,14 +35,29 @@ export const vaultAllowsWrites = (vault: string): boolean => {
   return WRITE_SWITCHES.every((key) => current[key] === true);
 };
 
-/** One line for the end of the installation: what the AI may do now, what stays closed, and where to open it. */
-export function whatIsOpen(vault: string): string {
-  const current = switches(vault, PERSON_SWITCHES.map(({ key }) => key));
-  const open = PERSON_SWITCHES.filter(({ key }) => current[key] === true).map(({ change }) => change);
-  const closed = PERSON_SWITCHES.filter(({ key }) => current[key] !== true);
-  const names = (language: "english" | "french"): string => closed.map((item) => `"${item[language]}"`).join(", ");
-  return `The AI can now edit and create notes in this vault${open.length > 0 ? `; ${open.join(" and ")} notes was already open in Obsidian` : ""}.` +
-    (closed.length === 0 ? "" : ` Still closed: ${closed.map(({ change }) => change).join(" and ")} notes. Only the user opens this, in Obsidian: Settings → Community plugins → Optimike Atomic Write Bridge → ${names("english")} (in French: Paramètres → Modules complémentaires → Optimike Atomic Write Bridge → ${names("french")}).`) +
+const list = (words: string[]): string => words.join(", ").replace(/, (?=[^,]*$)/u, " and ");
+
+/** The settings of the plugin, one by one. */
+export function switchPositions(vault: string): string {
+  const current = switches(vault, CHANGES.map(({ key }) => key));
+  return CHANGES.map(({ key, noun }) => `${noun} ${current[key] === true ? "on" : "off"}`).join(", ");
+}
+
+/** For the end of the installation, when the server may write: what the AI can do now, what stays closed, and where to open it. */
+export function whatIsOpen(vault: string, writeMode: "guarded" | "full"): string {
+  const current = switches(vault, CHANGES.map(({ key }) => key));
+  // A guarded server refuses to move notes, whatever this switch says.
+  const byServer = CHANGES.filter(({ key }) => writeMode === "guarded" && key === "allowNativeMoves");
+  const decided = CHANGES.filter((change) => !byServer.includes(change));
+  const open = decided.filter(({ key }) => current[key] === true);
+  const closed = decided.filter(({ key }) => current[key] !== true);
+  if (open.length === 0) {
+    return "Writing is turned off in the settings of the plugin in Obsidian: the AI can read this vault and cannot change it. Only the user turns it on again.";
+  }
+  const names = (language: "english" | "french"): string => closed.map((change) => `"${change[language]}"`).join(", ");
+  return `The AI can now ${list(open.map(({ verb }) => verb))} notes in this vault.` +
+    (closed.length === 0 ? "" : ` Still closed: ${list(closed.map(({ noun }) => noun))} notes. Only the user opens this, in Obsidian: Settings → Community plugins → Optimike Atomic Write Bridge → ${names("english")} (in French: Paramètres → Modules complémentaires → Optimike Atomic Write Bridge → ${names("french")}).`) +
+    (byServer.length === 0 ? "" : " This installation does not let the AI move notes. If the user wants to decide this in Obsidian: npx -y optimike-obsidian-mcp@latest setup --writes on. Obsidian then asks them again.") +
     " This installation does not delete the user's notes.";
 }
 

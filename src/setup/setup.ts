@@ -279,11 +279,7 @@ export async function setup(options: SetupOptions): Promise<number> {
         ? "Writing was not allowed in Obsidian: the AI can read this vault and cannot change it. Respect this answer: do not ask again, and do not turn writing on another way."
         : next.writeMode === "readonly"
         ? "The AI can read this vault and cannot change it. If the user wants note edits and creation later: npx -y optimike-obsidian-mcp@latest setup --writes on. Obsidian then asks them."
-        : !vaultAllowsWrites(chosen.path)
-        ? "Writing is turned off in the settings of the plugin in Obsidian: the AI can read this vault and cannot change it. Only the user turns it on again."
-        : next.writeMode === "guarded"
-        ? "The AI can edit and create notes in this vault. Moving and deleting stay forbidden. If the user wants to decide this in Obsidian: npx -y optimike-obsidian-mcp@latest setup --writes on. Obsidian then asks them again."
-        : whatIsOpen(chosen.path)),
+        : whatIsOpen(chosen.path, next.writeMode)),
   );
   return EXIT.done;
 }
