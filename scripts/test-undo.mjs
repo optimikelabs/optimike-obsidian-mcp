@@ -793,6 +793,29 @@ sections.review = async () => {
   steal(null);
   assert.equal((await t.apply(plan)).state, "done");
 
+  // "Undo that", said twice: the only candidate left is the undo itself, and undoing it brings the mistake back.
+  const alone = await startServer(t.vault, { name: `${t.name}-alone` });
+  t.reset({ "Note.md": "ancien\n" });
+  const mistake = await alone.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") });
+  assert.equal((await alone.call("obsidian_undo_status", {})).nextAction, "obsidian_undo_plan");
+  const taken = await alone.call("obsidian_undo_plan", { changeRef: mistake.planRef, idempotencyKey: "seul" });
+  assert.equal((await alone.call("obsidian_undo_apply", { planRef: taken.planRef, idempotencyKey: "seul" })).state, "done");
+  const repeated = await alone.call("obsidian_undo_status", {});
+  assert.equal(repeated.nextAction, "ask_person");
+  // "Put it back": asked by the person, the same list gives the undo to undo, and so does the answer of the undo itself.
+  const [top, original] = repeated.changes;
+  assert.deepEqual([top.kind, top.undoOf, top.undo.state, original.undoneBy], ["undo", mistake.planRef, "kept", top.changeRef], JSON.stringify(repeated));
+  assert.equal(top.changeRef, taken.planRef);
+  // The original reference, taken by mistake, leads to the undo that can still be undone.
+  assert.equal((await alone.call("obsidian_undo_plan", { changeRef: mistake.planRef, idempotencyKey: "origine" })).error.details.redoRef, top.changeRef);
+  const back = await alone.call("obsidian_undo_plan", { changeRef: top.changeRef, idempotencyKey: "remets" });
+  assert.equal((await alone.call("obsidian_undo_apply", { planRef: back.planRef, idempotencyKey: "remets" })).state, "done");
+  assert.equal(t.vault.notes.get("Note.md"), "nouveau\n");
+  const { tools } = await alone.client.listTools(), told = (name) => tools.find((tool) => tool.name === name).description;
+  assert.match(told("obsidian_undo_status"), /never just take the first.*kind undo/su);
+  assert.match(told("obsidian_undo_plan"), /redo.*that undo's planRef/su);
+  await alone.close();
+
   // The list: one candidate on the page, others beyond it; then a single change, which cannot be undone.
   assert.equal((await t.server.call("obsidian_undo_status", { limit: 1 })).nextAction, "ask_person");
   const fresh = await startServer(t.vault, { name: t.name });

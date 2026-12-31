@@ -14,7 +14,9 @@ This does not touch Obsidian's own history (Ctrl+Z) or File Recovery.
 
 A preview stays valid for 24 hours. Every step goes through the same governed operations as an ordinary write, with the same checks and the same receipts.
 
-An undo is a change too. To bring the change back (redo), undo the undo: pass its reference (`redoRef`) as `changeRef`.
+An undo is a change too. To bring the change back (redo), undo the undo: pass its reference as `changeRef` (the `planRef` of the undo, `redoRef` in a refusal, or the `changeRef` of the change of kind `undo` in the list).
+
+“Undo that” said twice does not bring the mistake back: once the only change left is an undo, the list answers `ask_person` instead of proposing it. An agent that always takes the first change of the list would go round in circles.
 
 The list marks with `thisConnection` the changes made by the connection that asks. When several changes fit the request, the agent is told to ask the person. A caller whose identity is not verified has no such mark.
 

@@ -30,7 +30,7 @@ async function run(toolName: string, operation: () => unknown) {
 export function registerUndoTools(server: McpServer, undo: UndoService | undefined): void {
   if (!undo) return;
   server.registerTool("obsidian_undo_plan", {
-    description: "Preview reverting one change made through this server: an edit, creation, rename/move or deletion, or a whole batch or earlier undo. Writes nothing. Refuses if the note changed since. Take changeRef from the change's planRef, or from obsidian_undo_status without arguments.",
+    description: "Preview reverting one change made through this server: edit, creation, rename/move, deletion or whole batch. Writes nothing. Refuses if the note changed since. changeRef: the change's planRef, or from obsidian_undo_status without arguments. To put a change back (redo), pass that undo's planRef.",
     inputSchema: mcpSchema(Plan.shape), annotations: GOVERNED_PLAN_TOOL_ANNOTATIONS,
   }, (params) => run("obsidian_undo_plan", () => { const input = Plan.parse(params); return undo.plan(input.changeRef, input.idempotencyKey); }));
   server.registerTool("obsidian_undo_apply", {
@@ -38,7 +38,7 @@ export function registerUndoTools(server: McpServer, undo: UndoService | undefin
     inputSchema: mcpSchema(Apply.shape), annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
   }, (params) => run("obsidian_undo_apply", () => { const input = Apply.parse(params); return undo.apply(input.planRef, input.idempotencyKey); }));
   server.registerTool("obsidian_undo_status", {
-    description: "Without planRef: recent changes made through this server, newest first, and whether each can be undone; thisConnection marks yours. If several fit the request, ask the person. With planRef: state of that undo, step by step. Read-only.",
+    description: "Without planRef: recent changes made through this server, newest first; thisConnection marks yours. If several fit the request, ask the person, never just take the first: after an undo it is that undo (kind undo), and undoing it brings the change back. Do that only to redo. With planRef: that undo, step by step.",
     inputSchema: mcpSchema(Status.shape), annotations: READ_ONLY_TOOL_ANNOTATIONS,
   }, (params) => run("obsidian_undo_status", () => {
     const { planRef, ...filter } = Status.parse(params);
