@@ -25,7 +25,8 @@ const output = async (command: string, args: string[], env = process.env): Promi
 };
 const powershell = (script: string): Promise<string> =>
   output(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
-    "-NoProfile", "-NonInteractive", "-Command", script,
+    // By default its output loses the accents of a path, and our own server is no longer recognized.
+    "-NoProfile", "-NonInteractive", "-Command", `try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; ${script}`,
   ]);
 
 async function commandLine(pid: number): Promise<string> {

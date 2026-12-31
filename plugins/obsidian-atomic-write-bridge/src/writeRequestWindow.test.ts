@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { readWriteRequest, WRITE_REQUEST_LIFETIME_MS, writeRequest } from "../../../src/setup/writeRequest.js";
+import { readWriteRequest, WRITE_REQUEST_LIFETIME_MS, writeRequest, writeRequestFile } from "../../../src/setup/writeRequest.js";
 import { createWriteRequestWindow } from "./writeRequestWindow.js";
 
 /** A vault with a request file, and a window that records what the person sees. */
@@ -181,6 +181,11 @@ test("with the write settings already on, the person is asked all the same, and 
   button("Keep read-only").click();
   await settled();
   assert.deepEqual([state.on, state.allowed, left()?.answer], [true, 0, "refused"]);
+});
+
+test("a drive that refuses the real path of the vault does not break the list of commands", (t) => {
+  const { vault } = fixture(t);
+  assert.match(writeRequestFile(path.join(vault, "unreachable")), /^write-request-[0-9a-f]{16}\.json$/u);
 });
 
 test("the answer given on another computer, or to an older request, is not this one's", (t) => {

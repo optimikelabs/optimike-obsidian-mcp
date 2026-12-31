@@ -29,8 +29,17 @@ export const vaultAllowsWrites = (vault: string): boolean => {
   return WRITE_SWITCHES.every((key) => current[key] === true);
 };
 
+/** Removes our request, also under the name it had before this computer was renamed; those of other computers stay. */
 export function withdrawWriteRequest(record: VaultRecord): void {
   fs.rmSync(requestFile(record.path), { force: true });
+  const directory = pluginDirectory(record.path, WRITE_BRIDGE);
+  const id = record.writeRequest?.id;
+  if (id && fs.existsSync(directory)) {
+    for (const name of fs.readdirSync(directory).filter((entry) => /^write-request-[0-9a-f]{16}\.json$/u.test(entry))) {
+      const file = path.join(directory, name);
+      if (readIfPresent(file)?.includes(`"${id}"`)) fs.rmSync(file, { force: true });
+    }
+  }
   delete record.writeRequest;
 }
 
@@ -50,7 +59,10 @@ export async function askInObsidian(record: VaultRecord, seconds: number, save: 
     const asked = record.writeRequest;
     if (!vaultAllowsWrites(vault)) record.writesBefore ??= switches(vault);
     // The same question put back keeps its identifier: an answer being given stays valid.
-    if (!asked || Date.now() - asked.askedAt >= WRITE_REQUEST_LIFETIME_MS) record.writeRequest = { id: randomUUID(), askedAt: Date.now() };
+    if (!asked || Date.now() - asked.askedAt >= WRITE_REQUEST_LIFETIME_MS) {
+      withdrawWriteRequest(record);
+      record.writeRequest = { id: randomUUID(), askedAt: Date.now() };
+    }
     save();
     writeAtomic(file, writeRequest(record.writeRequest!.id, vault, record.writeRequest!.askedAt));
   };

@@ -272,6 +272,24 @@ test("consent, update with other plugins, broken versions, rollback and removal"
     assert.deepEqual([state().current.version, state().previous.version, pluginVersion(), app.running[WRITE]], ["1.0.0", "1.1.0", "1.0.0", "1.0.0"]);
     assert.equal(app.asked, asked, "neither an update nor a rollback asks to write again");
   });
+  const requests = () => fs.readdirSync(path.join(plugins, WRITE)).filter((name) => name.startsWith("write-request"));
+  await t.test("a question left open is withdrawn by --writes off, even after this computer was renamed, and by a rollback", async () => {
+    app.answer = undefined;
+    const pending = async () => {
+      expect(await run(first, "setup", "--writes", "off"), "INSTALLED", 0);
+      expect(await run(first, "setup", "--writes", "on"), "WAITING_FOR_WRITE_ANSWER", 3);
+      assert.equal(requests().length, 2, "ours, and the one of another computer");
+    };
+    await pending();
+    fs.renameSync(app.request(), path.join(plugins, WRITE, "write-request-fedcba9876543210.json"));
+    expect(await run(first, "setup", "--writes", "off"), "INSTALLED", 0);
+    assert.deepEqual(requests(), [FOREIGN]);
+    await pending();
+    for (const version of ["1.1.0", "1.0.0"]) {
+      expect(await run(first, "rollback"), "ROLLED_BACK", 0);
+      assert.deepEqual([state().current.version, requests(), state().vaults[0].writeRequest, state().writeMode], [version, [FOREIGN], undefined, "readonly"]);
+    }
+  });
   await t.test("--writes off needs no answer, and removal gives every file back", async () => {
     expect(await run(first, "setup", "--writes", "off"), "INSTALLED", 0);
     assert.deepEqual([allowed(), state().writeMode], [false, "readonly"]);

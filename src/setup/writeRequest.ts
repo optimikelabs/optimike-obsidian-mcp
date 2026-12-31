@@ -16,9 +16,15 @@ export type WriteRequest = { id: string; answer?: WriteAnswer };
 
 /** Names this vault on this computer, so that a request synced or copied elsewhere is void. */
 export function writeRequestPlace(vault: string): string {
-  const real = fs.realpathSync.native(vault);
-  // Two Macs or Linux machines often share their name and their paths; Windows names each computer apart.
-  const folder = process.platform === "win32" ? "" : `\0${fs.statSync(real).ino}`;
+  let real = path.resolve(vault);
+  let folder = "";
+  try {
+    real = fs.realpathSync.native(vault);
+    // Two Macs or Linux machines often share their name and their paths; Windows names each computer apart.
+    if (process.platform !== "win32") folder = `\0${fs.statSync(real).ino}`;
+  } catch {
+    // Some virtual and network drives refuse this. Obsidian asks for this name each time it lists its commands: never throw.
+  }
   return createHash("sha256").update(`${os.hostname()}\0${process.platform === "linux" ? real : real.toLowerCase()}${folder}`).digest("hex");
 }
 

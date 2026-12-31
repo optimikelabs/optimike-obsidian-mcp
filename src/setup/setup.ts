@@ -428,6 +428,8 @@ export async function rollback(options: SetupOptions): Promise<number> {
     report.result("DRY_RUN", "Nothing was changed.");
     return EXIT.done;
   }
+  // The other version may not know this question: it would stay in the vault for nobody.
+  for (const record of state.vaults) withdrawWriteRequest(record);
   if (state.pendingUpdate) await recoverInterruptedUpdate(state, report, options.waitSeconds);
   else {
     await waitForVault(state.vault, options.waitSeconds, report);
