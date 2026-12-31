@@ -150,7 +150,7 @@ test("reading the open vault folder gives exactly what a search through Obsidian
     { query: "zyglomètre", modified_since: "2023-11-16", modified_until: "2023-11-18" },
     { query: "zyglomètre", caseSensitive: true }, { query: "zyglom.tre\\b", useRegex: true },
     { query: "^zyglo", useRegex: true, searchInPath: "Accents" }, { query: "alpha bravo" }, { query: "ΟΔΟΣ" }, { query: "μ" },
-    { query: "caf\uFFFD" }, { query: "é" }, { query: "introuvable" }, { query: "un\r\nzyglo" },
+    { query: "caf\uFFFD" }, { query: "é" }, { query: "introuvable" }, { query: "un\r\nzyglo" }, { query: "été" },
   ]) {
     bridge = true;
     const direct = await search(params);

@@ -46,8 +46,9 @@ const decoder = new TextDecoder();
  * matches characters made of bytes above 0x7f.
  */
 function byteFilter(text: string): RegExp {
-  return new RegExp(text.replace(/[^\x00-\x7f]+|[.*+?^${}()|[\]\\]/gu, (part) =>
-    part.charCodeAt(0) > 0x7f ? "[\\x80-\\xff]+" : "\\" + part), flags.replace("g", ""));
+  // One byte is enough at either end. A leading "+" would try every start of a long run without ASCII.
+  return new RegExp(text.replace(/[^\x00-\x7f]+|[.*+?^${}()|[\]\\]/gu, (part, offset: number) => part.charCodeAt(0) <= 0x7f ? "\\" + part
+    : offset === 0 || offset + part.length === text.length ? "[\\x80-\\xff]" : "[\\x80-\\xff]+"), flags.replace("g", ""));
 }
 // Several words: Obsidian proposes notes that hold them all, wherever they are.
 const severalWords = words !== undefined && words.length !== 1;
