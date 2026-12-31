@@ -64,7 +64,7 @@ async function installed(t, writeMode, extraEnv = {}) {
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
   const ai = await connect(new StdioClientTransport({ command: process.execPath, args: [launcher], env, stderr: "ignore" }));
-  return { ai, seen, home, launcher, env, direct: (address) => connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${backendPort}${address}`))) };
+  return { ai, seen, home, launcher, connect, env, direct: (address) => connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${backendPort}${address}`))) };
 }
 
 test("stopping a server that an AI application is using: never called stopped while it lives, and the application goes on", async (t) => {
@@ -108,6 +108,24 @@ test("the list follows the standard profile of the installed version: a tool add
       return url.endsWith("/toolSurfaceRegistry.js") ? { ...loaded, source: String(loaded.source).replace(/("obsidian_manage_tags",\\s*)"metadata\\.direct\\.tags"/u, '$1"metadata.direct.frontmatter"') } : loaded; } });`);
   const { ai } = await installed(t, "guarded", { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` });
   assert.ok((await names(ai)).includes("obsidian_manage_tags"));
+});
+
+test("an installed server offers exactly the standard tools of an ordinary live server: a new condition in the profile cannot hide one", async (t) => {
+  const { ai, connect, env, home, launcher } = await installed(t, "full");
+  const port = await freePort();
+  const record = path.join(home, "ordinary.json");
+  const { vault } = JSON.parse(fs.readFileSync(path.join(path.dirname(launcher), "install.json"), "utf8"));
+  const rest = JSON.parse(fs.readFileSync(path.join(vault, ".obsidian", "plugins", "obsidian-local-rest-api", "data.json"), "utf8"));
+  const ordinary = await connect(new StdioClientTransport({ command: process.execPath, args: [path.join(root, "dist", "stdio-proxy.js"), "--tool-profile", "standard"], cwd: home, stderr: "ignore", env: {
+    ...env, OBSIDIAN_VAULT: vault, OBSIDIAN_RUNTIME_MODE: "live", OBSIDIAN_BASE_URL: `http://127.0.0.1:${rest.insecurePort}`, OBSIDIAN_API_KEY: rest.apiKey, OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(home, "ordinary.sqlite"),
+    MCP_WRITE_MODE: "full", MCP_HTTP_PORT: String(port), MCP_BACKEND_PID_FILE: record, MCP_PROXY_START_TIMEOUT_MS: "120000" } }));
+  const [expected, offered] = [await names(ordinary), await names(ai)];
+  await ordinary.close();
+  const { pid } = JSON.parse(fs.readFileSync(record, "utf8"));
+  process.kill(pid);
+  for (let count = 0; count < 100; count += 1) { try { process.kill(pid, 0); } catch { break; } await new Promise((resolve) => setTimeout(resolve, 100)); }
+  assert.ok(expected.length > 20);
+  assert.deepEqual(offered, expected);
 });
 
 test("a move refused by its switch: the AI reads the setting, in English and French, where it is, and that the note did not move", async (t) => {
