@@ -18,6 +18,7 @@ import {
   NOTE_NAME_REASON_CODES, checkNoteName, isNoteNameHint, isNoteNameReasonCode,
 } from "../../services/noteNameRules.js";
 import { NATIVE_MOVE_PUBLIC_REASON_CODES, isNativeMoveHint, isPlainVaultPath } from "../../services/nativeNoteMoveRefusals.js";
+import { insteadOfTool } from "../../mcp-server/deniedFoldersGate.js";
 import { refusalGuidance } from "../../services/refusalGuidance.js";
 import { isDatePreparationCheck } from "../../services/datePreparationProvenance.js";
 import {
@@ -359,6 +360,11 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "headless_publication_create_only",
   "hidden_path_write_refused",
   "read_only_file",
+  "denied_folder",
+  "denied_folder_missing",
+  "denied_folders_tool_off",
+  "denied_folders_template_code",
+  "denied_folders_mismatch",
   "headless_recovery_database_blocked",
   "headless_markdown_invalid_path",
   "headless_create_target_exists",
@@ -929,6 +935,16 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
     return "Direct write tools refuse hidden vault paths (a path segment starting with '.'). Retrying will not change the result.";
   if (reasonCode === "read_only_file")
     return "The vault owner protected this file: it can be read, but not changed, created, moved, renamed or deleted here. Nothing was written. Do not retry, and do not try another tool or path: if it must change, ask the vault owner.";
+  if (reasonCode === "denied_folder")
+    return "The vault owner closed one or more folders to AI access. This request targets such a folder, or cannot be answered without it. Do not look for another route.";
+  if (reasonCode === "denied_folder_missing")
+    return "A folder listed in OBSIDIAN_DENIED_FOLDERS was renamed, moved or deleted. Vault access stays closed until the owner corrects the setting and restarts the server, or restores the folder.";
+  if (reasonCode === "denied_folders_tool_off")
+    return "This tool is turned off because the vault owner closed one or more folders to AI access, and its answer cannot be separated from them.";
+  if (reasonCode === "denied_folders_template_code")
+    return "Nothing was written: the text holds <%, the start of a Templater command. While the vault owner closes folders to AI access, tools do not write code that a plugin of Obsidian could run on the closed notes.";
+  if (reasonCode === "denied_folders_mismatch")
+    return "This client closes vault folders with OBSIDIAN_DENIED_FOLDERS, but the shared server does not close the same ones. Nothing was sent to it. The owner must give both the same setting, then restart the server.";
   if (reasonCode === "headless_publication_create_only")
     return "Headless publication only allows the configured Markdown note families in configured agent directories.";
   if (reasonCode === "headless_markdown_invalid_path")
@@ -1595,6 +1611,7 @@ export function publicMcpToolErrorPayload(
     retryable: publicDetails.retryable,
     mutationMayHaveApplied: publicDetails.mutationMayHaveApplied,
   });
+  const instead = reasonCode === "denied_folders_tool_off" ? ` ${insteadOfTool(options.toolName)}` : "";
   return {
     ok: false,
     requestId:
@@ -1603,9 +1620,9 @@ export function publicMcpToolErrorPayload(
         : undefined,
     error: {
       code,
-      message: guidance.nextAction === "retry"
+      message: (guidance.nextAction === "retry"
         ? publicErrorMessage(code, reasonCode, publicDetails.retryable)
-        : publicErrorMessage(code, reasonCode, publicDetails.retryable).replace(/\bRetry later\./u, "Follow nextAction."),
+        : publicErrorMessage(code, reasonCode, publicDetails.retryable).replace(/\bRetry later\./u, "Follow nextAction.")) + instead,
       details: { ...publicDetails, ...(indexFreshness && { indexFreshness }), ...guidance },
     },
   };

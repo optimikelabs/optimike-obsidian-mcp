@@ -141,6 +141,8 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: npm run test:note-links
       - if: env.RUN_SUITE == 'true'
+        run: npm run test:denied-folders
+      - if: env.RUN_SUITE == 'true'
         run: npm run test:format-validation
       - if: env.RUN_SUITE == 'true'
         run: npm run test:native-note-move

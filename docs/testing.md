@@ -133,6 +133,7 @@ own locked install, e.g. `npm --prefix plugins/obsidian-operon-bridge ci`.
 | Operon | `npm run check:operon` |
 | Atomic write / Bases Bridge | `npm run check:atomic-write` / `npm run check:bases-bridge` |
 | Governed family | Relevant `npm run test:governed-frontmatter`, `npm run test:governed-base`, `npm run test:governed-canvas` or `npm run test:governed-text-patch` |
+| Folders closed to AI access, or any new tool | `npm run test:denied-folders` |
 | Tool surface / model routing | `npm run test:profiles` and `npm run test:tool-routing` |
 
 For a focused server script importing `dist/`, run `npm run build` first; use the

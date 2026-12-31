@@ -41,6 +41,8 @@ import { requestLogMetadata } from "./requestLogMetadata.js";
 import { obsidianConnectionReason } from "../obsidianConnectionRefusals.js";
 import { encodeVaultPath } from "../../utils/obsidian/obsidianApiUtils.js";
 import { assertVisibleVaultWritePath } from "../hiddenVaultPath.js";
+import { deniedFolders } from "../deniedFolders.js";
+import { guardObsidianRequest } from "../deniedFoldersRest.js";
 import {
   ApiStatusResponse, // Import PatchOptions type
   AtomicWriteCasRequest,
@@ -191,6 +193,15 @@ export class ObsidianRestApiService {
     });
   }
 
+  /** Every method of this service goes through the denied folders guard. */
+  private _request<T = any>(
+    requestConfig: AxiosRequestConfig,
+    context: RequestContext,
+    operationName: string,
+  ): Promise<T> {
+    return guardObsidianRequest<T>(requestConfig, request => this.sendRequest(request, context, operationName));
+  }
+
   /**
    * Private helper to make requests and handle common errors.
    * @param config - Axios request configuration.
@@ -199,7 +210,7 @@ export class ObsidianRestApiService {
    * @returns The response data.
    * @throws {McpError} If the request fails.
    */
-  private async _request<T = any>(
+  private async sendRequest<T = any>(
     requestConfig: AxiosRequestConfig,
     context: RequestContext,
     operationName: string,
@@ -806,6 +817,7 @@ export class ObsidianRestApiService {
     filePath: string,
     options: { maxBytes: number; signal?: AbortSignal; timeoutMs?: number },
   ): Promise<{ status: "ok"; body: unknown } | { status: "not_found" } | { status: "too_large" }> {
+    deniedFolders().assertAllowed(filePath);
     try {
       const response = await this.axiosInstance.request<unknown>({
         method: "GET",

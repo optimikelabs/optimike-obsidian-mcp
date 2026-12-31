@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { deniedFolderRefusal, deniedFolders } from "../deniedFolders.js";
 import type { OperationProof } from "./contract.js";
 import { diskFullRefusal, isDiskFull } from "./diskFull.js";
 import type {
@@ -108,6 +109,16 @@ export type ObsidianNoteReplacePlan = {
    * and `nextContent` / `afterSha256` are the bytes it published, copied from its journal at commit. */
   headlessDates?: import("./headlessMarkdownPlanner.js").HeadlessAppliedDates;
 };
+
+/** The file of a plan, and the notes its sealed proof names: a move seals the notes it rewrites. */
+function isDeniedPlan(plan: ObsidianNoteReplacePlan): boolean {
+  if (!deniedFolders().active) return false;
+  const names = (value: unknown, key: string): boolean => typeof value === "string"
+    ? /^(?:path|.*Path|affectedPaths)$/u.test(key) && value !== "" && deniedFolders().denies(value)
+    : Array.isArray(value) ? value.some(item => names(item, key))
+      : !!value && typeof value === "object" && Object.entries(value).some(([name, item]) => names(item, name));
+  return names(plan.path, "path") || names(plan.projection, "projection");
+}
 
 export class ObsidianNoteReplaceConcurrencyError extends Error {
   constructor() {
@@ -627,6 +638,20 @@ export class ObsidianNoteReplaceJournal {
     return winner;
   }
 
+  /** A plan sealed before its folder was denied is neither shown nor applied: no lifecycle step can load it. */
+  private openPlan(row: { payload_json: string } | undefined): ObsidianNoteReplacePlan | undefined {
+    if (!row) return undefined;
+    const plan = JSON.parse(row.payload_json) as ObsidianNoteReplacePlan;
+    if (isDeniedPlan(plan)) throw deniedFolderRefusal();
+    return plan;
+  }
+
+  private isDeniedOperation(operationId: string): boolean {
+    const row = this.db.prepare("SELECT payload_json FROM obsidian_note_replace_plans WHERE operation_id = ?")
+      .get(operationId) as { payload_json: string } | undefined;
+    return row !== undefined && isDeniedPlan(JSON.parse(row.payload_json) as ObsidianNoteReplacePlan);
+  }
+
   get(operationId: string): ObsidianNoteReplacePlan | undefined {
     this.settleStopped(operationId);
     this.maybeMarkInterruptedPlans();
@@ -636,9 +661,7 @@ export class ObsidianNoteReplaceJournal {
         "SELECT payload_json FROM obsidian_note_replace_plans WHERE operation_id = ?",
       )
       .get(operationId) as { payload_json: string } | undefined;
-    return row
-      ? (JSON.parse(row.payload_json) as ObsidianNoteReplacePlan)
-      : undefined;
+    return this.openPlan(row);
   }
 
   getByIdempotencyKey(key: string): ObsidianNoteReplacePlan | undefined {
@@ -649,9 +672,7 @@ export class ObsidianNoteReplaceJournal {
         "SELECT payload_json FROM obsidian_note_replace_plans WHERE idempotency_key = ?",
       )
       .get(key) as { payload_json: string } | undefined;
-    return row
-      ? (JSON.parse(row.payload_json) as ObsidianNoteReplacePlan)
-      : undefined;
+    return this.openPlan(row);
   }
 
   /**
@@ -660,6 +681,24 @@ export class ObsidianNoteReplaceJournal {
    * interrupted work, purge retention, or checkpoint the journal.
    */
   listPendingOperationRows(
+    input: PendingOperationRowsInput,
+  ): PendingOperationRowsPage {
+    if (!deniedFolders().active) return this.readPendingOperationRows(input);
+    // Read on past the plans of denied folders, so that no short page tells they exist.
+    const rows: PendingOperationRow[] = [];
+    let after = input.after;
+    for (;;) {
+      const page = this.readPendingOperationRows({ ...input, after });
+      rows.push(...page.rows.filter(row => !this.isDeniedOperation(row.operationId)));
+      if (!page.hasMore || rows.length > input.limit) {
+        return { rows: rows.slice(0, input.limit), hasMore: rows.length > input.limit };
+      }
+      const last = page.rows.at(-1)!;
+      after = { updatedAt: last.updatedAt, operationKind: last.operationKind, operationId: last.operationId };
+    }
+  }
+
+  private readPendingOperationRows(
     input: PendingOperationRowsInput,
   ): PendingOperationRowsPage {
     this.assertOpen();
@@ -766,7 +805,8 @@ export class ObsidianNoteReplaceJournal {
         operationId: row.operation_id,
         status: row.status as UnsettledOperation["status"],
         updatedAt: row.updated_at,
-      }));
+      }))
+      .filter((row) => !deniedFolders().active || !this.isDeniedOperation(row.operationId));
   }
 
   transition(

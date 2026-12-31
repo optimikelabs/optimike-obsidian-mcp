@@ -12,6 +12,7 @@ import fs from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import { config } from "../../../config/index.js";
+import { deniedFolders } from "../../deniedFolders.js";
 import {
   createVaultExclusionMatcher,
   isVaultPathExcluded,
@@ -630,6 +631,8 @@ export class VaultCacheService {
     try {
       return await this.serializeCacheWrite(
         async (): Promise<CacheUpdateResult> => {
+          // A denied folder that cannot be found closes every path: that is no reason to forget notes.
+          deniedFolders().assertLocated();
           if (isVaultPathExcluded(normalizedPath, this.vaultExclusionMatcher)) {
             this.deleteRow(normalizedPath);
             this.scheduleLinkRefresh(false, normalizedPath);
@@ -873,7 +876,10 @@ export class VaultCacheService {
           this.refreshRequested = false;
           this.forceRefreshRequested = false;
           try {
-            await this.serializeCacheWrite(() => this.performRefresh(force));
+            await this.serializeCacheWrite(async () => {
+              deniedFolders().assertLocated();
+              await this.performRefresh(force);
+            });
           } catch {
             this.markFreshnessUncertain();
           }

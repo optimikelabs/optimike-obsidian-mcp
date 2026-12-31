@@ -95,6 +95,8 @@ import {
   type RateLimitDecision,
   resolveClientAddress,
 } from "./httpProtection.js";
+import { deniedFolders } from "../../services/deniedFolders.js";
+import { DENIED_FOLDERS_STATEMENT_PATH } from "../../services/deniedFoldersPeer.js";
 import { StartupFailure } from "../../utils/internal/startupFailure.js";
 import {
   activeHttpUserAgent,
@@ -878,6 +880,13 @@ export async function startHttpTransport(
   app.use("/statusz", authenticatedIdentityRateLimitMiddleware);
   app.use("/statusz", requiredScopesMiddleware);
   app.get("/statusz", observability.statusHandler);
+
+  // Read by the stdio proxy before it answers for this server. Digests only,
+  // and outside the caller's quota: the question is the proxy's, not the agent's.
+  app.use(DENIED_FOLDERS_STATEMENT_PATH, preAuthRateLimitMiddleware);
+  app.use(DENIED_FOLDERS_STATEMENT_PATH, authMiddleware);
+  app.use(DENIED_FOLDERS_STATEMENT_PATH, requiredScopesMiddleware);
+  app.get(DENIED_FOLDERS_STATEMENT_PATH, (c) => c.json({ statement: deniedFolders().statement ?? null }));
 
   app.use(MCP_ENDPOINT_PATH, preAuthRateLimitMiddleware);
   app.use(externalHandoffEndpoint, preAuthRateLimitMiddleware);

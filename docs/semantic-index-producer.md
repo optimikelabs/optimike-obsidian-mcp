@@ -24,7 +24,8 @@ endpoint and sends note text in cleartext.
 
 The CLI scans UTF-8 Markdown without modifying it. It applies the MCP server's
 default vault exclusions and the patterns in the producer process's
-`OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, in addition to the CLI and Smart
+`OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, and skips the folders of its
+`OBSIDIAN_DENIED_FOLDERS` ([closed folders](denied-folders.md)), in addition to the CLI and Smart
 Connections exclusions. Hidden files and directories
 (names beginning with a dot) are skipped. Repeat `--exclude-path` for exact,
 case-sensitive vault-relative file or directory paths, using forward slashes.
