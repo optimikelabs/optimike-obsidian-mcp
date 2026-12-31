@@ -51,8 +51,14 @@ const PRACTICE_NOTES: Record<string, string> = {
 };
 export const practiceVaultPath = (): string => path.join(os.homedir(), "Optimike Practice Vault");
 
+/** A folder that was there before us is somebody's vault, whatever its name: writing needs a click there. */
+function practiceVault(state: InstallState | undefined): { path: string; practice: boolean } {
+  const vault = practiceVaultPath();
+  return { path: vault, practice: !fs.existsSync(vault) || (state?.vaults.some((known) => known.practice && obsidian.samePath(known.path, vault)) ?? false) };
+}
+
 async function chooseVault(options: SetupOptions, state: InstallState | undefined): Promise<{ path: string; practice: boolean }> {
-  if (options.practice) return { path: practiceVaultPath(), practice: true };
+  if (options.practice) return practiceVault(state);
   const known = obsidian.knownVaults();
   const listed = known.map((vault, index) => `  ${index + 1}. ${vault.path}`).join("\n");
   let wanted = options.vault;
@@ -62,7 +68,7 @@ async function chooseVault(options: SetupOptions, state: InstallState | undefine
     const prompt = createInterface({ input: process.stdin, output: process.stdout });
     wanted = (await prompt.question("Which one? ")).trim();
     prompt.close();
-    if (/^p$/iu.test(wanted)) return { path: practiceVaultPath(), practice: true };
+    if (/^p$/iu.test(wanted)) return practiceVault(state);
   }
   if (!wanted) {
     throw new SetupStop(
@@ -166,8 +172,10 @@ export async function setup(options: SetupOptions): Promise<number> {
 
   const sameVault = state !== undefined && obsidian.samePath(state.vault, chosen.path);
   const writes = options.writes ?? (sameVault ? undefined : chosen.practice ? "on" : "off");
-  // In a real vault this option only asks: the person allows it in Obsidian, once.
-  const mustAsk = options.writes === "on" && !chosen.practice && !vaultAllowsWrites(chosen.path);
+  // In a real vault this option only asks: the person allows it in Obsidian, once per installation.
+  // Switches already on are not their answer: the vault may be copied, synced or set by hand.
+  const alreadyWrites = sameVault && state!.writeMode === "guarded" && vaultAllowsWrites(chosen.path);
+  const mustAsk = options.writes === "on" && !chosen.practice && !alreadyWrites;
   const writeMode = writes === undefined ? state!.writeMode : writes === "on" && !mustAsk ? "guarded" : "readonly";
 
   report.title("2. Server");
@@ -246,11 +254,14 @@ export async function setup(options: SetupOptions): Promise<number> {
   let refused = false;
   if (mustAsk) {
     refused = (await askInObsidian(record, options.waitSeconds, save)) === "refused";
+    if (!refused) next.writeMode = "guarded";
+    // Saved before the request goes: a run cut here does not ask again.
+    save();
+    withdrawWriteRequest(record);
+    save();
     if (refused) report.note("The user kept this vault read-only");
     else {
       report.ok("The user allowed writing in Obsidian");
-      next.writeMode = "guarded";
-      writeState(next);
       await stopBackend(next.backendPort);
     }
   } else if (options.writes === "on" && record.writeRequest) {
@@ -268,6 +279,8 @@ export async function setup(options: SetupOptions): Promise<number> {
         ? "Writing was not allowed in Obsidian: the AI can read this vault and cannot change it. Respect this answer: do not ask again, and do not turn writing on another way."
         : next.writeMode === "readonly"
         ? "The AI can read this vault and cannot change it. If the user wants note edits and creation later: npx -y optimike-obsidian-mcp@latest setup --writes on. Obsidian then asks them."
+        : !vaultAllowsWrites(chosen.path)
+        ? "Writing is turned off in the settings of the plugin in Obsidian: the AI can read this vault and cannot change it. Only the user turns it on again."
         : "The AI can create and edit notes in this vault. Moving and deleting notes stay forbidden."),
   );
   return EXIT.done;

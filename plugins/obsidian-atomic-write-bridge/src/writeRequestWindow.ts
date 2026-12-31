@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import type { Modal } from "obsidian";
-import { readWriteRequest } from "../../../src/setup/writeRequest.js";
+import { readWriteRequest, writeRequest, type WriteAnswer } from "../../../src/setup/writeRequest.js";
 
 type Host = {
-  file: string;
+  /** Read each time: its name follows the name of the computer. */
+  readonly file: string;
   vault: string;
   allowed: () => boolean;
-  /** Turns on the two switches of the settings screen and saves them. */
+  /** Turns on the two switches of the settings screen and saves them; throws when they are not saved. */
   allow: () => Promise<void>;
   window: () => Modal;
   notice: (text: string) => void;
@@ -14,41 +15,51 @@ type Host = {
 };
 
 /**
- * Shows a pending `setup --writes on` to the person. Only a click on "Allow"
- * turns writing on; every other end leaves the vault read-only.
+ * Shows a pending `setup --writes on` to the person, and leaves their answer in
+ * place of the request. Only a click on "Allow" turns writing on.
  */
 export function createWriteRequestWindow(host: Host) {
   let shown: { modal: Modal; id: string } | null = null;
-  const forget = (): void => fs.rmSync(host.file, { force: true });
+  const waiting = (): string | undefined => {
+    const request = readWriteRequest(host.file, host.vault);
+    return request && !request.answer ? request.id : undefined;
+  };
 
-  const answer = async (allow: boolean): Promise<void> => {
+  const answer = async (choice: WriteAnswer): Promise<void> => {
     const asked = shown;
     if (!asked) return;
     shown = null;
     asked.modal.close();
+    // Withdrawn, replaced or expired while the window was open.
+    if (waiting() !== asked.id) {
+      if (choice === "allowed") host.notice(host.text(
+        "This request is no longer valid, so nothing changes. Ask your AI to run the command again.",
+        "Cette demande n’est plus valable : rien ne change. Demandez à votre IA de relancer la commande.",
+      ));
+      return;
+    }
     try {
-      if (!allow) return;
-      // Withdrawn, replaced or expired while the window was open.
-      if (readWriteRequest(host.file, host.vault) !== asked.id) {
-        host.notice(host.text(
-          "This request is no longer valid, so the vault stays read-only. Ask your AI to run the command again.",
-          "Cette demande n’est plus valable : le coffre reste en lecture seule. Demandez à votre IA de relancer la commande.",
-        ));
-        return;
-      }
-      await host.allow();
-    } finally {
-      // Last: the installer reads the switches once the request is gone.
-      forget();
+      if (choice === "allowed") await host.allow();
+      // Last: the installer believes this answer, not the switches.
+      fs.writeFileSync(host.file, writeRequest(asked.id, host.vault, Date.now(), choice));
+    } catch {
+      // No answer was left: the installer goes on waiting, or asks again.
+      host.notice(host.text(
+        "Your answer could not be saved, so your AI is not allowed to write. Check the free space and the rights of the vault folder, then ask your AI to run the command again.",
+        "Votre réponse n’a pas pu être enregistrée : votre IA n’est pas autorisée à écrire. Vérifiez l’espace libre et les droits du dossier du coffre, puis demandez à votre IA de relancer la commande.",
+      ));
     }
   };
 
   return {
-    pending: (): boolean => fs.existsSync(host.file),
+    pending: (): boolean => waiting() !== undefined,
     review(): void {
-      if (!fs.existsSync(host.file)) return;
-      const id = readWriteRequest(host.file, host.vault);
-      if (!id || host.allowed()) return forget();
+      const id = waiting();
+      if (!id) {
+        // Damaged or too old: void for good. An answer stays until the installer reads it.
+        if (!readWriteRequest(host.file, host.vault)) fs.rmSync(host.file, { force: true });
+        return;
+      }
       if (shown) {
         shown.id = id;
         return;
@@ -58,23 +69,30 @@ export function createWriteRequestWindow(host: Host) {
       const t = host.text;
       modal.titleEl.setText(t("Let your AI write in this vault?", "Laisser votre IA écrire dans ce coffre ?"));
       modal.contentEl.createEl("p", { text: t(
-        "If you allow it, your AI can change and create notes in this vault. Moving and deleting notes stay off.",
-        "Si vous l’autorisez, votre IA pourra modifier et créer des notes dans ce coffre. Déplacer et supprimer des notes reste interdit.",
+        "If you allow it, your AI can change and create notes in this vault. This does not allow it to move or delete notes.",
+        "Si vous l’autorisez, votre IA pourra modifier et créer des notes dans ce coffre. Cela ne lui permet ni de déplacer ni de supprimer des notes.",
+      ) });
+      if (host.allowed()) modal.contentEl.createEl("p", { text: t(
+        "The write settings of this vault are already on, but this installation is still read-only. If you keep it that way, nothing changes.",
+        "Les réglages d’écriture de ce coffre sont déjà activés, mais cette installation est encore en lecture seule. Si vous la gardez ainsi, rien ne change.",
       ) });
       modal.contentEl.createEl("p", { text: t(
-        "Allow it only if you asked for it. You can change your mind in the settings of Optimike Atomic Write Bridge.",
-        "Autorisez seulement si vous l’avez demandé. Vous pourrez changer d’avis dans les réglages d’Optimike Atomic Write Bridge.",
+        "Allow it only if you asked for it. You can stop it at any time in the settings of Optimike Atomic Write Bridge.",
+        "Autorisez seulement si vous l’avez demandé. Vous pourrez l’arrêter à tout moment dans les réglages d’Optimike Atomic Write Bridge.",
       ) });
       const buttons = modal.contentEl.createDiv({ cls: "modal-button-container" });
-      const allow = buttons.createEl("button", { text: t("Allow", "Autoriser") });
+      // Read-only first: someone typing Tab, then Enter, does not allow anything.
       const refuse = buttons.createEl("button", { text: t("Keep read-only", "Garder la lecture seule") });
-      allow.addEventListener("click", () => void answer(true));
-      refuse.addEventListener("click", () => void answer(false));
+      const allow = buttons.createEl("button", { text: t("Allow", "Autoriser") });
+      refuse.addEventListener("click", () => void answer("refused"));
+      allow.addEventListener("click", () => void answer("allowed"));
       // Escape, the cross and a click outside are a refusal too.
-      modal.onClose = () => void answer(false);
+      modal.onClose = () => void answer("refused");
+      // The window may open while the person types, and Obsidian focuses the first element that
+      // accepts it: the text, where Enter and Space do nothing. Tab then reaches the buttons.
+      modal.contentEl.tabIndex = 0;
       modal.open();
-      // The window may open while the person types: Enter must not allow anything.
-      refuse.focus();
+      modal.contentEl.focus();
     },
     /** The plugin stops: nobody answered, so the request stays for its next start. */
     dispose(): void {

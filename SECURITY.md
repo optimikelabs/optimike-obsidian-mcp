@@ -252,10 +252,22 @@ before every possible P0 effect.
 
 `setup --writes on` does not turn writing on in a real vault. It leaves a request in the
 folder of the Atomic Write Bridge, and the plugin asks the person in an Obsidian window:
-**Allow** or **Keep read-only**. Only that click turns on the two switches `allowWrites`
-and `allowNoteCreates`. The server stays in `readonly` until then. Closing the window is
-a refusal. The request carries no permission: damaged, older than 30 minutes, or copied
-from another vault or computer, it is dropped and the vault stays read-only.
+**Allow** or **Keep read-only**. A click on **Allow** turns on the two switches
+`allowWrites` and `allowNoteCreates`, and the plugin records the answer with the
+identifier of the request. The installer keeps that identifier outside the vault, and
+moves the server from `readonly` to `guarded` only for the answer to its own request.
+Closing the window is a refusal.
+
+- **Switches that are already on are not an answer.** In a copied or synced vault, or one
+  set by hand, `--writes on` asks all the same, and a refusal leaves the switches as they
+  were and the server in `readonly`.
+- **A request belongs to one vault on one computer.** Damaged, older than 30 minutes, or
+  made elsewhere, it opens no question. The answer given on another computer is ignored.
+- **A request that disappears is not a refusal.** The installer asks again once, then
+  stops, and the server stays in `readonly`.
+- **Once allowed, it is not asked again.** `setup` and `update` keep `guarded`, until
+  `--writes off`, a change of vault, or `--writes on` after the switches were turned off
+  in Obsidian.
 
 - **What this protects.** An AI that a trapped page, note or file convinces to run
   `--writes on` cannot turn writing on through this command: a person still has to accept

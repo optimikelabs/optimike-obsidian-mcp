@@ -320,3 +320,15 @@ test("a port held on every address is not free, and Homebrew's node@22 gets its 
   assert.equal(outcome.free, false);
   if (process.platform !== "win32") assert.equal(outcome.node, path.join(fs.realpathSync(home), "opt", "node@22", "bin", "node"));
 });
+
+test("our own server is recognized under an accented path without a UTF-8 locale", async (t) => {
+  const { env } = profile(t);
+  for (const name of ["LANG", "LC_ALL", "LC_CTYPE"]) delete env[name];
+  const taken = inProfile(env, `
+    const { spawn } = await import("node:child_process"); const { once } = await import("node:events");
+    fs.mkdirSync(paths.installRoot(), { recursive: true });
+    fs.writeFileSync(paths.serverEntryPath(), 'import net from "node:net"; const s = net.createServer().listen(0, "127.0.0.1", () => console.log(s.address().port));');
+    const ours = spawn(process.execPath, [paths.serverEntryPath()], { stdio: ["ignore", "pipe", "ignore"] });
+    try { return await backend.portTakenByAnother(Number(String((await once(ours.stdout, "data"))[0]))); } finally { ours.kill(); }`);
+  assert.equal(taken, false);
+});

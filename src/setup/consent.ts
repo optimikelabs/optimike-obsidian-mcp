@@ -6,12 +6,12 @@ import { pluginDirectory } from "./localRest.js";
 import { runCommand } from "./obsidian.js";
 import { EXIT, SetupStop } from "./report.js";
 import type { VaultRecord } from "./state.js";
-import { readWriteRequest, REVIEW_WRITE_REQUEST_COMMAND, WRITE_REQUEST_FILE, WRITE_REQUEST_LIFETIME_MS, writeRequest } from "./writeRequest.js";
+import { readWriteRequest, REVIEW_WRITE_REQUEST_COMMAND, WRITE_REQUEST_LIFETIME_MS, writeRequest, writeRequestFile, type WriteAnswer } from "./writeRequest.js";
 
 export const WRITE_BRIDGE = "obsidian-atomic-write-bridge";
 export const WRITE_SWITCHES = ["allowWrites", "allowNoteCreates"];
 export const writeBridgeSettings = (vault: string): string => path.join(pluginDirectory(vault, WRITE_BRIDGE), "data.json");
-const requestFile = (vault: string): string => path.join(pluginDirectory(vault, WRITE_BRIDGE), WRITE_REQUEST_FILE);
+const requestFile = (vault: string): string => path.join(pluginDirectory(vault, WRITE_BRIDGE), writeRequestFile(vault));
 
 function switches(vault: string): Record<string, unknown> {
   try {
@@ -23,7 +23,7 @@ function switches(vault: string): Record<string, unknown> {
   }
 }
 
-/** What the person has decided in Obsidian, by the window or by the settings screen. */
+/** The switches of the plugin. They say what it accepts now, not who turned them on: they may be copied or synced. */
 export const vaultAllowsWrites = (vault: string): boolean => {
   const current = switches(vault);
   return WRITE_SWITCHES.every((key) => current[key] === true);
@@ -34,33 +34,57 @@ export function withdrawWriteRequest(record: VaultRecord): void {
   delete record.writeRequest;
 }
 
-/** Has the plugin ask the person. Nothing here can turn writing on. */
-export async function askInObsidian(record: VaultRecord, seconds: number, save: () => void): Promise<"allowed" | "refused"> {
+/** How long a request must be missing: a sync tool or a plugin may be rewriting the file. */
+const LOST_AFTER_MS = 1000;
+
+/**
+ * Has the plugin ask the person, and returns what they answered to this very request.
+ * A request that disappears is not an answer: it is put back once, then the run stops.
+ * Nothing here can turn writing on. The caller saves the answer, then withdraws the request.
+ */
+export async function askInObsidian(record: VaultRecord, seconds: number, save: () => void): Promise<WriteAnswer> {
   const vault = record.path;
   const file = requestFile(vault);
   const deadline = Date.now() + seconds * 1000;
-  const settle = (answer: "allowed" | "refused"): "allowed" | "refused" => {
-    withdrawWriteRequest(record);
+  const ask = (): void => {
+    const asked = record.writeRequest;
+    if (!vaultAllowsWrites(vault)) record.writesBefore ??= switches(vault);
+    // The same question put back keeps its identifier: an answer being given stays valid.
+    if (!asked || Date.now() - asked.askedAt >= WRITE_REQUEST_LIFETIME_MS) record.writeRequest = { id: randomUUID(), askedAt: Date.now() };
     save();
-    return answer;
+    writeAtomic(file, writeRequest(record.writeRequest!.id, vault, record.writeRequest!.askedAt));
   };
-  const asked = record.writeRequest;
-  const recent = asked !== undefined && Date.now() - asked.askedAt < WRITE_REQUEST_LIFETIME_MS;
-  // Without a recent request of ours still waiting or just answered, ask anew.
-  if (!recent || (fs.existsSync(file) && readWriteRequest(file, vault) !== asked.id)) {
-    record.writesBefore ??= switches(vault);
-    record.writeRequest = { id: randomUUID(), askedAt: Date.now() };
-    save();
-    writeAtomic(file, writeRequest(record.writeRequest.id, vault, record.writeRequest.askedAt));
-  }
-  await runCommand(vault, `${WRITE_BRIDGE}:${REVIEW_WRITE_REQUEST_COMMAND}`);
-  for (;;) {
-    // The plugin saves the switches first and removes the request last.
-    const answered = !fs.existsSync(file);
-    if (vaultAllowsWrites(vault)) return settle("allowed");
-    if (answered) return settle("refused");
+  let lostAt: number | undefined;
+  for (let questions = 0; ; ) {
+    const found = readWriteRequest(file, vault);
+    const answer = found && found.id === record.writeRequest?.id ? (found.answer ?? "waiting") : undefined;
+    if (answer === "refused") return answer;
+    // Turned off again since that click: the click is void, and only a new one counts.
+    const isVoid = answer === "allowed" && !vaultAllowsWrites(vault);
+    if (answer === "allowed" && !isVoid) return answer;
+    if (answer === "waiting") lostAt = undefined;
+    else lostAt ??= Date.now();
+    const lost = lostAt !== undefined && (questions === 0 || Date.now() - lostAt >= LOST_AFTER_MS);
+    if (lost && questions === 2) break;
+    if (lost) {
+      if (isVoid) delete record.writeRequest;
+      ask();
+      lostAt = undefined;
+    }
+    if (lost || questions === 0) {
+      questions += 1;
+      await runCommand(vault, `${WRITE_BRIDGE}:${REVIEW_WRITE_REQUEST_COMMAND}`);
+    }
     if (Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  if (lostAt !== undefined) {
+    throw new SetupStop(
+      "WAITING_FOR_WRITE_ANSWER",
+      "The server is installed and can only read. The question to the user disappeared from the vault before they answered: this is not a refusal.",
+      "Tell the user that a sync tool or another program may be removing it. Then run the same command again, once: it asks again. If this message comes back, stop and show it to them.",
+      EXIT.needsAction,
+    );
   }
   throw new SetupStop(
     "WAITING_FOR_WRITE_ANSWER",

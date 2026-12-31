@@ -26,7 +26,9 @@ https://github.com/optimikelabs/optimike-obsidian-mcp
   sandboxed (Codex often is), ask for permission to run it outside the sandbox.
 - On Windows, if PowerShell refuses to run `npx.ps1`, type `npx.cmd` instead of `npx`.
 - A run can take two or three minutes and prints little meanwhile. Set the time limit
-  of your terminal tool to five minutes, and wait for the `RESULT:` line.
+  of your terminal tool to five minutes, and wait for the `RESULT:` line. If your tool
+  cannot wait that long, run the command in the background with its output in a temporary
+  file, and read that file until the `RESULT:` line.
 
 ## 0. What the user needs first
 
@@ -79,7 +81,8 @@ npx -y optimike-obsidian-mcp@latest setup --practice
 ```
 
 `--writes on` is only for a user who said yes to question 2. It does not turn writing on:
-it makes Obsidian ask them. The practice vault is writable from the start.
+it makes Obsidian ask them, even in a vault where writing was already on, for example on
+another computer. The practice vault is writable from the start.
 
 Before you run it, tell the user what they will see: Obsidian opens on the vault and may
 ask "Do you trust the author of this vault?". It is their own vault, and the question is
@@ -104,6 +107,9 @@ path is one to three stops, each solved by the user, then the same command again
 | `WAITING_FOR_WRITE_ANSWER` | Installed, and read-only for now. In Obsidian, a window asks "Let your AI write in this vault?" (in French: "Laisser votre IA écrire dans ce coffre ?"). The user chooses **Allow** or **Keep read-only**. Then run the same command again. The question stays valid for 30 minutes; after that, the same command asks again |
 | `INSTALLED_READ_ONLY`      | Done. The user kept the vault read-only: respect it, do not ask again. Go to step 3                                                                                                                                                                                                                                          |
 | `CHOOSE_VAULT`             | Ask which vault, then run again with `--vault` or `--practice`                                                                                                                                                                                                                                                               |
+
+If `WAITING_FOR_WRITE_ANSWER` says that the question disappeared, it is not a refusal: run
+the same command once more. If the message comes back, stop and show it to the user.
 
 ## 3. Tell the user
 
@@ -140,7 +146,8 @@ agreement. No application setting changes.
 ## Change or remove
 
 - Allow writing later, when the user asks for it: `npx -y optimike-obsidian-mcp@latest setup --writes on`.
-  Obsidian asks them once; an update never asks again. Forbid it: the same with `off`,
+  Obsidian asks them once; after **Allow**, `setup` and `update` do not ask again, unless
+  the user turned writing off in the settings of the plugin. Forbid it: the same with `off`,
   without a question.
 - Another vault: `setup --vault "<path>"`. One vault is connected at a time.
 - Remove: `npx -y optimike-obsidian-mcp@latest uninstall`. It removes what setup added
@@ -156,8 +163,9 @@ installed. Read the npm error code:
 - `ENOTFOUND`, `ETIMEDOUT`, `ECONNRESET`, `E403`, `ENOSPC`: network, proxy or full disk.
   Run again once, then ask the user.
 - `EINTEGRITY`: a downloaded file is not the published one. **Stop** and tell the user.
-- Your own terminal tool reached its time limit: run the same command again. It
-  continues where it stopped.
+- Your own terminal tool reached its time limit: run the same command again, in the
+  background as said in the rules. It continues where it stopped. If an `update` is cut
+  twice, run `rollback` instead: it puts the previous version back. Then stop.
 
 Otherwise, run the same command again only where this table says so.
 

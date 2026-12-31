@@ -16,9 +16,9 @@ export async function chooseBackendPort(): Promise<number> {
   throw new SetupStop("NO_FREE_PORT", "No free local port was found between 3110 and 3160.", "Tell the user and stop.");
 }
 
-const output = async (command: string, args: string[]): Promise<string> => {
+const output = async (command: string, args: string[], env = process.env): Promise<string> => {
   try {
-    return (await run(command, args, { windowsHide: true })).stdout.trim();
+    return (await run(command, args, { windowsHide: true, env })).stdout.trim();
   } catch {
     return "";
   }
@@ -31,7 +31,8 @@ const powershell = (script: string): Promise<string> =>
 async function commandLine(pid: number): Promise<string> {
   if (process.platform === "win32") return powershell(`(Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}').CommandLine`);
   if (process.platform === "linux") return readIfPresent(`/proc/${pid}/cmdline`)?.toString("utf8").replaceAll("\0", " ") ?? "";
-  return output("/bin/ps", ["-o", "args=", "-p", String(pid)]);
+  // Without a UTF-8 locale, as in many AI applications, ps rewrites accented letters and hides our own path.
+  return output("/bin/ps", ["-o", "args=", "-p", String(pid)], { ...process.env, LC_ALL: "en_US.UTF-8" });
 }
 
 async function listener(port: number): Promise<number> {

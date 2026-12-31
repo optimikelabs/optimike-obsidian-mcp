@@ -261,11 +261,23 @@ au planning puis avant chaque effet P0 possible.
 
 `setup --writes on` n’active pas l’écriture dans un vrai coffre. La commande dépose une
 demande dans le dossier de l’Atomic Write Bridge, et le plugin pose la question à la
-personne dans une fenêtre d’Obsidian : **Autoriser** ou **Garder la lecture seule**. Seul
-ce clic active les deux réglages `allowWrites` et `allowNoteCreates`. D’ici là, le serveur
-reste en `readonly`. Fermer la fenêtre vaut refus. La demande ne porte aucun accord :
-abîmée, vieille de plus de 30 minutes, ou copiée d’un autre coffre ou d’un autre
-ordinateur, elle est effacée et le coffre reste en lecture seule.
+personne dans une fenêtre d’Obsidian : **Autoriser** ou **Garder la lecture seule**. Un
+clic sur **Autoriser** active les deux réglages `allowWrites` et `allowNoteCreates`, et le
+plugin enregistre la réponse avec l’identifiant de la demande. L’installateur garde cet
+identifiant hors du coffre, et ne fait passer le serveur de `readonly` à `guarded` que
+pour la réponse à sa propre demande. Fermer la fenêtre vaut refus.
+
+- **Des réglages déjà activés ne sont pas une réponse.** Dans un coffre copié, synchronisé
+  ou réglé à la main, `--writes on` pose quand même la question, et un refus laisse les
+  réglages tels qu’ils étaient et le serveur en `readonly`.
+- **Une demande appartient à un coffre sur un ordinateur.** Abîmée, vieille de plus de
+  30 minutes ou faite ailleurs, elle n’ouvre aucune question. La réponse donnée sur un
+  autre ordinateur est ignorée.
+- **Une demande qui disparaît n’est pas un refus.** L’installateur la repose une fois, puis
+  s’arrête, et le serveur reste en `readonly`.
+- **Une fois autorisée, l’écriture n’est plus redemandée.** `setup` et `update` gardent
+  `guarded`, jusqu’à `--writes off`, un changement de coffre, ou `--writes on` après la
+  coupure des réglages dans Obsidian.
 
 - **Ce que cela protège.** Une IA qu’une page, une note ou un fichier piégé pousse à
   lancer `--writes on` ne peut plus activer l’écriture par cette commande : il faut encore

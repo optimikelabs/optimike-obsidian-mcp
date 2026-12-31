@@ -1,5 +1,5 @@
 import { inspectInstructionsRoot, instructionsRootProof } from "../../../src/services/vaultInstructionsRoot.js";
-import { REVIEW_WRITE_REQUEST_COMMAND, WRITE_REQUEST_FILE } from "../../../src/setup/writeRequest.js";
+import { REVIEW_WRITE_REQUEST_COMMAND, writeRequestFile } from "../../../src/setup/writeRequest.js";
 import type { LocalRestApiPublicApi } from "obsidian-local-rest-api";
 import { describeRestRoutes } from "../../shared/restOpenApi";
 import { settingsText } from "../../shared/settingsLanguage";
@@ -429,8 +429,9 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
 
   /** The installer never turns writing on: it leaves a request, and the person answers here. */
   private watchWriteRequests(basePath: string): void {
+    const directory = join(basePath, this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`);
     const requests = createWriteRequestWindow({
-      file: join(basePath, this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`, WRITE_REQUEST_FILE),
+      get file() { return join(directory, writeRequestFile(basePath)); },
       vault: basePath,
       allowed: () => this.allowWrites && this.allowNoteCreates,
       allow: async () => {

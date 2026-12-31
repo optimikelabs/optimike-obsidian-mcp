@@ -19,6 +19,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const NAME = "optimike-obsidian-mcp";
 const WRITE = "obsidian-atomic-write-bridge";
 const BRIDGES = ["optimike-operon-bridge", WRITE, "obsidian-bases-bridge"];
+const OPEN = '{"allowWrites":true,"allowNoteCreates":true}';
+/** What sync or a copied vault brings: another computer's question, answered there. */
+const FOREIGN = "write-request-0123456789abcdef.json";
+const FOREIGN_ANSWER = JSON.stringify({ schemaVersion: 1, id: "theirs", place: "0".repeat(64), askedAt: Date.now(), answer: "allowed" });
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 const json = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const listen = (server) => new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
@@ -79,12 +83,15 @@ async function openObsidian(t, vault) {
       if (fs.existsSync(main) && !fs.readFileSync(main, "utf8").includes("throw")) app.running[id] = json(path.join(plugins, id, "manifest.json")).version;
     }
   };
+  /** The question of this computer; the other names in this folder come from sync. */
+  app.request = () => fs.readdirSync(path.join(plugins, WRITE)).filter((name) => /^write-request.*\.json$/u.test(name) && name !== FOREIGN).map((name) => path.join(plugins, WRITE, name))[0];
+  app.switches = (text) => fs.writeFileSync(path.join(plugins, WRITE, "data.json"), text);
   /** What the plugin does after a click; its window has its own tests. */
   app.click = (choice) => {
-    const file = path.join(plugins, WRITE, "write-request.json");
+    const file = app.request();
     assert.ok(readWriteRequest(file, vault), "the plugin accepts the request of the installer");
-    if (choice === "Allow") fs.writeFileSync(path.join(plugins, WRITE, "data.json"), '{"allowWrites":true,"allowNoteCreates":true}');
-    fs.rmSync(file);
+    if (choice === "Allow") app.switches(OPEN);
+    fs.writeFileSync(file, JSON.stringify({ ...json(file), answer: choice === "Allow" ? "allowed" : "refused" }));
   };
   const server = http.createServer((request, response) => {
     if (Date.now() < app.away) return request.socket.destroy();
@@ -92,7 +99,7 @@ async function openObsidian(t, vault) {
     if (request.headers.authorization !== "Bearer key") return send(200, { authenticated: false });
     if (request.url === "/") return send(200, { authenticated: true });
     if (request.url === "/commands/app:reload/") { app.reloads += 1; app.load(); app.away = Date.now() + 400; }
-    if (request.url === `/commands/${WRITE}:review-write-request/`) { app.asked += 1; if (app.answer) setTimeout(app.click, 200, app.answer); }
+    if (request.url === `/commands/${WRITE}:review-write-request/`) { app.asked += 1; const { answer } = app; if (answer) setTimeout(() => (typeof answer === "string" ? app.click(answer) : answer()), 200); }
     const id = /^\/extensions\/([^/]+)\/(?:atomic\/)?status$/u.exec(request.url)?.[1];
     if (id) return app.running[id] ? send(200, { ok: true, plugin: { id, version: app.running[id] } }) : send(404, {});
     send(204, {});
@@ -148,27 +155,93 @@ test("consent, update with other plugins, broken versions, rollback and removal"
   const state = () => json(path.join(env.LOCALAPPDATA, NAME, "install", "install.json"));
   const allowed = () => { const file = path.join(plugins, WRITE, "data.json"); return fs.existsSync(file) && json(file).allowWrites === true; };
   const pluginVersion = () => /^\/\/ \S+ (\S+)/u.exec(fs.readFileSync(path.join(plugins, WRITE, "main.js"), "utf8"))[1];
-  const request = path.join(plugins, WRITE, "write-request.json");
   const first = publish("1.0.0");
 
+  await t.test("--practice does not open an existing folder of that name to writing", async () => {
+    const link = path.join(home, "Optimike Practice Vault");
+    fs.symlinkSync(vault, link, "junction");
+    expect(await run(first, "setup", "--practice"), "INSTALLED", 0);
+    assert.deepEqual([allowed(), state().writeMode, state().vaults[0].practice], [false, "readonly", false]);
+    expect(await run(first, "uninstall"), "UNINSTALLED", 0);
+    fs.rmSync(link);
+  });
   await t.test("--writes on only asks: without an answer everything stays read-only", async () => {
     expect(await run(first, "setup", "--vault", "1", "--writes", "on"), "WAITING_FOR_WRITE_ANSWER", 3);
-    assert.deepEqual([allowed(), state().writeMode, fs.existsSync(request)], [false, "readonly", true]);
+    assert.deepEqual([allowed(), state().writeMode, app.request() !== undefined], [false, "readonly", true]);
   });
   await t.test("a refusal is reported once, and allows nothing", async () => {
     app.click("Keep read-only");
+    const { asked } = app;
     const outcome = await run(first, "setup", "--writes", "on");
     expect(outcome, "INSTALLED_READ_ONLY", 0);
     assert.match(outcome.stdout, /do not ask again/u);
-    assert.deepEqual([allowed(), state().writeMode, state().vaults[0].writeRequest], [false, "readonly", undefined]);
+    assert.deepEqual([allowed(), state().writeMode, state().vaults[0].writeRequest, app.asked], [false, "readonly", undefined, asked]);
   });
-  await t.test("the click of the person turns writing on, and nobody is asked twice", async () => {
+  const readonly = (why) => assert.deepEqual([state().writeMode, app.request() === undefined ? "gone" : "asked"], ["readonly", "asked"], why);
+  await t.test("a vault copied from a computer where writing was on: Obsidian still asks, and a refusal changes nothing", async () => {
+    app.switches(OPEN);
+    fs.writeFileSync(path.join(plugins, WRITE, FOREIGN), FOREIGN_ANSWER);
+    // Computers that share one file name: the answer of the other one is in place of ours.
+    fs.writeFileSync(path.join(plugins, WRITE, "write-request.json"), FOREIGN_ANSWER);
+    expect(await run(first, "setup", "--writes", "on"), "WAITING_FOR_WRITE_ANSWER", 3);
+    fs.rmSync(path.join(plugins, WRITE, "write-request.json"), { force: true });
+    readonly();
+    app.click("Keep read-only");
+    expect(await run(first, "setup", "--writes", "on"), "INSTALLED_READ_ONLY", 0);
+    const file = path.join(plugins, WRITE, "data.json");
+    assert.deepEqual([fs.readFileSync(file, "utf8"), state().writeMode], [OPEN, "readonly"]);
+    assert.ok(fs.existsSync(path.join(plugins, WRITE, FOREIGN)), "another computer's question is left alone");
+  });
+  await t.test("data.json arriving by sync during the wait is not an answer", async () => {
+    app.switches("{}");
+    app.answer = () => app.switches(OPEN);
+    expect(await run(first, "setup", "--writes", "on"), "WAITING_FOR_WRITE_ANSWER", 3);
+    readonly();
+  });
+  await t.test("a question that disappears is asked again once, and is never called a refusal", async () => {
+    app.switches("{}");
+    app.answer = () => fs.rmSync(app.request());
+    const before = app.asked;
+    const outcome = await run(first, "setup", "--writes", "on");
+    expect(outcome, "WAITING_FOR_WRITE_ANSWER", 3);
+    assert.match(outcome.stdout, /disappeared .*this is not a refusal/u);
+    assert.doesNotMatch(outcome.stdout, /do not ask again/u);
+    assert.deepEqual([app.asked - before, state().writeMode], [2, "readonly"]);
+  });
+  await t.test("an answer that could not be saved is not a refusal: the same question comes back", async () => {
+    app.switches("{}");
+    // A full disk: the switches are saved, the answer is cut.
+    app.answer = () => { app.answer = undefined; app.switches(OPEN); fs.writeFileSync(app.request(), '{"schemaVersion":1,"id'); };
+    const outcome = await run(first, "setup", "--writes", "on");
+    expect(outcome, "WAITING_FOR_WRITE_ANSWER", 3);
+    readonly();
+  });
+  await t.test("a click after the end of the wait turns writing on, and nobody is asked twice", async () => {
+    app.switches("{}");
+    app.click("Allow");
+    const { asked } = app;
+    expect(await run(first, "setup", "--writes", "on"), "INSTALLED", 0);
+    assert.deepEqual([allowed(), state().writeMode, app.request()], [true, "guarded", undefined]);
+    for (const args of [["setup"], ["setup", "--writes", "on"], ["update"]]) expect(await run(first, ...args), args[0] === "update" ? "UP_TO_DATE" : "INSTALLED", 0);
+    assert.deepEqual([app.asked, state().writeMode], [asked, "guarded"]);
+  });
+  await t.test("back to read-only with the switches left on: writing needs one new click, and only one", async () => {
+    expect(await run(first, "setup", "--writes", "off"), "INSTALLED", 0);
+    app.switches(OPEN);
     app.answer = "Allow";
-    expect(await run(first, "setup", "--writes", "on"), "INSTALLED", 0);
-    assert.deepEqual([allowed(), state().writeMode, fs.existsSync(request)], [true, "guarded", false]);
-    const asked = app.asked;
-    expect(await run(first, "setup", "--writes", "on"), "INSTALLED", 0);
-    assert.equal(app.asked, asked);
+    const before = app.asked;
+    for (let count = 0; count < 2; count += 1) expect(await run(first, "setup", "--writes", "on"), "INSTALLED", 0);
+    assert.deepEqual([app.asked - before, state().writeMode], [1, "guarded"]);
+  });
+  await t.test("writing turned off in the settings of Obsidian stays off, and the last line says so", async () => {
+    const switches = path.join(plugins, WRITE, "data.json");
+    const before = fs.readFileSync(switches);
+    fs.writeFileSync(switches, '{"allowWrites":false,"allowNoteCreates":false}');
+    const outcome = await run(first, "setup");
+    expect(outcome, "INSTALLED", 0);
+    assert.match(outcome.stdout, /^NEXT: .*Writing is turned off in the settings/mu);
+    assert.equal(allowed(), false);
+    fs.writeFileSync(switches, before);
   });
 
   const asked = app.asked;
