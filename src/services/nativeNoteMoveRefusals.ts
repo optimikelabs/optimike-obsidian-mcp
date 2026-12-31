@@ -1,5 +1,9 @@
 import { BaseErrorCode } from "../types-global/errors.js";
 
+/** Where the person turns on a write setting, with the words Obsidian shows in English and in French. */
+export const bridgeSettingHelp = (english: string, french: string): string =>
+  `This needs a setting that only the person can turn on, in Obsidian: Settings → Community plugins → Optimike Atomic Write Bridge → "${english}" (in French: Paramètres → Modules complémentaires → Optimike Atomic Write Bridge → "${french}"). Ask them.`;
+
 /** Bridge native-move refusals that mean something to the caller: [public code, reasonCode, fixed hint]. */
 export const NATIVE_MOVE_REFUSALS = {
   destination_not_free: [BaseErrorCode.CONFLICT, "move_destination_not_free",

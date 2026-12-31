@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { nativeMovePaths, verifyNativeMovePreflight } from "../nativeNoteMoveContract.js";
-import { NATIVE_MOVE_REFUSALS, nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
+import { bridgeSettingHelp, NATIVE_MOVE_REFUSALS, nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
 import { asNoteNameMcpError } from "../noteNameMcp.js";
 import { isPublicReasonCode } from "../../utils/internal/errorHandler.js";
 import { noteNameFoldKey } from "../noteNameRules.js";
@@ -39,6 +39,8 @@ const REASONS: Readonly<Record<string, string>> = {
   undo_permission_missing: "move_bridge_grant_disabled", undo_requires_obsidian: "move_requires_obsidian",
   undo_step_refused: "move_step_refused", undo_step_uncertain: "move_step_uncertain",
 };
+/** A batch stopped by its switch goes on with the same call; a new plan would refuse the notes already moved. */
+const SWITCHED_OFF = `This note was not moved. ${bridgeSettingHelp("Allow note moves and renames", "Autoriser les déplacements natifs gouvernés")} Then make the same call again.`;
 const OUTDATED: ReadonlySet<string> = new Set(["undo_note_changed", "undo_note_missing", "move_unannounced_file"]);
 const fold = (path: string) => noteNameFoldKey(path);
 const unique = (values: readonly string[]) => [...new Set(values)];
@@ -133,10 +135,12 @@ export class NoteMoveBatch {
         affected.set(index, sealed.notes.map((note) => note.path));
       } catch (error) {
         const bridge = nativeMoveBridgeRefusal(error);
+        // The switch in Obsidian is off: no line is at fault. Said like the refusal of a single move.
+        if (bridge === NATIVE_MOVE_REFUSALS.native_moves_disabled) throw new McpError(bridge[0], "Native moves are switched off in the Bridge.", { reasonCode: "move_bridge_grant_disabled", hint: bridge[2] });
         const refusal = bridge === NATIVE_MOVE_REFUSALS.invalid_note_path ? NATIVE_MOVE_REFUSALS.citing_file_unsupported : bridge;
         const reason = refusal?.[1] ?? reasonOf(error);
-        // Obsidian closed, writes off, an unknown failure: nothing that one line could correct.
-        if (!reason || !isPublicReasonCode(reason) || isUnavailable(error) || refusal === NATIVE_MOVE_REFUSALS.native_moves_disabled) throw error;
+        // Obsidian closed, an unknown failure: nothing that one line could correct.
+        if (!reason || !isPublicReasonCode(reason) || isUnavailable(error)) throw error;
         const details = (error as { details?: { blockingPath?: unknown; hint?: unknown } }).details;
         const hint = refusal?.[2] ?? details?.hint;
         refuse(index, reason, { ...(typeof hint === "string" ? { hint } : {}), ...(typeof details?.blockingPath === "string" ? { blockingPath: details.blockingPath } : {}) });
@@ -187,7 +191,9 @@ export class NoteMoveBatch {
     const undone = this.undo?.isUndone(view.planRef) === true;
     return { ...rest, nextAction: undone ? "none" as const : outdated ? "plan" as const : view.nextAction, steps: view.steps.map((step) => {
       if (step.state === "done" && step.planRef && (undone || this.undo?.isUndone(step.planRef))) return { ...step, reasonCode: "undo_already_undone" };
-      return step.reasonCode ? { ...step, reasonCode: REASONS[step.reasonCode] ?? step.reasonCode } : step;
+      if (!step.reasonCode) return step;
+      const named = { ...step, reasonCode: REASONS[step.reasonCode] ?? step.reasonCode };
+      return step.state === "refused" && named.reasonCode === "move_bridge_grant_disabled" ? { ...named, hint: SWITCHED_OFF } : named;
     }) };
   }
 }

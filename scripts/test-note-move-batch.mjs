@@ -312,6 +312,23 @@ sections.refused = async () => {
   t.vault.allow.move = false;
   const stopped = await t.apply(plan);
   assert.deepEqual([stopped.state, stopped.steps[0].reasonCode, t.moved()], ["stopped", "move_bridge_grant_disabled", []]);
+  const setting = (hint) => assert.match(hint ?? "", /not moved\. .*Settings → Community plugins → Optimike Atomic Write Bridge → "Allow note moves and renames" .*Paramètres → Modules complémentaires → .*"Autoriser les déplacements natifs gouvernés".* the same call again\./u);
+  setting(stopped.steps[0].hint);
+  assert.deepEqual(stopped.steps.slice(1).map((step) => step.hint), repeat(undefined, 9));
+  // Refused at the plan: the same words as a single move, not a request to correct.
+  const single = (await t.server.call("obsidian_note_move_plan", { sourcePath: from(1), destinationPath: "Seule.md", idempotencyKey: randomUUID() })).error, whole = (await t.plan(moves())).error;
+  assert.equal(whole.details.reasonCode, "move_bridge_grant_disabled", JSON.stringify(whole));
+  assert.deepEqual([whole.code, whole.message, whole.details.hint, whole.details.nextAction, whole.details.mutationMayHaveApplied], [single.code, single.message, single.details.hint, "ask_person", false]);
+  // Turned off halfway: what is done stays done, the step in the way says what to turn on, and the same call finishes.
+  t.vault.allow.move = true;
+  t.vault.after = () => { if (t.moved().length === 2) t.vault.allow.move = false; };
+  const halfway = await t.apply(plan);
+  assert.deepEqual([halfway.state, states(halfway), halfway.nextAction], ["stopped", ["done", "done", "refused", ...repeat("pending", 7)], "apply"], JSON.stringify(halfway));
+  setting(halfway.steps[2].hint);
+  setting((await t.status(plan)).steps[2].hint);
+  t.vault.allow.move = true; t.vault.after = undefined;
+  assert.equal((await t.apply(plan)).state, "done");
+  assert.deepEqual(t.moved(), TEN.map(from));
   await t.end();
 
   // Undo switched off: a batch still works, and is not undoable.
