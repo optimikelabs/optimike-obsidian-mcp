@@ -73,7 +73,8 @@ export class UndoService {
       if (views.length === limit) {
         truncated = true;
         // A second candidate left out of the page still makes the request ambiguous.
-        if (thisConnection && (changeRef === null || !this.undoneBy(changeRef))) { mineBeyond = true; break; }
+        if (thisConnection && (changeRef === null || !this.undoneBy(changeRef))) mineBeyond = true;
+        if (mineBeyond || connection === undefined) break;
         continue;
       }
       const reasonCode = members.map((item) => this.unavailable(item)).find((reason) => reason !== undefined);
