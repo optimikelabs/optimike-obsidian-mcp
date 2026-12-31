@@ -10,6 +10,18 @@ export function normalizeVaultPathIdentity(value: string): string {
 }
 
 /**
+ * One path segment as the owner's name rules compare it: without letter case,
+ * Unicode form, invisible characters, nor the endings Windows ignores (a
+ * stream name, trailing dots and spaces). Broader than any disk's own rule on
+ * purpose: it only ever serves to refuse.
+ */
+export function foldVaultPathSegment(segment: string): string {
+  return normalizeVaultPathIdentity(segment.replace(/[\u00ad\u200b-\u200f\u2060\ufeff]/gu, ""))
+    .replace(/:.*$/u, "").replace(/[. ]+$/u, "")
+    .toUpperCase().toLowerCase().normalize("NFC");
+}
+
+/**
  * The path identity, lower-cased. Desktop may index two names that share it
  * differently from the disk, as on NTFS with U+1E9E and U+00DF.
  */

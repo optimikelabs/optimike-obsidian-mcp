@@ -157,7 +157,7 @@ export async function registerGovernedFrontmatterTools(
         runtime.plan(params),
       ),
   );
-  if (!noteRuntime.planningOnly) {
+  if (noteRuntime.applies("frontmatter-patch")) {
     server.registerTool(
       "obsidian_frontmatter_patch_apply",
       {
@@ -189,12 +189,13 @@ export async function registerGovernedFrontmatterTools(
         runtime.status(params.planRef),
       ),
   );
-  if (!noteRuntime.planningOnly) {
+  if (noteRuntime.applies("frontmatter-patch")) {
     server.registerTool(
       "obsidian_frontmatter_patch_recover",
       {
-        description:
-          "Recover the exact same sealed frontmatter plan after an uncertain outcome. Recovery inherits P0 fencing and reconciliation; it is not undo and accepts no new patch intent.",
+        description: noteRuntime.planningOnly
+          ? "Settle the exact same sealed frontmatter plan after an uncertain outcome (a lost response or a stopped worker): under the vault lock, the worker's recovery reads the note and its staging file and settles from them with the save journal's proof, without writing the note again. It is not undo; obsidian_frontmatter_patch_status only reads."
+          : "Recover the exact same sealed frontmatter plan after an uncertain outcome. Recovery inherits P0 fencing and reconciliation; it is not undo and accepts no new patch intent.",
         inputSchema: mcpSchema(ApplySchema.shape),
         annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
       },

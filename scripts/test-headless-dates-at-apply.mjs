@@ -203,7 +203,7 @@ try {
   await check("U1 application: the modification takes the application time, the creation is kept, nothing else changes", () => {
     const sealed = requested("Body.").replace("2026-01-02T00:00:00", "2026-03-01T10:00:00");
     const now = Date.parse("2026-03-01T10:00:07Z");
-    const { content, set } = dates.applyFilesystemDates(policy, "Allowed/U1.md", sealed, now, { content: before, birthtimeMs: 1 });
+    const { content, set } = dates.applyFilesystemDates(policy, "Allowed/U1.md", sealed, now, { content: before });
     assert.equal(field(content, "updated_at"), "2026-03-01T10:00:07");
     assert.equal(field(content, "created_at"), "2026-01-01T00:00:00");
     assert.deepEqual(set, ["updated_at"]);
@@ -213,14 +213,14 @@ try {
     assert.notEqual(dates.undatedSha256(policy, content.replace("title: After", "title: Other")), dates.undatedSha256(policy, sealed),
       "another property is sealed");
   });
-  await check("U2 application: a missing creation field is added (file birth time), the modification takes the application time", () => {
-    const current = "---\nupdated_at: 2026-01-02T00:00:00\n---\nBefore.\n";
-    const sealed = "---\nupdated_at: 2026-03-01T10:00:00\ncreated_at: 2025-12-31T00:00:00\n---\nAfter.\n";
-    const { content, set } = dates.applyFilesystemDates(policy, "Allowed/U2.md", sealed, Date.parse("2026-03-01T10:00:09Z"),
-      { content: current, birthtimeMs: Date.parse("2025-12-31T00:00:00Z") });
-    assert.equal(field(content, "created_at"), "2025-12-31T00:00:00");
-    assert.equal(field(content, "updated_at"), "2026-03-01T10:00:09");
-    assert.deepEqual(set.sort(), ["created_at", "updated_at"]);
+  await check("U2 application: a missing or empty creation field of an existing note stays as it is, the modification takes the application time", () => {
+    for (const line of ["", "created_at:\n", 'created_at: ""\n']) {
+      const current = `---\n${line}updated_at: 2026-01-02T00:00:00\n---\nBefore.\n`;
+      const sealed = current.replace("Before.", "After.");
+      const { content, set } = dates.applyFilesystemDates(policy, "Allowed/U2.md", sealed, Date.parse("2026-03-01T10:00:09Z"), { content: current });
+      assert.equal(content, sealed.replace("2026-01-02T00:00:00", "2026-03-01T10:00:09"), JSON.stringify(line));
+      assert.deepEqual(set, ["updated_at"]);
+    }
   });
   await check("U3 application of a creation: both fields take the application time", () => {
     const sealed = "---\ntitle: New\nupdated_at: 2026-03-01T10:00:00\ncreated_at: 2026-03-01T10:00:00\n---\nNew.\n";
@@ -233,11 +233,11 @@ try {
     const current = "---\ncreated_at: 2026-01-01T00:00:00\nupdated_at: 2026-03-01T10:00:00\n---\nBefore.\n";
     const sealed = current.replace("Before.", "After.");
     assert.deepEqual(dates.applyFilesystemDates(policy, "Allowed/U4.md", sealed, Date.parse("2026-03-01T10:00:04Z"),
-      { content: current, birthtimeMs: 1 }).set, [], "within minSecondsBetweenSaves");
+      { content: current }).set, [], "within minSecondsBetweenSaves");
     assert.deepEqual(dates.applyFilesystemDates(policy, "Allowed/U4.md", sealed, Date.parse("2026-03-01T10:00:06Z"),
-      { content: current, birthtimeMs: 1 }).set, ["updated_at"], "the interval elapsed between plan and application");
+      { content: current }).set, ["updated_at"], "the interval elapsed between plan and application");
     assert.deepEqual(dates.applyFilesystemDates(policy, "Allowed/U4.md", current, Date.parse("2026-03-01T11:00:00Z"),
-      { content: current, birthtimeMs: 1 }).set, [], "same body: not a modification in body mode");
+      { content: current }).set, [], "same body: not a modification in body mode");
   });
   await check("U5 the applied receipt compares the requested content with the published bytes", () => {
     const req = requested("Body.");
@@ -275,14 +275,14 @@ try {
     const seal = { policyDigest: "live", undatedSha256: dates.undatedSha256(live, sealed), rewrite: dates.describeDateRewrite(live, req, sealed),
       maxBytes: 4096 };
     const now = Date.parse("2026-03-01T10:00:07Z");
-    const stamped = dates.stampSealedDates(live, seal, "Allowed/U7.md", sealed, { content: before, birthtimeMs: 1 }, now);
+    const stamped = dates.stampSealedDates(live, seal, "Allowed/U7.md", sealed, { content: before }, now);
     assert.equal(field(stamped.content, "updated_at"), "2026-03-01T10:00:07");
     assert.equal(field(stamped.content, "created_at"), "2026-01-01T00:00:00");
     assert.equal(stamped.sha256, sha(stamped.content));
     assert.equal(stamped.stampedAt, new Date(now).toISOString());
     assert.deepEqual(stamped.dateRewrite, { requestedSha256: sha(req), resultSha256: sha(stamped.content), rewrittenFields: ["updated_at"], unchangedOtherwise: true });
     const refusal = (content, sealOverride = {}, policyOverride = live) =>
-      dates.stampSealedDates(policyOverride, { ...seal, ...sealOverride }, "Allowed/U7.md", content, { content: before, birthtimeMs: 1 }, now).refusal;
+      dates.stampSealedDates(policyOverride, { ...seal, ...sealOverride }, "Allowed/U7.md", content, { content: before }, now).refusal;
     assert.equal(refusal(sealed.replace("Body.", "Other.")), "seal", "a byte outside the date lines");
     assert.equal(refusal(sealed, {}, { ...live, digest: "other" }), "policy", "another date policy");
     assert.equal(refusal(sealed, { maxBytes: 10 }), "size");
@@ -364,21 +364,159 @@ try {
     } finally { await instance.close(); }
   });
 
-  await check("L2 replacement of a note without a creation field: it is added, the modification is the application time", async () => {
+  // The server never writes a creation date it does not know: the birth time of a file on a Sync copy is its download.
+  // Every note below was just written, so its file birth time is now.
+  const FAMILIES = "note-replace,note-create,text-patch,frontmatter-patch";
+  const allFamilies = { OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: FAMILIES, OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: FAMILIES };
+  const bodyPatch = { operations: [{ op: "replace_literal", search: "Before.", replacement: "After." }] };
+  const keyPatch = [{ op: "set", key: "label", value: "changed" }];
+  const editBody = text => text.replace("Before.", "After.");
+  const editKey = text => text.replace("label: old", 'label: "changed"');
+  const CHANGES = {
+    replace: { tool: "obsidian_note_replace", input: text => ({ nextContent: editBody(text), expectedBeforeSha256: sha(text) }), edit: editBody, dated: true },
+    text: { tool: "obsidian_text_patch", input: () => bodyPatch, edit: editBody, dated: true },
+    // In body hash mode, a change of the properties alone is not a modification.
+    frontmatter: { tool: "obsidian_frontmatter_patch", input: () => ({ operations: keyPatch }), edit: editKey, dated: false },
+    composed: { tool: "obsidian_text_patch", input: () => ({ ...bodyPatch, frontmatterOperations: keyPatch }), edit: text => editKey(editBody(text)), dated: true },
+  };
+  async function changePlan(instance, shape, relative, current) {
+    const { tool, input } = CHANGES[shape], id = key(path.basename(relative, ".md"));
+    await writeFile(path.join(vault, relative), current);
+    await freshReceipt();
+    const planned = (await call(instance, tool + "_plan", { path: relative, idempotencyKey: id, ...input(current) })).body;
+    assert.ok(planned.planRef, JSON.stringify(planned));
+    const act = async (role, target = instance) => {
+      await freshReceipt();
+      const start = clock();
+      const answer = (await call(target, `${tool}_${role}`, { planRef: planned.planRef, ...(role === "status" ? {} : { idempotencyKey: id }) })).body;
+      return { answer, start, end: clock() };
+    };
+    return { planned, id, act };
+  }
+  /** The published note is the requested change, its modification line apart when it is due; it has no new creation. */
+  function onlyModificationDated({ answer, start, end }, published, expected, dated, label) {
+    assert.equal(answer.outcome, "committed", `${label}: ${JSON.stringify(answer)}`);
+    if (dated) within(field(published, "updated_at"), start, end, label + ": modification");
+    assert.equal(dated ? published.replace(/^updated_at: .*$/mu, "updated_at: -") : published,
+      dated ? expected.replace(/^updated_at: .*$/mu, "updated_at: -") : expected, label);
+    assert.deepEqual(answer.dateRewrite.rewrittenFields, dated ? ["updated_at"] : [], label + ": the receipt names the fields written");
+    assert.equal(answer.dateRewrite.resultSha256, sha(published), label);
+  }
+  await check("L2 a change of an existing note without a creation date never adds one, whatever the tool", async () => {
     if (linuxOnly()) return "skipped";
-    const instance = await server();
+    const instance = await server(allFamilies);
     try {
-      const relative = "Allowed/L2.md";
-      const current = "---\nupdated_at: 2026-01-02T00:00:00\n---\nBefore.\n";
-      const { planned, id } = await replacementPlan(instance, relative, current, "---\nupdated_at: 2026-01-02T00:00:00\n---\nAfter L2.\n");
-      await advance(60_000);
-      const { answer, start, end } = await applyReplacement(instance, planned, id);
-      assert.equal(answer.outcome, "committed", JSON.stringify(answer));
-      const published = await note(relative);
-      within(field(published, "updated_at"), start, end, "modification");
-      assert.ok(field(published, "created_at"), "creation added");
-      assert.deepEqual(answer.dateRewrite.rewrittenFields.sort(), ["created_at", "updated_at"]);
-      assert.equal(answer.dateRewrite.unchangedOtherwise, true);
+      for (const [shape, { edit, dated }] of Object.entries(CHANGES)) {
+        for (const [label, line] of [["absent", ""], ["empty", "created_at:\n"]]) {
+          const relative = `Allowed/L2-${shape}-${label}.md`;
+          const current = `---\n${line}updated_at: 2026-01-02T00:00:00\nlabel: old\n---\nBefore.\n`;
+          const { planned, act } = await changePlan(instance, shape, relative, current);
+          assert.deepEqual(planned.dateRewrite.rewrittenFields, dated ? ["updated_at"] : [], `${relative}: the plan does not announce a creation date`);
+          await advance(60_000);
+          onlyModificationDated(await act("apply"), await note(relative), edit(current), dated, relative);
+        }
+        if (shape !== "replace" && shape !== "text") continue;
+        const relative = `Allowed/L2-${shape}-bare.md`;
+        const { act } = await changePlan(instance, shape, relative, "Before.\n");
+        onlyModificationDated(await act("apply"), await note(relative), "---\nupdated_at: -\n---\nAfter.\n", true, relative);
+      }
+    } finally { await instance.close(); }
+  });
+
+  await check("L2b a note without a creation date saved a moment ago: no date within the interval, the modification alone once it elapsed", async () => {
+    if (linuxOnly()) return "skipped";
+    const instance = await server(allFamilies);
+    try {
+      for (const [shape, { edit, dated }] of Object.entries(CHANGES)) for (const later of [0, 60_000]) {
+        const relative = `Allowed/L2b-${shape}-${later}.md`;
+        // Dated ahead of the clock, so that the plan is always within the interval, and out of it a minute later.
+        const current = `---\nupdated_at: ${stamp(clock() + 20_000)}\nlabel: old\n---\nBefore.\n`;
+        const { planned, act } = await changePlan(instance, shape, relative, current);
+        assert.deepEqual(planned.dateRewrite.rewrittenFields, [], relative);
+        await advance(later);
+        onlyModificationDated(await act("apply"), await note(relative), edit(current), dated && later > 0, relative);
+      }
+    } finally { await instance.close(); }
+  });
+
+  await check("L2c a stopped change of a note without a creation date, then recover: none is added", async () => {
+    if (linuxOnly()) return "skipped";
+    for (const [point, published] of [["before_replace_dates", false], ["after_exchange", true]]) {
+      const plans = [];
+      for (const shape of ["replace", "text", "frontmatter"]) {
+        const relative = `Allowed/L2c-${shape}-${point}.md`;
+        const current = "---\nupdated_at: 2026-01-02T00:00:00\nlabel: old\n---\nBefore.\n";
+        const stopping = await server({ ...allFamilies, OPTIMIKE_TEST_R3_CRASH: point });
+        try {
+          const plan = await changePlan(stopping, shape, relative, current);
+          const attempt = await plan.act("apply");
+          assert.notEqual(attempt.answer.outcome, "committed", JSON.stringify(attempt.answer));
+          plans.push({ ...plan, shape, relative, current, attempt });
+        } finally { await stopping.close(); }
+        const resumed = await server(allFamilies);
+        try {
+          const { act, attempt } = plans.at(-1);
+          let settled = await act("recover", resumed);
+          if (!published) {
+            assert.equal(settled.answer.refusal?.reasonCode, "publication_not_started_retry", JSON.stringify(settled.answer));
+            settled = await act("apply", resumed);
+          }
+          onlyModificationDated({ ...settled, ...(published ? { start: attempt.start } : {}) }, await note(relative),
+            CHANGES[shape].edit(current), CHANGES[shape].dated, relative);
+        } finally { await resumed.close(); }
+      }
+    }
+  });
+
+  await check("L2d a plan sealed by 4.1.0 or earlier that adds the file's birth time as creation date is refused without effect, and the same change planned again applies", async () => {
+    if (linuxOnly()) return "skipped";
+    const instance = await server(allFamilies);
+    try {
+      for (const legacy of [false, true]) {
+        const relative = `Allowed/L2d-${legacy}.md`;
+        const current = "---\nupdated_at: 2026-01-02T00:00:00\n---\nBefore.\n";
+        const { planned, act } = await changePlan(instance, "replace", relative, current);
+        // The seal those versions made: the creation line after the modification one, named in the rewrite. The first
+        // versions sealed the dates themselves (no undatedSha256) and published them as they were.
+        await planRow(idOf(planned), plan => {
+          const nextContent = plan.nextContent.replace(/^(updated_at: (.*)\n)/mu, "$1created_at: $2\n"), afterSha256 = sha(nextContent);
+          const { digest, undatedSha256, ...rest } = plan.headlessMarkdown;
+          assert.ok(digest && undatedSha256 && nextContent !== plan.nextContent);
+          const seal = { ...rest, dateRewrite: { ...rest.dateRewrite, resultSha256: afterSha256, rewrittenFields: ["updated_at", "created_at"] },
+            ...(legacy ? {} : { undatedSha256 }) };
+          return { ...plan, nextContent, afterSha256, headlessMarkdown: { ...seal,
+            digest: operationDigest({ version: 1, ...seal, binding: plan.bindingFingerprint, result: legacy ? afterSha256 : undatedSha256 }) } };
+        });
+        const { answer } = await act("apply");
+        assert.deepEqual([answer.outcome, answer.refusal?.reasonCode, answer.refusal?.mutationMayHaveApplied],
+          ["conflict", "headless_markdown_seal_dates", false], JSON.stringify(answer));
+        assert.match(answer.refusal.message, /new idempotencyKey/u);
+        assert.equal(await note(relative), current, "the note is unchanged");
+        const again = await changePlan(instance, "replace", relative, current);
+        onlyModificationDated(await again.act("apply"), await note(relative), editBody(current), true, relative);
+      }
+    } finally { await instance.close(); }
+  });
+
+  await check("L2e the status of such a plan says that it cannot be applied, before any apply; an ordinary plan stays applicable", async () => {
+    const instance = await server(allFamilies);
+    try {
+      const relative = "Allowed/L2e.md", current = "---\nupdated_at: 2026-01-02T00:00:00\n---\nBefore.\n";
+      const { planned, act } = await changePlan(instance, "replace", relative, current);
+      const seen = async () => { const { answer } = await act("status"); return [answer.phase, answer.applyAllowed, answer.refusal?.reasonCode, answer.refusal?.mutationMayHaveApplied]; };
+      assert.deepEqual(await seen(), ["planned", true, undefined, undefined]);
+      await planRow(idOf(planned), plan => {
+        const nextContent = plan.nextContent.replace(/^(updated_at: (.*)\n)/mu, "$1created_at: $2\n"), afterSha256 = sha(nextContent);
+        const { digest, ...rest } = plan.headlessMarkdown;
+        assert.ok(digest && rest.undatedSha256);
+        const seal = { ...rest, dateRewrite: { ...rest.dateRewrite, resultSha256: afterSha256, rewrittenFields: ["updated_at", "created_at"] } };
+        return { ...plan, nextContent, afterSha256, headlessMarkdown: { ...seal,
+          digest: operationDigest({ version: 1, ...seal, binding: plan.bindingFingerprint, result: rest.undatedSha256 }) } };
+      });
+      assert.deepEqual(await seen(), ["planned", false, "headless_markdown_seal_dates", false]);
+      const { answer } = await act("apply");
+      assert.deepEqual([answer.outcome, answer.refusal?.reasonCode], ["conflict", "headless_markdown_seal_dates"], JSON.stringify(answer));
+      assert.equal(await note(relative), current, "the note is unchanged");
     } finally { await instance.close(); }
   });
 
@@ -766,6 +904,12 @@ try {
     ["A6", "create-live", "creation resent to a second server while the first is not admitted: one publication, honest answers"],
     ["A7", "create-lapsed", "creation resent to a second server once the first one's lease lapsed: one publication, honest answers"],
     ["A8", "create-stale", "creation resent from a read older than the admission of the first: its decision on that read is refused and moves nothing"],
+    ...["text", "frontmatter"].flatMap((family, index) => [
+      ["same", "resent in the same server while the first apply is not admitted: one publication, the commit answered"],
+      ["live", "resent to a second server while the first is not admitted: one publication, honest answers"],
+      ["lapsed", "resent to a second server once the first one's lease lapsed: one publication, honest answers"],
+      ["stale", "resent from a read older than the admission of the first: its decision on that read is refused and moves nothing"],
+    ].map(([order, title], rank) => [`A${10 + index * 4 + rank}`, `${family}-${order}`, `${family} patch ${title}`])),
   ];
   for (const [name, scenario, title] of scenarios) {
     await check(`${name} ${title}`, async () => {

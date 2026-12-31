@@ -2,8 +2,9 @@ import { z } from "zod/v3";
 import { DatePreparationStatusSchema } from "../datePreparationProvenance.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { receiptDateRewrite } from "./filesystemDatePolicy.js";
-import { applyHeadlessNoteReplace, headlessNoteReplaceRefusal, reconcileHeadlessNoteReplace, recoverHeadlessNoteReplace } from "./headlessNoteReplaceApply.js";
-import { headlessMarkdownPublishable } from "./headlessMarkdownPlanPolicy.js";
+import { applyHeadlessNoteReplace, headlessNoteReplaceRefusal, headlessSealedDatesRefusal, reconcileHeadlessNoteReplace, recoverHeadlessNoteReplace } from "./headlessNoteReplaceApply.js";
+import { isReadOnlyFile } from "../readOnlyFiles.js";
+import { headlessMarkdownPublishable, headlessPatchOutdated, isHeadlessReplacement } from "./headlessMarkdownPlanPolicy.js";
 import { createHash } from "node:crypto";
 import type {
   AtomicWriteCasRequest,
@@ -662,7 +663,8 @@ function receipt(
     ...(recoverable ? { recoveryRef: planRef(profile, plan.operationId) } : {}),
     recoveryAllowed: recoverable,
     applyAllowed: plan.status === "planned" && (!plan.headlessMarkdown
-      || (plan.headlessMarkdown.family === "note-replace" && headlessMarkdownPublishable(plan.headlessMarkdown))),
+      || (isHeadlessReplacement(plan.headlessMarkdown.family) && headlessMarkdownPublishable(plan.headlessMarkdown)
+        && !headlessPatchOutdated(plan.headlessMarkdown) && !isReadOnlyFile(plan.path))),
   };
 }
 
@@ -952,8 +954,11 @@ export class ObsidianNoteReplaceOperationAdapter
 
   async status(reference: string, unattended = false): Promise<OperationReceipt> {
     const plan = this.required(reference);
-    if (plan.headlessMarkdown?.family === "note-replace" && this.options.headlessPlanner) {
-      return receipt(this.profile, await reconcileHeadlessNoteReplace(this.journal, this.options.headlessPlanner, plan));
+    if (isHeadlessReplacement(plan.headlessMarkdown?.family) && this.options.headlessPlanner) {
+      const settled = await reconcileHeadlessNoteReplace(this.journal, this.options.headlessPlanner, plan);
+      const answer = receipt(this.profile, settled);
+      return answer.applyAllowed && await this.options.headlessPlanner.addsCreationDate(settled).catch(() => false)
+        ? { ...answer, applyAllowed: false, refusal: headlessSealedDatesRefusal() } : answer;
     }
     if (plan.status === "applying" || plan.status === "outcome_unknown") {
       try {
@@ -971,10 +976,15 @@ export class ObsidianNoteReplaceOperationAdapter
     return receipt(this.profile, plan);
   }
 
-  /** Only a complete replacement published by the note-replace option; every other headless plan stays refused. */
+  /** Only a change of an existing note whose families are published; every other headless plan stays refused. */
   private headlessReplacement(plan: ObsidianNoteReplacePlan) {
     const planner = this.options.headlessPlanner;
-    if (!planner || plan.headlessMarkdown?.family !== "note-replace" || !headlessMarkdownPublishable(plan.headlessMarkdown)) {
+    const seal = plan.headlessMarkdown;
+    if (!planner || !isHeadlessReplacement(seal?.family) || !headlessMarkdownPublishable(seal)) {
+      // One patch family alone publishes its apply tool, which can then receive a composed plan it must not publish.
+      if (planner && seal?.composedFrontmatter) throw new McpError(BaseErrorCode.FORBIDDEN,
+        "This plan changes the body and the frontmatter: applying it needs both text-patch and frontmatter-patch in OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES.",
+        { reasonCode: "headless_markdown_plan_forbidden", retryable: false, ...(plan.status === "planned" ? { mutationMayHaveApplied: false } : {}) });
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
     }
     return planner;

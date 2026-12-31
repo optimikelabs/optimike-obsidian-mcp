@@ -163,7 +163,7 @@ export async function registerGovernedTextPatchTools(
     async (params: GovernedTextPatchPlanInput) =>
       runTool("obsidian_text_patch_plan", params, () => runtime.plan(params)),
   );
-  if (!noteRuntime.planningOnly) {
+  if (noteRuntime.applies("text-patch")) {
     server.registerTool(
       "obsidian_text_patch_apply",
       {
@@ -216,12 +216,13 @@ export async function registerGovernedTextPatchTools(
         runtime.status(params.planRef),
       ),
   );
-  if (!noteRuntime.planningOnly) {
+  if (noteRuntime.applies("text-patch")) {
     server.registerTool(
       "obsidian_text_patch_recover",
       {
-        description:
-          "Recover the exact same sealed text patch after an uncertain outcome. Recovery is not undo and accepts no new patch intent; it reconciles the existing plan under its original fencing.",
+        description: noteRuntime.planningOnly
+          ? "Settle the exact same sealed text patch after an uncertain outcome (a lost response or a stopped worker): under the vault lock, the worker's recovery reads the note and its staging file and settles from them with the save journal's proof, without writing the note again. It is not undo; obsidian_text_patch_status only reads."
+          : "Recover the exact same sealed text patch after an uncertain outcome. Recovery is not undo and accepts no new patch intent; it reconciles the existing plan under its original fencing.",
         inputSchema: mcpSchema(ApplySchema.shape),
         annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
       },

@@ -415,6 +415,13 @@ export class GovernedTextPatchRuntime {
   async plan(
     input: GovernedTextPatchPlanInput,
   ): Promise<TextPatchProjectionReceipt> {
+    try { return await this.planPatch(input); }
+    finally { await this.noteRuntime.reconcilePublications?.("text-patch", "plan"); }
+  }
+
+  private async planPatch(
+    input: GovernedTextPatchPlanInput,
+  ): Promise<TextPatchProjectionReceipt> {
     await this.noteRuntime.authorizeHeadlessPlan?.("text-patch", input.path);
     if (input.frontmatterOperations) await this.noteRuntime.authorizeHeadlessPlan?.("frontmatter-patch", input.path);
     const path = markdownPath(input.path);
@@ -538,6 +545,8 @@ export class GovernedTextPatchRuntime {
     const before = this.noteRuntime.inspect(childPlanRef);
     const projection = storedProjection(before, publicKey);
     assertDomainWritePolicy("apply", before, projection);
+    // Before the apply, never after it: a publication this apply leaves unconfirmed stays prepared until its status.
+    await this.noteRuntime.reconcilePublications?.("text-patch", "apply");
     const child = await this.noteRuntime.apply(
       childPlanRef,
       before.idempotencyKey,
@@ -588,7 +597,8 @@ export class GovernedTextPatchRuntime {
       planDigest: receipt.planDigest,
       target: before.path,
       changes,
-      pending: before.status === "planned",
+      // A plan that apply will refuse (a patch sealed by an earlier version) asks nobody: apply gives the refusal.
+      pending: before.status === "planned" && receipt.applyAllowed,
       beforeStateMatches: () =>
         this.noteRuntime.applyPreflightMatches(childPlanRef),
     };

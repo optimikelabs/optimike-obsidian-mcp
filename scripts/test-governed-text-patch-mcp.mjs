@@ -76,6 +76,11 @@ class FakeGovernedNoteReplaceRuntime {
     this.reset();
   }
 
+  // With Obsidian, every family applies.
+  applies() {
+    return true;
+  }
+
   reset(content = INITIAL) {
     this.content = content;
     this.cachedContent = content;
@@ -491,6 +496,14 @@ try {
   assert.equal(crlf.payload.frontmatterFormat.normalization.applied, true);
   assert.equal((await call(first, "obsidian_text_patch_apply", { planRef: crlf.payload.planRef, idempotencyKey: "crlf-native" })).payload.outcome, "committed");
   assert.equal(fake.content, `---\r\n${PROTECTED}\r\nstatut: actif\r\ntags:\r\n  - un\r\n  - deux\r\n---\r\nété\r\n`);
+
+  // Lines sent with plain line feeds are found in a CRLF note, and none is written alone.
+  fake.reset(`---\r\n${PROTECTED}\r\n---\r\nneedle\r\nnext\r\nlast\r\n`);
+  const lines = await call(first, "obsidian_text_patch_plan", { path: FIXTURE_PATH,
+    operations: [{ op: "replace_literal", search: "needle\nnext", replacement: "one\ntwo" }], idempotencyKey: "crlf-lines" });
+  assert.equal(lines.payload.phase, "planned", JSON.stringify(lines.payload));
+  assert.equal((await call(first, "obsidian_text_patch_apply", { planRef: lines.payload.planRef, idempotencyKey: "crlf-lines" })).payload.outcome, "committed");
+  assert.equal(fake.content, `---\r\n${PROTECTED}\r\n---\r\none\r\ntwo\r\nlast\r\n`);
 
   fake.reset();
   const operations = [

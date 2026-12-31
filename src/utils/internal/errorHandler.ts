@@ -343,9 +343,12 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "headless_entry_changed",
   "headless_markdown_plan_changed",
   "headless_markdown_plan_forbidden",
+  "headless_markdown_plan_outdated",
+  "headless_markdown_sync_running_retry",
   "headless_markdown_publish_path_forbidden",
   "headless_publication_create_only",
   "hidden_path_write_refused",
+  "read_only_file",
   "headless_recovery_database_blocked",
   "headless_markdown_invalid_path",
   "headless_create_target_exists",
@@ -505,6 +508,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "frontmatter_projection_missing_or_invalid",
   "frontmatter_unclosed",
   "frontmatter_value_too_deep",
+  "frontmatter_value_not_well_formed",
   "frontmatter_value_too_large",
   "frontmatter_yaml_invalid",
   "incomplete_or_unsupported_selection",
@@ -582,6 +586,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "text_patch_projection_missing_or_invalid",
   "text_patch_total_too_large",
   "text_patch_value_invalid",
+  "text_patch_value_not_well_formed",
   "text_patch_value_too_large",
   "too_many_patch_operations",
   "unsupported_date_property_configuration",
@@ -903,6 +908,8 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
     return "The filesystem link index contains an invalid reference. Rebuild it with a fresh filesystem cache database.";
   if (reasonCode === "hidden_path_write_refused")
     return "Direct write tools refuse hidden vault paths (a path segment starting with '.'). Retrying will not change the result.";
+  if (reasonCode === "read_only_file")
+    return "The vault owner protected this file: it can be read, but not changed, created, moved, renamed or deleted here. Nothing was written. Do not retry, and do not try another tool or path: if it must change, ask the vault owner.";
   if (reasonCode === "headless_publication_create_only")
     return "Headless publication only allows the configured Markdown note families in configured agent directories.";
   if (reasonCode === "headless_markdown_invalid_path")

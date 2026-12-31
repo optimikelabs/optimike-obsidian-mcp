@@ -25,6 +25,8 @@ Ce que le serveur prouve, c’est que l’agent a reçu les consignes applicable
 
 Une valeur invalide arrête le serveur au démarrage, sans recopier la valeur.
 
+Pour empêcher les agents de réécrire ces fichiers sans Obsidian, voir [Fichiers que le propriétaire garde en lecture seule](headless-server-profile.fr.md#fichiers-que-le-propriétaire-garde-en-lecture-seule).
+
 ### Vérifier les instructions sur le disque local
 
 Sur le backend, définir `OBSIDIAN_VAULT` sur le chemin absolu canonique du coffre ouvert dans Obsidian, puis `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`. Le serveur MCP et le plugin Desktop **Optimike Atomic Write Bridge** (0.11.0 ou plus récent) doivent tous deux prendre en charge la preuve de racine et communiquer directement sur la même machine. Aucune autorisation d’écriture du Bridge n’est nécessaire.

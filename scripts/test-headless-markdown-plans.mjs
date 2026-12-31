@@ -264,7 +264,9 @@ try {
     assert.match(row.headlessMarkdown.syncReceiptFingerprint, /^[a-f0-9]{64}$/u);
     assert.match(row.headlessMarkdown.policyDigest, /^[a-f0-9]{64}$/u);
     assert.equal(sha(row.nextContent), row.afterSha256);
-    assert.match(row.nextContent, /created_at:/u, "plan must prepare dates in sealed bytes");
+    // The source has no creation date: only a new note is given one.
+    assert.equal(/^created_at:/mu.test(row.nextContent), family === "note_create", family + ": creation date");
+    assert.ok(/^updated_at:/mu.test(row.nextContent), family + ": modification date");
     assert.ok(await planner.matchesSeal(row), family);
   }
   const text = durable.find(row => row.operationId === sealed[1].operationId);
@@ -302,6 +304,7 @@ try {
     assert.equal(await planner.matchesSeal(text), false, "an older pull invalidates the plan");
     await put({ ...evidence, state: "running" });
     assert.equal(await planner.matchesSeal(text), false, "a running Sync invalidates the plan");
+    assert.equal(await planner.sealRefusal(text), "sync_running", "a running Sync is not a changed note");
     await put(evidence);
     assert.ok(await planner.matchesSeal(text), "restoring the receipt verifies the original seal");
   }

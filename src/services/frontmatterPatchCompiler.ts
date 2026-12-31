@@ -484,10 +484,17 @@ function canonicalizeValue(
       reason: "frontmatter_number_non_finite",
     });
   }
+  // Half of a surrogate pair is not UTF-8 text: it would be written as a replacement character.
+  if (typeof value === "string" && /\p{Surrogate}/u.test(value)) {
+    fail("Frontmatter values must be well-formed Unicode: one holds half of a surrogate pair.", {
+      reason: "frontmatter_value_not_well_formed",
+    });
+  }
   if (Array.isArray(value)) {
     return value.map((item) => canonicalizeValue(item, depth + 1));
   }
   if (value && typeof value === "object") {
+    for (const key of Object.keys(value)) canonicalizeValue(key, depth);
     return Object.fromEntries(
       Object.entries(value)
         .sort(([left], [right]) => compareCodeUnits(left, right))
