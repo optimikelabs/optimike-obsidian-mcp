@@ -280,6 +280,29 @@ try {
     late.putChange(change("l"), []);
     late.close();
     assert.deepEqual([late.replacements, read(`${shared}.r2`, "SELECT operation_id AS id FROM changes")], [1, [{ id: "l" }]]);
+
+    // Four servers start the same new file at once: SQLite says "locked" without waiting. Opening again is enough.
+    const opening = DatabaseSync.prototype.exec, raced = path.join(folder, "raced.sqlite");
+    const failOpening = (code, times) => { DatabaseSync.prototype.exec = function (sql) {
+      if (/journal_mode/u.test(sql) && times-- > 0) throw Object.assign(new Error("synthetic"), { errcode: code });
+      return opening.call(this, sql);
+    }; };
+    try {
+      failOpening(5, 3);
+      const patient = new UndoStore(raced, { retentionDays: 30, maxBytes: 1e6 });
+      patient.putChange(change("m"), []);
+      assert.deepEqual([patient.replacements, patient.getChange("m").operationId], [0, "m"], "locked is not damaged");
+      patient.close();
+      // Locked for good: refused after the ordinary delay, never replaced.
+      failOpening(5, Infinity);
+      assert.throws(() => new UndoStore(raced, { retentionDays: 30, maxBytes: 1e6, busyTimeoutMs: 100 }), (error) => error.errcode === 5);
+      // A file shorter than it says (SQLITE_IOERR_SHORT_READ) is a damaged file.
+      failOpening(522, 2);
+      const short = new UndoStore(raced, { retentionDays: 30, maxBytes: 1e6 });
+      short.putChange(change("n"), []);
+      assert.deepEqual([short.replacements, short.getChange("n").operationId], [1, "n"]);
+      short.close();
+    } finally { DatabaseSync.prototype.exec = opening; }
   } finally { try { rmSync(folder, { recursive: true, force: true }); } catch { /* A failed check left the store open. */ } }
   }
   console.log("test-undo-capture: ok");
