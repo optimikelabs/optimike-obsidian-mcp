@@ -62,12 +62,12 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "markdown_path_invalid", "markdown_note_too_large", "markdown_bom_unsupported", "markdown_validation_failed",
     "text_patch_idempotency_key_invalid", "text_patch_operation_invalid", "text_patch_operation_unsupported",
     "text_patch_path_invalid", "text_patch_plan_reference_invalid", "text_patch_plan_reference_malformed",
-    "text_patch_total_too_large", "text_patch_value_invalid", "text_patch_value_too_large",
+    "text_patch_total_too_large", "text_patch_value_invalid", "text_patch_value_not_well_formed", "text_patch_value_too_large",
     "too_many_patch_operations", "empty_patch", "duplicate_patch_target", "overlapping_patch_ranges",
     "reserved_projection_idempotency_namespace", "proposal_input_invalid",
     "invalid_frontmatter", "frontmatter_not_obsidian_canonical", "frontmatter_envelope_invalid", "frontmatter_missing",
     "frontmatter_native_render_invalid", "frontmatter_empty_mapping_date_management",
-    "frontmatter_number_non_finite", "frontmatter_value_too_deep", "frontmatter_value_too_large",
+    "frontmatter_number_non_finite", "frontmatter_value_not_well_formed", "frontmatter_value_too_deep", "frontmatter_value_too_large",
     "unsupported_frontmatter_key", "unsupported_frontmatter_value",
     // Creation, deletion, move.
     "create_content_invalid", "create_domain_mismatch", "create_format_invalid", "create_key_mismatch",
@@ -102,7 +102,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "headless_create_target_exists", "headless_markdown_plan_target_missing", "headless_publication_stage_changed",
     "headless_replacement_superseded", "dated_attempt_stopped", "publication_directory_changed",
     "headless_markdown_seal_basis", "headless_markdown_seal_dates", "headless_markdown_seal_policy",
-    "headless_markdown_seal_seal", "headless_markdown_seal_size",
+    "headless_markdown_seal_seal", "headless_markdown_seal_size", "headless_markdown_plan_outdated",
     "delete_note_has_backlinks", "delete_note_not_found", "delete_target_mismatch",
     "native_move_target_mismatch", "move_metadata_unavailable",
     "base_changed_during_selection", "base_or_selection_changed", "query_base_snapshot_mismatch",
@@ -113,6 +113,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "asset_destination_exists", "asset_file_reference_changed", "asset_source_changed", "asset_source_policy_changed",
   ],
   ask_person: [
+    "denied_folder_missing", "denied_folders_mismatch",
     // Obsidian Desktop, or a setting of this server.
     "tool_requires_obsidian", "listing_requires_obsidian", "frontmatter_requires_obsidian",
     "base_query_requires_obsidian", "base_schema_requires_obsidian", "base_row_selection_requires_desktop",
@@ -159,7 +160,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
   ],
   stop: [
     "headless_search_cancelled", "cancelled", "apply_confirmation_declined", "consent_denied",
-    "hidden_path_write_refused", "headless_note_too_large", "headless_base_file_too_large",
+    "hidden_path_write_refused", "denied_folder", "denied_folders_tool_off", "headless_note_too_large", "headless_base_file_too_large",
     "headless_note_unsupported_encoding", "markdown_bom_base_projection_unsupported",
     "delete_physical_path_unsupported", "move_physical_path_unsupported",
     "incomplete_or_unsupported_selection", "asset_file_url_forbidden", "asset_conversion_unverified",

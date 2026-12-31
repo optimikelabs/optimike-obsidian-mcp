@@ -52,6 +52,22 @@ for (const eol of ["\n", "\r\n"]) {
   assert.match(compiled.proof.patchDigest, /^[a-f0-9]{64}$/u);
 }
 
+// Half of a surrogate pair matches inside a character of the note: replacing it would leave the other half, written
+// as U+FFFD. Refused wherever the text comes from; the whole character is replaced like any other text.
+for (const operation of [
+  { op: "replace_literal", search: "\ud83d", replacement: "Z" },
+  { op: "replace_literal", search: "\ude00", replacement: "Z" },
+  { op: "replace_literal", search: "x", replacement: "\ud83d" },
+  { op: "append_body", text: "\ude00" },
+  { op: "prepend_body", text: "a\ud83d" },
+]) {
+  assert.equal(reason(() => compileTextPatch("x\u{1f600}y\n", [operation])), "text_patch_value_not_well_formed", JSON.stringify(operation));
+}
+assert.equal(
+  compileTextPatch("x\u{1f600}y\n", [{ op: "replace_literal", search: "\u{1f600}", replacement: "\u{1f680}" }]).nextContent,
+  "x\u{1f680}y\n",
+);
+
 const multiple = "---\ntitle: safe\n---\nneedle\nneedle\n";
 assert.equal(
   reason(() => compileTextPatch(multiple, [{ op: "replace_literal", search: "needle", replacement: "done" }])),

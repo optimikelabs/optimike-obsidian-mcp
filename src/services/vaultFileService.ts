@@ -18,6 +18,7 @@ import type { RequestContext } from "../utils/index.js";
 import { extractInlineTags } from "./markdownTags.js";
 import { assertNewNotePath, assertNoFoldedSibling } from "./noteNameMcp.js";
 import { assertVisibleVaultWritePath } from "./hiddenVaultPath.js";
+import { deniedFolders } from "./deniedFolders.js";
 
 export type VaultFileReadResult = {
   path: string;
@@ -169,6 +170,7 @@ export class VaultFileService {
         context,
       );
     }
+    deniedFolders().assertAllowed(normalized);
     return absolutePath;
   }
 

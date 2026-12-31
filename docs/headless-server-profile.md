@@ -540,10 +540,14 @@ only its descendants. Combined text and frontmatter plans require both families.
 Using the exact on-disk spelling is required.
 
 The selected families expose plan and status. A plan writes its seal to a private
-journal outside the vault. Each receipt has `applyAllowed: false`, except a
-new-note plan when creation without Obsidian is enabled (next section). The existing
-Frontmatter Date Manager settings and vault timezone are used to prepare dates
-in the sealed content. For a new note or a whole-note replacement, those date
+journal outside the vault. Each receipt has `applyAllowed: false`, unless the
+plan's family is also published for application: `note-create` (see
+[Creating new notes](#creating-new-notes-without-obsidian-laboratory)),
+`note-replace` (see [Replacing a note](#replacing-a-note-without-obsidian-laboratory-linux)),
+`text-patch` and `frontmatter-patch` (see
+[Changing part of a note](#changing-part-of-a-note-without-obsidian-laboratory-linux)).
+The existing Frontmatter Date Manager settings and vault timezone are used to
+prepare dates in the sealed content. Those date
 values are a preview: the application sets them again at its own time (see
 [Dates of a write without Obsidian](#dates-of-a-write-without-obsidian)). The
 planner leaves every vault file unchanged. A missing,
@@ -559,8 +563,9 @@ SHA-256 through the text plan tool's `proposal` argument.
 
 Creation and modification take the time of the application, as Obsidian
 with Frontmatter Date Manager does when it saves; the plan seals everything
-else. This holds for `obsidian_note_create_*` and `obsidian_note_replace_*`
-(both described below):
+else. This holds for `obsidian_note_create_*`, `obsidian_note_replace_*`,
+`obsidian_text_patch_*` and `obsidian_frontmatter_patch_*` (all described below;
+a patch follows what is said of a replacement):
 
 - the plan seals the content without the values of the date policy's fields:
   its seal binds the SHA-256 of the sealed content once the lines of those
@@ -623,7 +628,11 @@ later status (`dateRewrite.appliedAt` present): the creation's
 `dateRewrite.resultSha256` then name the published bytes.
 
 Plans sealed before this rule have no `datesSetAt` and keep the former
-behaviour: their dates were set at the seal and are published as they are.
+behaviour: their dates were set at the seal and are published as they are. A
+text or frontmatter patch sealed by 4.1.0 or earlier is the exception: no server
+could apply it. Its status answers `applyAllowed: false` with
+`headless_markdown_plan_outdated`, and its apply is refused, the note unchanged.
+Plan the same change again with a new key.
 `node scripts/test-headless-dates-at-apply.mjs` checks this rule (Linux for the
 publication).
 
@@ -1242,10 +1251,56 @@ touched: put the renamed folder back, then call
 can also answer `publication_unverified` without `keptFile` until
 `obsidian_note_replace_recover` has run.
 
+#### Changing part of a note without Obsidian (laboratory, Linux)
+
+Off by default. Two more families of
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` publish a targeted change of an
+existing note, so that an agent does not send a whole note back to change one
+line. Each is named on its own, also in
+`OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES`:
+
+| Family | Tools published | Change |
+| --- | --- | --- |
+| `text-patch` | `obsidian_text_patch_apply`, `obsidian_text_patch_recover` | The body |
+| `frontmatter-patch` | `obsidian_frontmatter_patch_apply`, `obsidian_frontmatter_patch_recover` | The properties |
+
+A text patch that also carries `frontmatterOperations` needs both families. With
+one of them only, its plan has `applyAllowed: false` and its apply is refused
+with `headless_markdown_plan_forbidden`, without any effect.
+
+The plan seals the complete next version of the note, and the server publishes
+it exactly as a replacement: everything above applies, with the same settings
+(allowed directories, Sync receipt, save journal, authorized vault, worker
+state), the same atomic exchange, the same refusals, and the same recovery by
+the family's own `recover` tool. So:
+
+- a note that changed since the plan is refused before any effect
+  (`headless_markdown_seal_basis`), even when the change is elsewhere in the
+  note: read it and plan again;
+- outside the lines the patch names and the date fields the application sets,
+  the published bytes are those of the note (line endings, decomposed accents,
+  other properties as written, missing final line break);
+- a second apply of the same plan changes nothing;
+- the limits of a replacement remain: Linux only, and the note is at most 2 MiB
+  before and after. `MCP_GUARDED_MAX_WRITE_CHARS` (100,000 by default) counts the
+  whole note after the change, not the size of the patch: a longer note is
+  refused at the plan with `write_content_too_large`;
+- the reconciliation described above for `obsidian_note_replace_plan` and
+  `obsidian_note_replace_apply` also runs at the plan and apply of each published
+  patch family.
+
+A configuration that already named `text-patch` or `frontmatter-patch` in
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` published nothing for them up to
+4.1.0. It now publishes them, and the server refuses to start without the save
+journal: remove the names to keep patches at the plan.
+
+`node scripts/test-headless-targeted-patch-publication.mjs` checks these families
+on a synthetic vault, with a stop at each step of the publication (Linux).
+
 #### Authorizing one vault by its identity
 
 `OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY` names the one vault where this
-server may publish note replacements without the test vault marker. It is empty
+server may publish note replacements and patches without the test vault marker. It is empty
 by default. When it is set, it decides alone: the marker is ignored. It lives in
 the server's configuration, so nothing that writes in the vault can grant it,
 and a copy of the vault does not carry it.
@@ -1261,8 +1316,8 @@ node --input-type=module -e 'const { realpathSync } = await import("node:fs"); c
 Copy its 64 characters into the setting. The server never prints the identity
 or the vault's path at startup.
 
-With the setting and `note-replace` published, the server refuses to start
-unless all of these hold. These checks write nothing in the vault:
+With the setting and `note-replace`, `text-patch` or `frontmatter-patch`
+published, the server refuses to start unless all of these hold. These checks write nothing in the vault:
 
 | Checked at startup | Reason of the refusal |
 | --- | --- |
@@ -1299,16 +1354,16 @@ compare. The worker state is named after the same identity: if it changes,
 earlier interrupted operations are not found again.
 
 To stop publishing replacements, empty this setting only, and restart. The tools
-disappear. Keep `note-replace` and both directory lists until a start prints no
+disappear. Keep the family names and both directory lists until a start prints no
 `headless_replace_unsettled`. That line means a replacement was interrupted
 just before: it is neither written nor settled, the line names the file kept
 next to the note, and the save journal still holds the version before and the
 replacement. Put the setting back and restart to settle it without writing the
 note again, then empty the setting once more. After a start without that line,
-remove `note-replace` from both family lists. When no family is left in either
+remove those families from both family lists. When no family is left in either
 list, no start can print it. While the authorization is removed, a call to
-`obsidian_note_replace_apply` or `obsidian_note_replace_recover` may answer that
-the tool requires Obsidian Desktop: opening Obsidian does not settle that
+`obsidian_note_replace_apply` or `obsidian_note_replace_recover` (or those of a
+patch family) may answer that the tool requires Obsidian Desktop: opening Obsidian does not settle that
 replacement. Restore the authorization and restart the server.
 
 #### Reverting a note to a save journal version

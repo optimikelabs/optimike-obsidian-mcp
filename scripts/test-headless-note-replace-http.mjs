@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Headless note replacement over Streamable HTTP + JWT (note-replace), on synthetic vaults only.
-//   node scripts/test-headless-note-replace-http.mjs [--only=H1,H2]
+// Headless note replacement and targeted patches over Streamable HTTP + JWT, on synthetic vaults only.
+//   node scripts/test-headless-note-replace-http.mjs [--only=H1,H5]
 // The real server runs in headless-filesystem mode over HTTP with JWT on an ephemeral loopback port.
 // The JWT secret is generated in memory for each run and is never written to disk.
 // Over HTTP the tool profile comes from the route (/mcp is standard), not from MCP_TOOL_PROFILE: every
@@ -45,7 +45,9 @@ const skippedOffLinux = [];
 
 const publishing = { OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: "note-create,note-replace",
   OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: "note-create,note-replace" };
-const planningOnly = { OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: "note-create,note-replace" };
+const patching = { OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: "text-patch,frontmatter-patch",
+  OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: "text-patch,frontmatter-patch" };
+const planningOnly = { OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: "note-create,note-replace,text-patch,frontmatter-patch" };
 
 async function unusedPort() {
   const probe = createServer();
@@ -160,13 +162,14 @@ try {
   await writeFile(path.join(vault, ".optimike-headless-test-vault"), vaultIdentity(vault) + "\n");
   await freshReceipt();
 
-  await check("H0 closed by default: without the apply family no HTTP route publishes a note-replace writer", false, async () => {
+  await check("H0 closed by default: without the apply family no HTTP route publishes a writer of a sealed plan", false, async () => {
     for (const families of [{}, planningOnly]) {
       const instance = await server(families);
       try {
         for (const route of ROUTES) {
           const names = new Set((await tools(instance, route)).map(tool => tool.name));
-          for (const name of ["obsidian_note_replace_apply", "obsidian_note_replace_recover", "obsidian_note_create_apply"]) {
+          for (const name of ["obsidian_note_replace_apply", "obsidian_note_replace_recover", "obsidian_note_create_apply",
+            "obsidian_text_patch_apply", "obsidian_text_patch_recover", "obsidian_frontmatter_patch_apply", "obsidian_frontmatter_patch_recover"]) {
             assert.ok(!names.has(name), `${route} ${JSON.stringify(families)} publishes ${name}`);
           }
         }
@@ -251,6 +254,68 @@ try {
         } finally { await instance.stop(); }
       }
     } finally { await writeFile(marker, identity + "\n"); }
+  });
+
+  await check("H5 with the two patch families named, every route publishes their lifecycle and no other writer, and each commits over HTTP", true, async () => {
+    const instance = await server(patching);
+    try {
+      for (const route of ROUTES) {
+        const published = await tools(instance, route), names = published.map(tool => tool.name);
+        for (const family of ["text_patch", "frontmatter_patch"]) for (const role of ["plan", "apply", "status", "recover"]) {
+          assert.ok(names.includes(`obsidian_${family}_${role}`), `${route} does not publish obsidian_${family}_${role}`);
+        }
+        for (const tool of published) assert.ok(tool.annotations?.readOnlyHint === true || /^obsidian_(text|frontmatter)_patch_/u.test(tool.name),
+          `${route} publishes the writer ${tool.name}`);
+      }
+      const client = await instance.connect("/mcp");
+      try {
+        const body = { op: "replace_literal", search: "Target.", replacement: "Changed." }, key = { op: "set", key: "label", value: "changed" };
+        const before = "---\nlabel: old\nkept:   1\n---\nTarget.\r\nNo final break";
+        const inBody = before.replace("Target.", "Changed."), inKey = text => text.replace("label: old", 'label: "changed"');
+        for (const [name, tool, input, after] of [["text", "obsidian_text_patch", { operations: [body] }, inBody],
+          ["frontmatter", "obsidian_frontmatter_patch", { operations: [key] }, inKey(before)],
+          ["composed", "obsidian_text_patch", { operations: [body], frontmatterOperations: [key] }, inKey(inBody)]]) {
+          const relative = `Allowed/H5-${name}.md`, idempotencyKey = `patch-http-${process.pid}-${name}`;
+          await writeFile(path.join(vault, relative), before);
+          await freshReceipt();
+          const plan = await call(client, tool + "_plan", { path: relative, idempotencyKey, ...input });
+          assert.ok(!plan.error && plan.body.planRef, JSON.stringify(plan.body));
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const applied = await call(client, tool + "_apply", { planRef: plan.body.planRef, idempotencyKey });
+            assert.equal(applied.body.outcome, "committed", JSON.stringify(applied.body));
+          }
+          assert.equal((await call(client, tool + "_status", { planRef: plan.body.planRef })).body.outcome, "committed");
+          assert.equal(await readFile(path.join(vault, relative), "utf8"), after, name);
+        }
+        const replaced = await call(client, "obsidian_note_replace_apply", {});
+        assert.ok(replaced.error, "note-replace is not published with the patches");
+      } finally { await client.close().catch(() => {}); }
+      // The same call without the token, or with another secret's token, never reaches a tool.
+      const forged = await new SignJWT({ cid: "forged", scope: "mcp" }).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime("10m").sign(randomBytes(48));
+      for (const headers of [{}, { Authorization: "Bearer " + forged }]) {
+        const unchanged = await hashVault();
+        const answer = await fetch(instance.base + "/mcp", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...headers },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "obsidian_text_patch_apply", arguments: { planRef: "x", idempotencyKey: "x" } } }) });
+        assert.equal(answer.status, 401, await answer.text());
+        assert.equal(await hashVault(), unchanged);
+      }
+    } finally { await instance.stop(); }
+  });
+
+  await check("H6 one patch family named publishes that family alone, and the other one's direct call is refused without effect", true, async () => {
+    for (const [family, own, other] of [["text-patch", "obsidian_text_patch", "obsidian_frontmatter_patch"], ["frontmatter-patch", "obsidian_frontmatter_patch", "obsidian_text_patch"]]) {
+      const instance = await server({ ...patching, OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: family });
+      try {
+        const names = new Set((await tools(instance, "/mcp")).map(tool => tool.name));
+        for (const role of ["apply", "recover"]) assert.deepEqual([names.has(`${own}_${role}`), names.has(`${other}_${role}`)], [true, false], `${family} ${role}`);
+        const client = await instance.connect("/mcp/full"), before = await hashVault();
+        try {
+          const refused = await call(client, other + "_apply", {});
+          assert.ok(refused.error && reasonOf(refused) === "headless_publication_create_only", JSON.stringify(refused.body).slice(0, 400));
+          assert.equal(await hashVault(), before);
+        } finally { await client.close().catch(() => {}); }
+      } finally { await instance.stop(); }
+    }
   });
 } finally {
   await rm(scratch, { recursive: true, force: true });

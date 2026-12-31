@@ -76,6 +76,11 @@ class FakeGovernedNoteReplaceRuntime {
     this.reset();
   }
 
+  // With Obsidian, every family applies.
+  applies() {
+    return true;
+  }
+
   reset(content = INITIAL) {
     this.content = content;
     this.cachedContent = content;

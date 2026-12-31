@@ -766,6 +766,12 @@ try {
     ["A6", "create-live", "creation resent to a second server while the first is not admitted: one publication, honest answers"],
     ["A7", "create-lapsed", "creation resent to a second server once the first one's lease lapsed: one publication, honest answers"],
     ["A8", "create-stale", "creation resent from a read older than the admission of the first: its decision on that read is refused and moves nothing"],
+    ...["text", "frontmatter"].flatMap((family, index) => [
+      ["same", "resent in the same server while the first apply is not admitted: one publication, the commit answered"],
+      ["live", "resent to a second server while the first is not admitted: one publication, honest answers"],
+      ["lapsed", "resent to a second server once the first one's lease lapsed: one publication, honest answers"],
+      ["stale", "resent from a read older than the admission of the first: its decision on that read is refused and moves nothing"],
+    ].map(([order, title], rank) => [`A${10 + index * 4 + rank}`, `${family}-${order}`, `${family} patch ${title}`])),
   ];
   for (const [name, scenario, title] of scenarios) {
     await check(`${name} ${title}`, async () => {

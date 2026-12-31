@@ -1,4 +1,5 @@
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
+import { isDeniedFolderRefusal } from "./deniedFolders.js";
 import type { RequestContext } from "../utils/index.js";
 import {
   STATIC_MARKDOWN_LIMITATION,
@@ -105,12 +106,13 @@ function toIssue(finding: NoteInspectFinding): FormatIssue {
 function notChecked(
   result: FormatValidationResult,
   reason: Extract<VaultCheck, { status: "not_checked" }>["reason"],
+  explanation = NOT_CHECKED_REASONS[reason],
 ): MarkdownValidationWithVault {
   return {
     ...result,
     limitations: [
       ...result.limitations,
-      `Markdown was not checked against the vault: ${NOT_CHECKED_REASONS[reason]}`,
+      `Markdown was not checked against the vault: ${explanation}`,
     ],
     vaultCheck: { status: "not_checked", reason },
   };
@@ -151,6 +153,10 @@ export async function checkMarkdownAgainstVault(
       timeoutMs,
     );
   } catch (error) {
+    // The answer would say which closed titles exist, and suggest them.
+    if (isDeniedFolderRefusal(error)) {
+      return notChecked(result, "bridge_unavailable", "folders of this vault are closed to AI access, so Obsidian was not asked.");
+    }
     const code = error instanceof McpError ? error.code : undefined;
     return notChecked(
       result,

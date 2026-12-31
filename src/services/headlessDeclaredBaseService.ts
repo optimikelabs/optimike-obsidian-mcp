@@ -28,6 +28,7 @@ import {
 } from "./headlessDeclaredPropertyIndex.js";
 import type { BaseQueryRequest, BaseQueryResponse } from "./obsidianRestAPI/types.js";
 import { readConfiguredHeadlessSync } from "./upstreamSyncEvidence.js";
+import { deniedFolders } from "./deniedFolders.js";
 import { isVaultPathExcluded, type createVaultExclusionMatcher } from "./vaultExclusions.js";
 import {
   findSiblingPathCollisions,
@@ -98,6 +99,8 @@ async function inventory(root: string, exclusions: ReturnType<typeof createVault
       // Obsidian does not index hidden entries either.
       if (entry.name.startsWith(".")) continue;
       const diskPath = prefix + entry.name;
+      // Not even counted: the owner closed it to the reader of this answer.
+      if (deniedFolders().denies(diskPath)) continue;
       if (/[\\\x00-\x1f�]/u.test(entry.name)) {
         result.skippedEntries++;
         continue;

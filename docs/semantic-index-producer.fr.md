@@ -26,7 +26,8 @@ explicitement un encodeur distant en HTTP et transmet le texte des notes en clai
 
 La CLI parcourt le Markdown UTF-8 en lecture seule et ignore les noms commençant
 par un point. Elle applique les exclusions par défaut du serveur MCP et les
-motifs de `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` du processus producteur, en plus
+motifs de `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` du processus producteur, et saute les dossiers
+de son `OBSIDIAN_DENIED_FOLDERS` ([dossiers fermés](denied-folders.fr.md)), en plus
 des exclusions de la CLI et de Smart Connections. Répéter `--exclude-path` pour chaque chemin relatif à exclure,
 fichier ou dossier, en respectant la casse et avec des barres obliques. Répéter
 `--exclude-heading` pour chaque titre exact à exclure parmi les titres reconnus

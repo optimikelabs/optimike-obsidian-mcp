@@ -520,8 +520,10 @@ export async function executeFilesystemWrite(
     // The dates of the attempt that publishes: taken now, under the lock, once nothing can refuse it but the save
     // journal. The row is bound to the dated bytes before they are kept, so recovery reads its images against them.
     if (command.dates) {
-      const stamped = stampSealedDates(await readVaultDatePolicy(context.root), command.dates, plan.relativePath, utf8(plan.bytes),
-        { content: utf8(current.state.bytes), birthtimeMs: current.state.birthtimeMs }, Date.now());
+      // An unreadable date policy is a refusal too: nothing has been written yet, and the caller must be told so.
+      const policy = await readVaultDatePolicy(context.root).catch(() => undefined);
+      const stamped = policy ? stampSealedDates(policy, command.dates, plan.relativePath, utf8(plan.bytes),
+        { content: utf8(current.state.bytes), birthtimeMs: current.state.birthtimeMs }, Date.now()) : { refusal: "policy" as const };
       assertVaultBinding(context.root, context.binding);
       if ("refusal" in stamped) {
         throw new McpError(BaseErrorCode.CONFLICT, "The sealed plan cannot be dated now, so the note was not changed.",

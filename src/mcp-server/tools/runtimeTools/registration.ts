@@ -215,7 +215,7 @@ export async function registerRuntimeTools(
     pendingOperationSources.push(governedCanvasRuntime);
   }
   registerOperationCockpitTool(server, pendingOperationSources);
-  registerSaveJournalAlertsTool(server, () => governedNoteReplaceRuntime?.replacePublishable === true);
+  registerSaveJournalAlertsTool(server, () => governedNoteReplaceRuntime?.publishedReplacements ?? []);
   registerOperationCloseTool(server, governedNoteReplaceRuntime?.planningOnly ? undefined : governedNoteReplaceRuntime);
 
   const headlessFamilies = configuredHeadlessMarkdownPlans();

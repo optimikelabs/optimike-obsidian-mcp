@@ -1,4 +1,5 @@
 import ignore from "ignore";
+import { deniedFolders } from "./deniedFolders.js";
 import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
 
 export const DEFAULT_VAULT_EXCLUDE_PATTERNS = [
@@ -56,5 +57,5 @@ export function isVaultPathExcluded(
   const normalized = normalizeVaultPathIdentity(
     normalizeVaultRelativePath(filePath),
   );
-  return normalized.length > 0 && matcher.ignores(normalized);
+  return normalized.length > 0 && (matcher.ignores(normalized) || deniedFolders().denies(normalized));
 }

@@ -340,8 +340,13 @@ export type StampedDates = { content: string; sha256: string; stampedAt: string;
 /** Date the sealed bytes now: the modification by the same rules as the seal, the creation kept (from the replaced
  * note) or added. Refused unless the result differs from the sealed bytes on the date lines only, every field the
  * seal dated is dated again, and no date value comes from the sealed preview. `source`: the note replaced, as read under
- * the lock (absent for a creation). */
-export function stampSealedDates(policy: FilesystemDatePolicy, sealed: SealedDates, path: string, content: string,
+ * the lock (absent for a creation). A note whose date lines cannot be edited (a property outside the editable subset,
+ * when no date was due at the seal but one is now) is refused like any other: nothing is written before this returns. */
+export function stampSealedDates(...input: Parameters<typeof stampDatesNow>): ReturnType<typeof stampDatesNow> {
+  try { return stampDatesNow(...input); } catch { return { refusal: "dates" }; }
+}
+
+function stampDatesNow(policy: FilesystemDatePolicy, sealed: SealedDates, path: string, content: string,
   source: { content: string; birthtimeMs: number } | undefined, now: number):
   { refusal: "policy" | "seal" | "dates" | "size" } | StampedDates {
   if (policy.digest !== sealed.policyDigest) return { refusal: "policy" };

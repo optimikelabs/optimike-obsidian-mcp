@@ -3,6 +3,7 @@ import { lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { parseDocument } from "yaml";
 import { extractInlineTags } from "../../dist/services/markdownTags.js";
+import { configureDeniedFolders } from "../../dist/services/deniedFolders.js";
 import { semanticVaultBinding } from "../../dist/services/semanticVaultBinding.js";
 import {
   createVaultExclusionMatcher, isVaultPathExcluded, parseVaultExcludePatterns,
@@ -66,6 +67,8 @@ export async function inventory(vault, excludedPaths, excludedByProfile = () => 
   const mcpExclusions = createVaultExclusionMatcher(
     parseVaultExcludePatterns(process.env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS),
   );
+  // isVaultPathExcluded then answers for the closed folders too.
+  configureDeniedFolders(process.env.OBSIDIAN_DENIED_FOLDERS, vault);
   // Filter only known exclusions. A failed traversal of an included entry aborts.
   async function walk(relative) {
     const directory = path.join(vault, relative);

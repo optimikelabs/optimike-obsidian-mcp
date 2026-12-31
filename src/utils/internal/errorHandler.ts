@@ -18,6 +18,7 @@ import {
   NOTE_NAME_REASON_CODES, checkNoteName, isNoteNameHint, isNoteNameReasonCode,
 } from "../../services/noteNameRules.js";
 import { NATIVE_MOVE_PUBLIC_REASON_CODES, isNativeMoveHint } from "../../services/nativeNoteMoveRefusals.js";
+import { insteadOfTool } from "../../mcp-server/deniedFoldersGate.js";
 import { refusalGuidance } from "../../services/refusalGuidance.js";
 import { isDatePreparationCheck } from "../../services/datePreparationProvenance.js";
 import {
@@ -343,9 +344,15 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "headless_entry_changed",
   "headless_markdown_plan_changed",
   "headless_markdown_plan_forbidden",
+  "headless_markdown_plan_outdated",
+  "headless_markdown_sync_running_retry",
   "headless_markdown_publish_path_forbidden",
   "headless_publication_create_only",
   "hidden_path_write_refused",
+  "denied_folder",
+  "denied_folder_missing",
+  "denied_folders_tool_off",
+  "denied_folders_mismatch",
   "headless_recovery_database_blocked",
   "headless_markdown_invalid_path",
   "headless_create_target_exists",
@@ -505,6 +512,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "frontmatter_projection_missing_or_invalid",
   "frontmatter_unclosed",
   "frontmatter_value_too_deep",
+  "frontmatter_value_not_well_formed",
   "frontmatter_value_too_large",
   "frontmatter_yaml_invalid",
   "incomplete_or_unsupported_selection",
@@ -582,6 +590,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "text_patch_projection_missing_or_invalid",
   "text_patch_total_too_large",
   "text_patch_value_invalid",
+  "text_patch_value_not_well_formed",
   "text_patch_value_too_large",
   "too_many_patch_operations",
   "unsupported_date_property_configuration",
@@ -903,6 +912,14 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
     return "The filesystem link index contains an invalid reference. Rebuild it with a fresh filesystem cache database.";
   if (reasonCode === "hidden_path_write_refused")
     return "Direct write tools refuse hidden vault paths (a path segment starting with '.'). Retrying will not change the result.";
+  if (reasonCode === "denied_folder")
+    return "The vault owner closed one or more folders to AI access. This request targets such a folder, or cannot be answered without it. Do not look for another route.";
+  if (reasonCode === "denied_folder_missing")
+    return "A folder listed in OBSIDIAN_DENIED_FOLDERS was renamed, moved or deleted. Vault access stays closed until the owner corrects the setting and restarts the server, or restores the folder.";
+  if (reasonCode === "denied_folders_tool_off")
+    return "This tool is turned off because the vault owner closed one or more folders to AI access, and its answer cannot be separated from them.";
+  if (reasonCode === "denied_folders_mismatch")
+    return "This client closes vault folders with OBSIDIAN_DENIED_FOLDERS, but the shared server does not close the same ones. Nothing was sent to it. The owner must give both the same setting, then restart the server.";
   if (reasonCode === "headless_publication_create_only")
     return "Headless publication only allows the configured Markdown note families in configured agent directories.";
   if (reasonCode === "headless_markdown_invalid_path")
@@ -1559,6 +1576,7 @@ export function publicMcpToolErrorPayload(
     retryable: publicDetails.retryable,
     mutationMayHaveApplied: publicDetails.mutationMayHaveApplied,
   });
+  const instead = reasonCode === "denied_folders_tool_off" ? ` ${insteadOfTool(options.toolName)}` : "";
   return {
     ok: false,
     requestId:
@@ -1567,9 +1585,9 @@ export function publicMcpToolErrorPayload(
         : undefined,
     error: {
       code,
-      message: guidance.nextAction === "retry"
+      message: (guidance.nextAction === "retry"
         ? publicErrorMessage(code, reasonCode, publicDetails.retryable)
-        : publicErrorMessage(code, reasonCode, publicDetails.retryable).replace(/\bRetry later\./u, "Follow nextAction."),
+        : publicErrorMessage(code, reasonCode, publicDetails.retryable).replace(/\bRetry later\./u, "Follow nextAction.")) + instead,
       details: { ...publicDetails, ...(indexFreshness && { indexFreshness }), ...guidance },
     },
   };

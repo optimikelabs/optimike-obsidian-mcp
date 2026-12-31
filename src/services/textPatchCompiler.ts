@@ -155,6 +155,11 @@ function assertString(value: unknown, field: string): asserts value is string {
 }
 
 function assertOperationText(value: string, field: string): void {
+  // Half of a surrogate pair is not UTF-8 text: searched, it matches inside a character of the note and breaks it.
+  if (/\p{Surrogate}/u.test(value)) {
+    fail("Text patch values must be well-formed Unicode: one holds half of a surrogate pair.",
+      "text_patch_value_not_well_formed", { field });
+  }
   assertNoBareCarriageReturns(value);
   if (byteLength(value) > MAX_OPERATION_TEXT_BYTES) {
     fail("A text patch value exceeds the P4 compiler size limit.", "text_patch_value_too_large", {

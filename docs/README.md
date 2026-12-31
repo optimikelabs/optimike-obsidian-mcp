@@ -41,6 +41,7 @@ French operator guides are linked alongside their English equivalents.
 | How do I test Desktop metadata with synthetic data?                 | [Desktop oracle](native-oracle.md)                                                |
 | How do agents that only see the vault through MCP get its AGENTS.md? | [Vault agent instructions](vault-instructions.md)                                     |
 | How do external reads, handoff, move and link repair work?           | [External Roots Setup](external-roots-setup.md)                                       |
+| How do I close some folders of my vault to AI access?                | [Closing folders to AI access](denied-folders.md)                                     |
 | What is the supported HTTP security boundary?                        | [Security](../SECURITY.md) and [HTTP ADR](adr/ADR-HTTP-External-Artifact-Delivery.md) |
 | Which OSS gateway profile has been proven end to end?                | [OSS Gateway Compatibility](gateway-compatibility.md)                                 |
 | How are Operon reads and mutations governed?                         | [Operon MCP Contract](operon-mcp-contract.md)                                         |
