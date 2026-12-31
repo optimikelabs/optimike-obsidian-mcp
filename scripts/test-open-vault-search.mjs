@@ -98,10 +98,10 @@ const { z } = await import("zod/v3");
 const schema = z.object(ObsidianGlobalSearchInputSchemaShape);
 const api = new ObsidianRestApiService();
 
-async function search(params, { budgetMs } = {}) {
+async function search(params, { budgetMs, signal } = {}) {
   const before = simpleSearches;
   const { message, ...result } = await processObsidianGlobalSearch(
-    schema.parse({ responseMode: "detailed", ...params }), { requestId: "open-vault", timestamp: "" }, api, undefined, undefined, budgetMs);
+    schema.parse({ responseMode: "detailed", ...params }), { requestId: "open-vault", timestamp: "" }, api, undefined, signal, budgetMs);
   return { result, usedObsidian: simpleSearches > before || message.includes("API search successful") };
 }
 const paths = ({ result }) => result.results.map((note) => note.path).sort();
@@ -267,6 +267,30 @@ test("a search that reaches the time limit returns what it found as partial, and
   assert.equal(result.totalFilesFound, result.coverage.candidatesScanned);
 });
 
+test("endless regexes, from the folder or through Obsidian, leave the server responsive and the other searches complete", async () => {
+  await write("Sans fin.md", `${"a".repeat(60)}!`);
+  const endless = { query: "^(a+)+$", useRegex: true };
+  for (const fromFolder of [true, false]) {
+    bridge = fromFolder;
+    let beats = 0;
+    const heart = setInterval(() => beats++, 50);
+    const cancel = new AbortController();
+    const running = Array.from({ length: 4 }, () => search(endless, { budgetMs: 5_000 }));
+    const cancelled = assert.rejects(search(endless, { budgetMs: 60_000, signal: cancel.signal }), { code: "SERVICE_UNAVAILABLE" });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    cancel.abort();
+    await cancelled;
+    // The last one waits for its turn, and leaves with its own answer.
+    const patient = search({ query: "aaa" }, { budgetMs: 60_000 });
+    await Promise.all(running.map((one) => assert.rejects(one, { code: "TIMEOUT" })));
+    const { result, usedObsidian } = await patient;
+    clearInterval(heart);
+    assert.equal(result.totalFilesFound, 1);
+    if (fromFolder) assert.equal(usedObsidian, false);
+    assert.ok(beats > 20, `${beats} beats`);
+  }
+});
+
 test("snippets that the page does not show are not kept, and a page too large for the memory limit is partial", async () => {
   // Each note gives 2 million characters of snippets, against a limit of 32 million.
   await Promise.all(Array.from({ length: 40 }, async (_, i) => {
@@ -294,7 +318,7 @@ test("a note renamed after the folder was listed is found under its new name", a
   let renamed;
   const scan = {
     entersDirectory: () => true, pattern: "mot", flags: "g", literal: "mot", words: ["mot"],
-    snippets: 1, contextLength: 5, keeps: () => true, order: () => 0, shown: 50, timeLimitMs: 10_000,
+    snippets: 1, contextLength: 5, keeps: () => true, order: () => 0, shown: 50, timeLimitMs: () => 10_000,
   };
   scan.accepts = (notePath) => {
     if (!renamed) renameSync(file, path.join(vault, "Après.md"));

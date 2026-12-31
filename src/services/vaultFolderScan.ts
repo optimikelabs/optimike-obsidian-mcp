@@ -16,6 +16,8 @@ const PROOF_TIMEOUT_MS = 5_000;
 const MAX_SNIPPET_CHARS = 32 * 1024 * 1024;
 // A note renamed or deleted between the listing and its reading fails the first attempt.
 const ATTEMPTS = 2;
+// For the whole server. Every scan keeps several threads busy, and the server needs its own.
+const MAX_SCANS = 2;
 
 /** The folder cannot stand in for Obsidian's own answer: search through Obsidian. */
 export class VaultFolderScanUnavailable extends Error {}
@@ -39,7 +41,8 @@ export type VaultFolderScan = {
   /** Order of the results, and how many of the first ones may need their snippets. */
   order: (a: ScannedNote, b: ScannedNote) => number;
   shown: number;
-  timeLimitMs: number;
+  /** Read when the scan starts, after its turn has come. */
+  timeLimitMs: () => number;
 };
 export type VaultFolderResult = {
   files: number;
@@ -80,15 +83,45 @@ async function listNotes(root: string, scan: VaultFolderScan, signal: AbortSigna
   return [...notes].map(([notePath, diskPath]) => ({ path: notePath, diskPath }));
 }
 
+let scans = 0;
+const waiting: (() => void)[] = [];
+
+/** Waits for one of the MAX_SCANS places, first come first served. An aborted search leaves the line. */
+async function takePlace(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  if (scans < MAX_SCANS) {
+    scans++;
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const enter = () => {
+      signal.removeEventListener("abort", leave);
+      resolve();
+    };
+    const leave = () => {
+      waiting.splice(waiting.indexOf(enter), 1);
+      reject(signal.reason);
+    };
+    waiting.push(enter);
+    signal.addEventListener("abort", leave, { once: true });
+  });
+}
+
+function leavePlace(): void {
+  const next = waiting.shift();
+  if (next) next();
+  else scans--;
+}
+
 /** Reads the files in worker threads until all are read or a limit is reached. */
 function readNotes(
+  workers: Worker[],
   files: { path: string; diskPath: string }[],
   scan: VaultFolderScan,
   signal: AbortSignal,
   timeLimit: AbortSignal,
 ): Promise<VaultFolderResult> {
   const result: VaultFolderResult = { files: files.length, read: 0, candidates: 0, notes: [] };
-  const workers: Worker[] = [];
   let snippetChars = 0;
 
   /** False when the snippets the answer needs are themselves too large. */
@@ -160,12 +193,19 @@ export async function scanOpenVaultFolder(
   scan: VaultFolderScan,
   signal: AbortSignal,
 ): Promise<VaultFolderResult> {
-  const timeLimit = AbortSignal.timeout(scan.timeLimitMs);
+  await takePlace(signal);
+  const workers: Worker[] = [];
+  let timeLimit: AbortSignal | undefined;
   try {
-    return await scanProvenFolder(service, configuredRoot, scan, signal, timeLimit);
+    const timeLimitMs = Math.max(1, Math.floor(scan.timeLimitMs()));
+    timeLimit = AbortSignal.timeout(timeLimitMs);
+    return await scanProvenFolder(service, configuredRoot, scan, signal, timeLimit, Math.min(PROOF_TIMEOUT_MS, timeLimitMs), workers);
   } catch (error) {
-    if (!timeLimit.aborted) throw error;
+    if (!timeLimit?.aborted) throw error;
     return { files: 0, read: 0, candidates: 0, notes: [], stopped: "time_budget" };
+  } finally {
+    // The answer does not wait for the threads to end, but the next scan does.
+    void Promise.allSettled(workers.map((worker) => worker.terminate())).then(leavePlace);
   }
 }
 
@@ -175,13 +215,15 @@ async function scanProvenFolder(
   scan: VaultFolderScan,
   signal: AbortSignal,
   timeLimit: AbortSignal,
+  proofTimeoutMs: number,
+  workers: Worker[],
 ): Promise<VaultFolderResult> {
   const beforeReading = AbortSignal.any([signal, timeLimit]);
   const { path: root, stat } = await inspectInstructionsRoot(configuredRoot);
   const challenge = randomUUID();
   // This signal ends the lease too: the delay only runs until the proof is there.
   const proving = new AbortController();
-  const proofTimer = setTimeout(() => proving.abort(), Math.min(PROOF_TIMEOUT_MS, scan.timeLimitMs));
+  const proofTimer = setTimeout(() => proving.abort(), proofTimeoutMs);
   const lease = await service.attestSearchRoot(challenge, AbortSignal.any([signal, proving.signal]))
     .finally(() => clearTimeout(proofTimer));
   try {
@@ -193,7 +235,7 @@ async function scanProvenFolder(
         const files = await listNotes(root, scan, beforeReading);
         // Obsidian tells an empty folder from a missing one.
         if (!scan.words && !files.length) throw new VaultFolderScanUnavailable("no note");
-        const result = await readNotes(files, scan, signal, timeLimit);
+        const result = await readNotes(workers, files, scan, signal, timeLimit);
         // Closing or switching the vault ends the lease.
         if (!lease.connected()) throw new VaultFolderScanUnavailable("vault folder no longer proven");
         return result;

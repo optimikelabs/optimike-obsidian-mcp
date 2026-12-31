@@ -9,6 +9,8 @@ import {
 import { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import type { DirectVaultFreshness } from "../../../services/headlessVaultReader.js";
 import { projectSearchResponse } from "./projection.js";
+import { exactMatches } from "../../../services/headlessExactSearch.js";
+import { RegexMatcher } from "../../../services/regexMatcher.js";
 import { scanOpenVaultFolder } from "../../../services/vaultFolderScan.js";
 import { headlessSearchEnabled, headlessSearchError, searchHeadless } from "../../../services/headlessVaultSearch.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
@@ -184,7 +186,7 @@ export interface ObsidianGlobalSearchResponse extends Partial<HeadlessSearchMeta
 }
 
 // ====================================================================================
-// Helper Function (findMatchesInContent - for Cache Fallback)
+// Pattern shared by every search path
 // ====================================================================================
 function searchPattern(
   { query, useRegex, caseSensitive }: Pick<ObsidianGlobalSearchInput, "query" | "useRegex" | "caseSensitive">,
@@ -194,58 +196,6 @@ function searchPattern(
     // As in headless search, ^ and $ match at each line.
     flags: `g${useRegex ? "m" : ""}${caseSensitive ? "" : "i"}`,
   };
-}
-
-// Removed lineNumber calculation and return
-function findMatchesInContent(
-  content: string,
-  query: string,
-  useRegex: boolean,
-  caseSensitive: boolean,
-  contextLength: number,
-  context: RequestContext,
-  checkBudget?: () => void,
-): MatchContext[] {
-  const matches: MatchContext[] = [];
-  let regex: RegExp;
-  const operation = "findMatchesInContent";
-  const opContext = { ...context, operation };
-  try {
-    const { pattern, flags } = searchPattern({ query, useRegex, caseSensitive });
-    regex = new RegExp(pattern, flags);
-  } catch (e) {
-    const errorMsg = `[${operation}] Invalid regex pattern.`;
-    logger.error(errorMsg, opContext);
-    throw new McpError(
-      BaseErrorCode.VALIDATION_ERROR,
-      "Invalid regex pattern.",
-      opContext,
-    );
-  }
-  let match;
-  // Removed line number calculation logic
-  while ((match = regex.exec(content)) !== null) {
-    if (matches.length % 256 === 0) checkBudget?.();
-    const matchIndex = match.index;
-    const matchText = match[0];
-    const startIndex = Math.max(0, matchIndex - contextLength);
-    const endIndex = Math.min(
-      content.length,
-      matchIndex + matchText.length + contextLength,
-    );
-    const contextSnippet = content.substring(startIndex, endIndex);
-    // Find position *within* the snippet for consistency with API fallback
-    const positionInSnippet = matchIndex - startIndex;
-
-    matches.push({
-      // lineNumber removed
-      context: contextSnippet,
-      matchText: matchText, // Included for cache search
-      position: positionInSnippet >= 0 ? positionInSnippet : 0, // Included for cache search
-    });
-    if (matchText.length === 0) regex.lastIndex++;
-  }
-  return matches;
 }
 
 // ====================================================================================
@@ -288,6 +238,7 @@ export const processObsidianGlobalSearch = async (
   const operation = "processObsidianGlobalSearch";
   const opContext = { ...context, operation };
   const local = headlessSearchEnabled();
+  const pattern = searchPattern(params);
   if (!local) {
     if (params.mode === "ranked") throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "ranked_unavailable");
     if (params.freshRead) throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "fresh_read_unavailable");
@@ -297,7 +248,12 @@ export const processObsidianGlobalSearch = async (
     });
 
     // Validate before touching either backend: invalid regex must not become an empty success.
-    findMatchesInContent("", params.query, params.useRegex, params.caseSensitive, params.contextLength, opContext);
+    try {
+      new RegExp(pattern.pattern, pattern.flags);
+    } catch {
+      logger.error("Invalid regex pattern.", opContext);
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid regex pattern.", opContext);
+    }
   }
   let sinceDate: Date | null = null;
   let untilDate: Date | null = null;
@@ -351,6 +307,8 @@ export const processObsidianGlobalSearch = async (
     validateCacheOrHeadlessDates();
     return searchHeadless(params, { sinceDate, untilDate }, signal);
   }
+
+  const regexMatcher = params.useRegex ? new RegexMatcher({ ...pattern, snippets: params.maxMatchesPerFile }) : undefined;
 
   const budget = new AbortController();
   const searchSignal = signal ? AbortSignal.any([signal, budget.signal]) : budget.signal;
@@ -411,6 +369,7 @@ export const processObsidianGlobalSearch = async (
     throw error;
   } finally {
     clearTimeout(timer);
+    regexMatcher?.close();
   }
 
   async function scan() {
@@ -453,7 +412,7 @@ export const processObsidianGlobalSearch = async (
       found = await scanOpenVaultFolder(service, config.obsidianVaultPath, {
         accepts,
         entersDirectory: (directory) => directory.startsWith(livePathPrefix) || livePathPrefix.startsWith(directory),
-        ...searchPattern(params),
+        ...pattern,
         ...(!params.useRegex && { literal: params.query }),
         ...(!listsNotes && { words: params.query.toLowerCase().split(" ").filter(Boolean) }),
         snippets: params.responseMode === "compact" ? 0 : params.maxMatchesPerFile,
@@ -461,7 +420,8 @@ export const processObsidianGlobalSearch = async (
         keeps: matchesDateFilter,
         order: newestFirst,
         shown: params.page * params.pageSize,
-        timeLimitMs: budgetMs * FOLDER_SCAN_SHARE,
+        // A search that waited for its turn stops just before its budget ends, to return what it found.
+        timeLimitMs: () => Math.min(budgetMs * FOLDER_SCAN_SHARE, budgetMs * 0.975 - (performance.now() - startedAt)),
       }, searchSignal);
     } catch {
       checkBudget();
@@ -576,7 +536,8 @@ export const processObsidianGlobalSearch = async (
         }
 
         if (matchesDateFilter(mtime)) {
-          collectMatches(filename, content, mtime, ctime, fetchContext);
+          await collectMatches(filename, content, mtime, ctime, fetchContext, liveSignal);
+          checkLive();
           examinedNote = true;
         }
         progress.candidatesScanned++;
@@ -648,7 +609,7 @@ export const processObsidianGlobalSearch = async (
                 cached.ctime === entry.ctime && cached.size === entry.size))) {
             // Cache keys have a leading slash. Public search paths are vault-relative.
             const filePath = entry.path.replace(/^\//u, "");
-            collectMatches(filePath, cached.content, entry.mtime, entry.ctime ?? entry.mtime, cacheContext);
+            await collectMatches(filePath, cached.content, entry.mtime, entry.ctime ?? entry.mtime, cacheContext, searchSignal);
             examinedNote = true;
           } else {
             skippedCandidate = true;
@@ -673,17 +634,26 @@ export const processObsidianGlobalSearch = async (
       !(untilDate && mtime > untilDate.getTime());
   }
 
-  function collectMatches(
+  async function collectMatches(
     filePath: string,
     content: string,
     mtime: number,
     ctime: number,
     matchContext: RequestContext,
-  ): void {
-    const matches = findMatchesInContent(content, params.query, params.useRegex,
-      params.caseSensitive, params.contextLength, matchContext, checkBudget);
+    matchSignal: AbortSignal,
+  ): Promise<void> {
+    const { matchCount, spans } = regexMatcher
+      ? await withSearchSignal(regexMatcher.match(content), matchSignal)
+      : exactMatches({ ...pattern, texts: [content], snippets: params.maxMatchesPerFile }, checkBudget)[0]!;
     checkBudget();
-    addResult(filePath, matches.slice(0, params.maxMatchesPerFile), matches.length, mtime, ctime, matchContext);
+    addResult(filePath, spans.map(({ index, length }) => {
+      const start = Math.max(0, index - params.contextLength);
+      return {
+        context: content.substring(start, Math.min(content.length, index + length + params.contextLength)),
+        matchText: content.substring(index, index + length),
+        position: index - start,
+      };
+    }), matchCount, mtime, ctime, matchContext);
   }
 
   function addResult(
