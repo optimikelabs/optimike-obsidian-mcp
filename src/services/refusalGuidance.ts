@@ -125,6 +125,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "asset_import_disabled", "asset_file_ingress_disabled", "asset_file_host_not_allowed", "asset_policy_invalid",
     "asset_source_unavailable", "vault_timezone_conflict",
     // Bridge settings, grants and versions.
+    "note_writes_disabled", "canvas_writes_disabled",
     "note_create_disabled", "file_create_disabled", "delete_bridge_grant_disabled", "move_bridge_grant_disabled",
     "move_update_links_disabled", "delete_trash_preference_permanent", "create_bridge_unsupported",
     "task_not_shown", "tasks_plugin_required", "tasks_plugin_unusable", "task_never_done", "task_requires_obsidian", "task_toggle_bridge_upgrade_required",

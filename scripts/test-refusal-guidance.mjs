@@ -180,11 +180,37 @@ for (const [toolName, code, details, message, released] of [
     assert.ok(refusal, reasonCode);
     const payload = publicMcpToolErrorPayload(refusal, { operation: "obsidian_update_note", toolName: "obsidian_update_note", params: {} });
     assert.equal(payload.error.code, FORBIDDEN);
-    assert.equal(payload.error.message, "This request is not authorized.");
+    if (!["write_mode_readonly", "write_requires_full_mode"].includes(reasonCode)) assert.equal(payload.error.message, "This request is not authorized.");
     assert.equal(payload.error.details.reasonCode, reasonCode);
     assert.deepEqual(guidanceOf(payload), [nextAction, false, false]);
     assert.doesNotMatch(JSON.stringify(payload), /PRIVATE/u);
   }
   config.mcpWriteMode = savedMode;
+}
+
+// 7. A server that forbids the write names its setting. The setup command is
+// quoted only when that command installed this server.
+{
+  const text = (reasonCode) => refuse("obsidian_text_patch_plan", FORBIDDEN, { reasonCode }).error.message;
+  const saved = process.env.MCP_BACKEND_PID_FILE;
+  const install = "npx -y optimike-obsidian-mcp@latest setup --writes on";
+  for (const [file, installed] of [
+    [undefined, false], ["/srv/other/backend.json", false],
+    ["C:\\Users\\a\\AppData\\Local\\optimike-obsidian-mcp\\install\\backend.json", true],
+    ["/home/a/.local/state/optimike-obsidian-mcp/install/backend.json", true],
+  ]) {
+    if (file === undefined) delete process.env.MCP_BACKEND_PID_FILE;
+    else process.env.MCP_BACKEND_PID_FILE = file;
+    const readonly = text("write_mode_readonly"), full = text("write_requires_full_mode");
+    assert.match(readonly, /MCP_WRITE_MODE is readonly.*Ask the person.*only they decide/u);
+    assert.equal(readonly.includes(install), installed, file);
+    assert.equal(readonly.includes("set MCP_WRITE_MODE to guarded"), !installed, file);
+    assert.match(full, /MCP_WRITE_MODE to be full/u);
+    // The installer never sets full: its command would not help.
+    assert.ok(!full.includes(install));
+    assert.equal(full.includes("restart it"), !installed, file);
+  }
+  if (saved === undefined) delete process.env.MCP_BACKEND_PID_FILE;
+  else process.env.MCP_BACKEND_PID_FILE = saved;
 }
 console.log("PASS: public refusals are classified and say what to do next");

@@ -3,6 +3,7 @@ import { load } from "js-yaml";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { validateObsidianMarkdown } from "../obsidianFormatService.js";
 import { assertWriteAllowed } from "../writePolicy.js";
+import { writeSwitchRefusal } from "../writeSwitchRefusals.js";
 import { nativeNotePath } from "../nativeNoteMoveContract.js";
 import { assertNewNotePath } from "../noteNameMcp.js";
 import { NOTE_CREATE_PREFIX, NOTE_CREATE_MAX_BYTES, createPolicyDigest, noteCreateHash, observeCreateContent, validateCreatePolicy, validateNoteCreate,
@@ -113,8 +114,9 @@ export class NoteCreateOperationAdapter {
   private async vaultBindingForCreate(expectedCreateBinding: string): Promise<string> {
     const status = await this.backend.status();
     const vault = HASH.safeParse(status?.backend?.bindingFingerprint);
-    if (!vault.success || status?.noteCreate?.supported !== true || (!this.headlessPlanner && status.noteCreate.enabled !== true) ||
-        status.noteCreate.bindingFingerprint !== expectedCreateBinding) bad("create_preflight_identity_mismatch");
+    if (!vault.success || status?.noteCreate?.supported !== true || status.noteCreate.bindingFingerprint !== expectedCreateBinding)
+      bad("create_preflight_identity_mismatch");
+    if (!this.headlessPlanner && status.noteCreate.enabled !== true) throw writeSwitchRefusal("note_create_disabled");
     return vault.data;
   }
   async plan(input: NoteCreatePlanInput) {

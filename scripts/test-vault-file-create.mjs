@@ -146,7 +146,7 @@ try {
   }
   {
     const disabled = fixture("grant-disabled", "base", { grant: { supported: true, enabled: false } });
-    await assert.rejects(disabled.adapter.plan({ path: "A.base", content: BASE, idempotencyKey: "g" }), reason("create_preflight_identity_mismatch"));
+    await assert.rejects(disabled.adapter.plan({ path: "A.base", content: BASE, idempotencyKey: "g" }), reason("file_create_disabled"));
     disabled.journal.close();
     const old = fixture("bridge-too-old", "canvas", { grant: null });
     await assert.rejects(old.adapter.plan({ path: "A.canvas", content: CANVAS, idempotencyKey: "g" }), reason("create_bridge_unsupported"));
@@ -158,7 +158,7 @@ try {
     const revoked = fixture("grant-revoked-before-apply", "base");
     const planned = await revoked.adapter.plan({ path: "A.base", content: BASE, idempotencyKey: "g" });
     revoked.setGrant({ supported: true, enabled: false });
-    await assert.rejects(revoked.adapter.apply(planned.planRef, "g"), reason("create_preflight_identity_mismatch"));
+    await assert.rejects(revoked.adapter.apply(planned.planRef, "g"), reason("file_create_disabled"));
     assert.equal(revoked.calls(), 0);
     assert.equal((await revoked.adapter.status(planned.planRef)).phase, "planned");
     revoked.setGrant({ supported: true, enabled: true });

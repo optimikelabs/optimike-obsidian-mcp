@@ -4,6 +4,7 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { validateObsidianBase } from "../obsidianFormatService.js";
 import { validateCanvasForCreate } from "../canvasPatchCompiler.js";
 import { assertWriteAllowed, type WriteOperation } from "../writePolicy.js";
+import { writeSwitchRefusal } from "../writeSwitchRefusals.js";
 import { assertNewNotePath } from "../noteNameMcp.js";
 import {
   VAULT_FILE_CREATE_MAX_BYTES, VAULT_FILE_CREATE_PROFILES, validateVaultFileCreateContent, vaultFileCreateHash, vaultFileCreatePath,
@@ -111,7 +112,8 @@ export class VaultFileCreateOperationAdapter {
     const vault = HASH.safeParse(status?.backend?.bindingFingerprint);
     const grant = status?.[this.profile.statusField];
     if (!grant || grant.supported !== true) bad("create_bridge_unsupported");
-    if (!vault.success || grant.enabled !== true || grant.bindingFingerprint !== expectedCreateBinding) bad("create_preflight_identity_mismatch");
+    if (!vault.success || grant.bindingFingerprint !== expectedCreateBinding) bad("create_preflight_identity_mismatch");
+    if (grant.enabled !== true) throw writeSwitchRefusal("file_create_disabled");
     return vault.data;
   }
   async plan(input: VaultFileCreatePlanInput) {

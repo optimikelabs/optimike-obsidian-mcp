@@ -1,3 +1,5 @@
+import { WRITE_SWITCH_MESSAGES } from "./writeSwitchRefusals.js";
+
 /**
  * What each Base refusal means, for the caller. Closed texts: they never quote
  * the Base nor the request, and name no tool, since a client may not have it. Without them every refusal of a Base edit arrived
@@ -8,8 +10,7 @@ const REREAD = "Read the Base again, then plan again.";
 
 export const BASE_REFUSAL_MESSAGES = {
   // Settings of the Bases Bridge.
-  base_writes_disabled:
-    "Base edits are turned off in Obsidian. This is the default setting. Nothing was changed. Ask the person to open Settings → Community plugins → Bases Bridge (REST) and turn on “Allow Base edits” (in French: “Autoriser le CAS atomique des Bases”), then plan again.",
+  base_writes_disabled: WRITE_SWITCH_MESSAGES.base_writes_disabled,
   legacy_base_config_writes_enabled:
     "The Bases Bridge still allows ungoverned writes, which blocks governed Base edits. Nothing was changed. Ask the person to open Settings → Community plugins → Bases Bridge (REST) and turn off “Legacy config writes” (in French: “Compatibilité : écritures de configuration historiques”), then plan again.",
   // The Base after the edit.

@@ -67,6 +67,7 @@ import {
   type PendingOperationRowsInput,
   type PendingOperationRowsPage,
 } from "../../../services/operations/obsidianNoteReplaceJournal.js";
+import { writeSwitchRefusal } from "../../../services/writeSwitchRefusals.js";
 import { RestAtomicWriteBackend } from "../../../services/operations/restAtomicWriteBackend.js";
 import {
   AdministrativeClosureService,
@@ -525,6 +526,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
       ...(protection.createdPropertyNames.length || !status.datePreparation?.supported ? [] : config.mcpProtectedFrontmatterKeys.filter(key => /^(création|creation|created)$/iu.test(key)))])];
     const fm = parseFrontmatter(source.content);
     if (!created.some(key => entriesForKey(fm, normalizeKey(key)).length === 0)) return source;
+    if (!status.backend.writeEnabled) throw writeSwitchRefusal("note_writes_disabled");
     if (strictBase) {
       throw new McpError(BaseErrorCode.CONFLICT, "The note needs date preparation before strict replacement planning.", {
         reasonCode: "note_replace_date_preparation_required",
@@ -540,7 +542,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     // The editor invoked by native dating can silently remove the BOM.
     if (source.content.startsWith("\uFEFF")) throw fail();
     const offset = status.settlement?.modifiedTimeFrontmatter.utcOffsetMinutes;
-    if (!status.backend.writeEnabled || !this.delegate.prepareDate || protection.unsupportedIntegrations.length || !protection.createdPropertyNames.length ||
+    if (!this.delegate.prepareDate || protection.unsupportedIntegrations.length || !protection.createdPropertyNames.length ||
         !Number.isInteger(offset) || Math.abs(offset!) > 840) throw fail();
     // An added creation date is accepted only as the exact file creation time
     // observed by the Bridge. Without that proof the result could never be

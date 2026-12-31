@@ -148,6 +148,8 @@ function assertNoPrivateData(value, label) {
 
 function assertPublicError(payload, code, forbiddenMarker, label) {
   assert.equal(payload.error.code, code, `${label} error code`);
+  if (payload.error.details?.reasonCode === "write_mode_readonly") assert.match(payload.error.message, /MCP_WRITE_MODE is readonly/u);
+  else
   assert.equal(
     payload.error.message,
     PUBLIC_MESSAGES[code],

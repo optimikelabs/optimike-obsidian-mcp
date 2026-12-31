@@ -1,4 +1,5 @@
 import { BaseErrorCode } from "../types-global/errors.js";
+import { WRITE_SWITCH_MESSAGES } from "./writeSwitchRefusals.js";
 
 /** Bridge native-move refusals that mean something to the caller: [public code, reasonCode, fixed hint]. */
 const REFUSALS = {
@@ -13,7 +14,7 @@ const REFUSALS = {
   metadata_snapshot_unavailable: [BaseErrorCode.CONFLICT, "move_metadata_unavailable",
     "Obsidian could not give a stable metadata snapshot of the source or of a note linking to it (note missing, cache not ready or vault changing). Check the source path, wait a moment, then replan."],
   native_moves_disabled: [BaseErrorCode.FORBIDDEN, "move_bridge_grant_disabled",
-    "Native moves are not enabled in the Atomic Write Bridge settings. Ask the vault owner to enable them."],
+    WRITE_SWITCH_MESSAGES.move_bridge_grant_disabled],
   native_preference_unavailable: [BaseErrorCode.SERVICE_UNAVAILABLE, "move_preference_unavailable",
     "Obsidian's Automatically update internal links preference could not be read, and a move never assumes it. Retry once Obsidian is fully loaded."],
   update_links_disabled_for_linked_note: [BaseErrorCode.FORBIDDEN, "move_update_links_disabled",

@@ -30,6 +30,7 @@ import {
   OPERON_REFUSAL_CODES, OPERON_REFUSAL_MESSAGES, isOperonRefusalCode,
 } from "../../services/operon/refusalCodes.js";
 import { BASE_REFUSAL_MESSAGES, isBaseRefusalCode } from "../../services/baseRefusals.js";
+import { isWriteSwitchRefusalCode, serverWriteModeMessage, WRITE_SWITCH_MESSAGES } from "../../services/writeSwitchRefusals.js";
 import {
   TEXT_PATCH_REFUSAL_CODES, TEXT_PATCH_REFUSAL_MESSAGES, isPublicTaskCandidates, isTextPatchRefusalCode, type PublicTaskCandidates,
 } from "../../services/textPatchRefusals.js";
@@ -381,6 +382,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   ...OPERON_REFUSAL_CODES,
   ...TEXT_PATCH_REFUSAL_CODES,
   ...Object.keys(BASE_REFUSAL_MESSAGES),
+  ...Object.keys(WRITE_SWITCH_MESSAGES),
   ...APPLY_CONFIRMATION_REFUSAL_CODES,
   "atomic_bridge_version_unsupported",
   "canvas_field_invalid",
@@ -488,7 +490,6 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "invalid_row_key",
   "operon_recovery_blocked_by_path_scope",
   "delete_backlink_limit",
-  "delete_bridge_grant_disabled",
   "delete_domain_mismatch",
   "delete_key_intent_conflict",
   "delete_key_mismatch",
@@ -517,12 +518,10 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "native_move_reference_unavailable",
   "native_move_seal_mismatch",
   "native_move_target_mismatch",
-  "file_create_disabled",
   "file_create_failed",
   "file_create_parent_missing",
   "file_create_request_invalid",
   "file_create_target_exists",
-  "note_create_disabled",
   "note_create_failed",
   "note_create_request_invalid",
   "note_create_target_exists",
@@ -956,8 +955,6 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
     return "The note is linked from other notes. Inspect them with obsidian_note_links, then replan with acknowledgeBacklinks=true to delete it anyway; those links will become unresolved, they are not rewritten.";
   if (reasonCode === "delete_trash_preference_permanent")
     return "The vault's Deleted files preference is permanent deletion. This operation only moves a note to a trash and never deletes outright; ask the vault owner to change the preference.";
-  if (reasonCode === "delete_bridge_grant_disabled")
-    return "Governed note deletion is not enabled in the Atomic Write Bridge settings. Ask the vault owner to enable it.";
   if (reasonCode === "operon_recovery_blocked_by_path_scope")
     return "Operon recovery is disabled by policy while OPERON_MUTATION_ALLOWED_PATH_PREFIXES is set; this is a refusal, not an empty list, and retrying will not change it. Do not replay the original mutation or relax the allowlist. Keep any known recoveryRef, inspect the affected task with authorized reads, and ask the vault owner to review it.";
   if (isOperonRefusalCode(reasonCode)) return OPERON_REFUSAL_MESSAGES[reasonCode];
@@ -967,6 +964,8 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (isBaseRefusalCode(reasonCode)) return BASE_REFUSAL_MESSAGES[reasonCode];
   if (typeof reasonCode === "string" && NATIVE_MOVE_PUBLIC_REASON_CODES.includes(reasonCode))
     return "The note move was refused. See reasonCode and hint.";
+  if (isWriteSwitchRefusalCode(reasonCode)) return WRITE_SWITCH_MESSAGES[reasonCode];
+  if (reasonCode === "write_mode_readonly" || reasonCode === "write_requires_full_mode") return serverWriteModeMessage(reasonCode);
   if (code === BaseErrorCode.VALIDATION_ERROR && isNoteNameReasonCode(reasonCode))
     return "The note path is not a valid name on every platform and in Obsidian. See hint and suggestedPath.";
   switch (code) {
