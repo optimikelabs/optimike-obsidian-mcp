@@ -133,6 +133,22 @@
       "width": 1200,
       "height": 630,
       "format": "svg"
+    },
+    {
+      "filename": "chatgpt-tunnel.en.svg",
+      "slug": "chatgpt-tunnel",
+      "language": "en",
+      "width": 1200,
+      "height": 630,
+      "format": "svg"
+    },
+    {
+      "filename": "chatgpt-tunnel.fr.svg",
+      "slug": "chatgpt-tunnel",
+      "language": "fr",
+      "width": 1200,
+      "height": 630,
+      "format": "svg"
     }
   ]
 }

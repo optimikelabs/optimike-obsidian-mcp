@@ -109,6 +109,17 @@ const copy = {
       bridgeDetail: "Desktop-only semantics",
       rule: "Server default: begin readonly",
     },
+    chatgptTunnel: {
+      number: "07",
+      title: "Connect ChatGPT to your vault",
+      subtitle: "Use the same tunnel in all three steps. Choose the tools on your computer.",
+      platform: ["Create or reuse a tunnel.", "Link your ChatGPT workspace.", "Keep the tunnel ID for setup."],
+      local: ["Start tunnel-client.", "It launches the Optimike proxy.", "Keep the client running."],
+      chat: ["Add a custom MCP server.", "Select Tunnel and its ID.", "Test a read in a new chat."],
+      localTitle: "Your computer",
+      config: "Local tunnel configuration",
+      tools: "Tools exposed by the proxy",
+    },
     routingGuide: {
       number: "06",
       title: "Route by effect, not by convenience",
@@ -218,6 +229,17 @@ const copy = {
       bridge: "BRIDGES",
       bridgeDetail: "Sémantique Desktop uniquement",
       rule: "Serveur : commencer en lecture seule",
+    },
+    chatgptTunnel: {
+      number: "07",
+      title: "Relier ChatGPT au coffre",
+      subtitle: "Utilisez le même tunnel aux trois étapes. Choisissez les outils sur votre ordinateur.",
+      platform: ["Créez ou réutilisez un tunnel.", "Associez votre espace ChatGPT.", "Gardez l’identifiant du tunnel."],
+      local: ["Démarrez tunnel-client.", "Il lance le proxy Optimike.", "Laissez le client ouvert."],
+      chat: ["Ajoutez un serveur MCP.", "Choisissez Tunnel puis son ID.", "Testez dans un nouveau chat."],
+      localTitle: "Votre ordinateur",
+      config: "Configuration locale du tunnel",
+      tools: "Outils proposés par le proxy",
     },
     routingGuide: {
       number: "06",
@@ -516,6 +538,33 @@ function routingGuide(lang) {
   return base(lang, "routingGuide", body);
 }
 
+function chatgptTunnel(lang) {
+  const d = copy[lang].chatgptTunnel;
+  const steps = [
+    ["OpenAI Platform", d.platform, C.blue],
+    [d.localTitle, d.local, C.green],
+    ["ChatGPT Plugins", d.chat, C.blue],
+  ];
+  const cards = steps.map(([name, lines, color], index) => {
+    const x = 54 + index * 376;
+    return `
+    ${rect(x, 168, 342, 192)}
+    ${pill(x + 18, 188, 48, "0" + (index + 1), color, C.paper)}
+    ${text(x + 80, 211, name, "label")}
+    ${lineText(x + 18, 258, lines, "body", 32)}`;
+  });
+  const body = `
+  ${cards.join("\n")}
+  ${arrow(400, 264, 424, 264)}
+  ${arrow(776, 264, 800, 264)}
+  ${rect(54, 406, 1094, 140, { fill: C.bench, stroke: C.bench })}
+  ${text(88, 448, d.config, "body inverse")}
+  ${text(88, 502, "--profile optimike-chatgpt", "label inverse")}
+  ${text(634, 448, d.tools, "body inverse")}
+  ${text(634, 502, "--tool-profile operational", "label inverse")}`;
+  return base(lang, "chatgptTunnel", body);
+}
+
 const visuals = [
   { slug: "overview", render: overview },
   { slug: "documentation-hub", render: documentationHub },
@@ -523,6 +572,7 @@ const visuals = [
   { slug: "security", render: security },
   { slug: "runtime-profiles", render: runtimeProfiles },
   { slug: "routing-guide", render: routingGuide },
+  { slug: "chatgpt-tunnel", render: chatgptTunnel },
 ];
 
 await mkdir(outputDir, { recursive: true });

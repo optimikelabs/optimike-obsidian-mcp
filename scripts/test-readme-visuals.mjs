@@ -16,6 +16,7 @@ const slugs = [
   "security",
   "runtime-profiles",
   "routing-guide",
+  "chatgpt-tunnel",
 ];
 const languages = ["en", "fr"];
 const expected = slugs.flatMap((slug) =>
