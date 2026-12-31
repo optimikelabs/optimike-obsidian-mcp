@@ -30,6 +30,7 @@ type StepRecord = {
   exact?: boolean;
 };
 type StepEnd = Pick<StepRecord, "state" | "reasonCode" | "exact" | "planRef">;
+class TakenOver extends Error {}
 
 
 /** Reason codes of the launched operations that have an undo wording. */
@@ -131,8 +132,7 @@ export class UndoRunner implements StepRunner {
       run = this.require(runId);
       const steps = JSON.parse(run.steps) as StepRecord[];
       const save = (state: RunState) => {
-        if (!this.store().saveRun(runId, this.owner, JSON.stringify(steps), state, LEASE_MS))
-          refuse("undo_plan_unavailable", {}, "Another server took this undo over. Read its state.");
+        if (!this.store().saveRun(runId, this.owner, JSON.stringify(steps), state, LEASE_MS)) throw new TakenOver();
       };
       let state: RunState = "in_progress";
       for (const [index, record] of steps.entries()) {
@@ -148,6 +148,11 @@ export class UndoRunner implements StepRunner {
       state = "done";
       save(state);
       return this.viewOf(this.require(runId));
+    } catch (error) {
+      if (!(error instanceof TakenOver)) throw error;
+      // Another server continues this undo, and this one may already have written: say what is recorded, not "nothing".
+      const view = this.viewOf(this.require(runId));
+      return view.state === "done" ? view : { ...view, state: "in_progress", nextAction: "status" };
     } finally {
       clearInterval(renewal);
       this.active.delete(runId);

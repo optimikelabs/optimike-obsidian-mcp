@@ -762,6 +762,16 @@ sections.review = async () => {
   for (let turn = 0; turn < 10 && (view = await t.apply(plan)).state !== "done"; turn++) await wait(200);
   assert.deepEqual([view.state, t.vault.notes.has("Neuve.md"), t.vault.trash.length], ["done", false, 1]);
 
+  // Another server takes the undo over while this one writes.
+  t.reset({ "Note.md": "ancien\n" });
+  plan = await t.plan((await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") })).planRef);
+  const steal = (owner) => { const db = new DatabaseSync(t.server.undoFile); db.prepare("UPDATE runs SET owner = ?, lease_until = ? WHERE state <> 'done'").run(owner, owner ? Date.now() + 60_000 : 0); db.close(); };
+  t.vault.after = () => { t.vault.after = undefined; steal("other"); };
+  view = await t.apply(plan);
+  assert.deepEqual([t.vault.notes.get("Note.md"), view.isError, view.state, view.nextAction], ["ancien\n", false, "in_progress", "status"], JSON.stringify(view));
+  steal(null);
+  assert.equal((await t.apply(plan)).state, "done");
+
   // (fin de relecture)
   await t.end();
 };
