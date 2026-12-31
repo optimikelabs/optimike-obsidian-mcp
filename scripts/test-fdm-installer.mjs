@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { runFdmInstaller, buildFdmCompletionPatch } from './install-fdm-completion.mjs';
@@ -66,6 +67,26 @@ test('installer replaces an earlier add-on without its receipt, and gives back w
     assert.equal(readFileSync(main, 'utf8'), 'other');
     writeFileSync(main, second);
 
+    // An installation cut between its receipt and main.js, or one that failed, is undone with its receipt; another file is not.
+    const undo = receipt => runFdmInstaller(['rollback', '--receipt', receipt, '--apply', '--confirm-obsidian-closed'], audited);
+    const cut = () => {
+      const child = spawnSync(process.execPath, ['--input-type=module', '-e', `const [url, args, test] = JSON.parse(process.argv[1]);
+        console.error = line => { process.stdout.write(line); process.exit(9); };
+        (await import(url)).runFdmInstaller(args, test);`,
+      JSON.stringify([new URL('./install-fdm-completion.mjs', import.meta.url), ['install', '--vault', vault, '--backup-root', backups, '--apply', '--confirm-obsidian-closed'], audited])], { encoding: 'utf8' });
+      assert.equal(child.status, 9, child.stderr); return child.stdout.split('receipt: ')[1].trim();
+    };
+    const fail = () => { try { install({ afterWrite: () => { throw new Error('disk'); } }); } catch (error) { return error.message.split('Receipt: ')[1]; } };
+    for (const [stop, state] of [[cut, 'applying'], [fail, 'restored']]) for (const found of [second, original]) {
+      writeFileSync(main, found);
+      const receipt = stop();
+      assert.equal(JSON.parse(readFileSync(receipt, 'utf8')).state, state); assert.ok(readFileSync(main).equals(found));
+      writeFileSync(main, 'other'); assert.throws(() => undo(receipt), /Concurrent asset change/); assert.equal(readFileSync(main, 'utf8'), 'other');
+      writeFileSync(main, found);
+      assert.equal(undo(receipt).state, 'rolled_back'); assert.ok(readFileSync(main).equals(original));
+    }
+    writeFileSync(main, second);
+
     const done = install(), folder = path.dirname(done.receipt);
     assert.equal(done.state, 'committed'); assert.equal(done.replacesAddOnVersion, 2);
     assert.ok(readFileSync(main).equals(addOn(text => text)));
@@ -84,7 +105,7 @@ test('installer replaces an earlier add-on without its receipt, and gives back w
     assert.deepEqual(present(), [...others, folderNamedAlike].sort());
     writeFileSync(path.join(dir, leftover), 'x');
     // A rollback writes main.js only: settings changed since the installation neither stop it nor change. Another manifest does.
-    const rollback = () => runFdmInstaller(['rollback', '--receipt', done.receipt, '--apply', '--confirm-obsidian-closed'], audited);
+    const rollback = () => undo(done.receipt);
     const manifest = path.join(dir, 'manifest.json'), settings = '{"changed":"since the installation"}', installed = readFileSync(main);
     writeFileSync(manifest, '{"version":"1.6.0","name":"other"}');
     assert.throws(rollback, /Manifest drift/); assert.ok(readFileSync(main).equals(installed));

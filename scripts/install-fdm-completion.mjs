@@ -71,13 +71,15 @@ export function runFdmInstaller(argv, test = {}) {
   if (command === 'rollback') {
     assert.ok(opts['--receipt'] && opts['--apply'] && opts['--confirm-obsidian-closed'], 'Rollback requires receipt, apply and closed-vault attestation');
     const receiptFile = path.resolve(opts['--receipt']); regular(receiptFile); const receipt = json(receiptFile);
-    assert.equal(receipt.schemaVersion, 1); assert.ok(['applying', 'committed', 'rolled_back'].includes(receipt.state));
+    assert.equal(receipt.schemaVersion, 1); assert.ok(['applying', 'committed', 'restored', 'rolled_back'].includes(receipt.state), 'Unknown receipt state; refusing rollback');
     const a = assets(receipt.vault);
     // Only main.js is written back. The settings in data.json belong to the user and may have changed since.
     assert.equal(a.metadata.manifest, receipt.metadata.manifest, 'Manifest drift; refusing rollback');
     const backup = path.join(path.dirname(receiptFile), 'main.before.js'); regular(backup); const before = readFileSync(backup);
     assert.equal(hash(before), originalSha256, 'Backup must be the audited original');
-    const current = hash(readFileSync(a.main)); assert.ok(current === receipt.afterSha256 || current === originalSha256, 'Concurrent asset change; refusing rollback');
+    const current = hash(readFileSync(a.main));
+    // beforeSha256: a replacement interrupted before its write, or put back after a failure, left the earlier add-on in place.
+    assert.ok([receipt.afterSha256, receipt.beforeSha256, originalSha256].includes(current), 'Concurrent asset change; refusing rollback');
     removeAbandoned(a.main);
     if (current !== originalSha256) atomic(a.main, before);
     assert.equal(hash(readFileSync(a.main)), originalSha256); receipt.state = 'rolled_back'; saveReceipt(receiptFile, receipt);

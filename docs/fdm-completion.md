@@ -104,7 +104,9 @@ node scripts/install-fdm-completion.mjs rollback --receipt "C:\ObsidianBackups\f
 
 Rollback restores the original `main.js` exactly and never touches `data.json`, whose
 settings may have changed since the installation. It refuses a changed manifest or a
-concurrently replaced `main.js`. An interrupted installation retains
+concurrently replaced `main.js`. The receipt of an interrupted (`applying`) or failed
+(`restored`) installation works too: if an earlier add-on is still in place, rollback
+removes it as well. An interrupted installation retains
 an `applying` receipt and the original asset for guarded recovery. The next install or
 rollback removes the temporary `main.js.optimike-<UUID>` it may have left. If the manifest
 has subsequently changed, inspect the receipt and backup before manual recovery;
