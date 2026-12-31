@@ -47,13 +47,15 @@ export class UndoVault {
   }
   bytes() { return Object.fromEntries([...this.notes].sort()); }
 
-  resolve(target) {
+  resolve(target, source) {
+    if (/^\.\.?\//u.test(target)) target = path.posix.join(path.posix.dirname(source ?? "x"), target);
     const wanted = bare(target.replace(/^\/+/u, "")).toLowerCase();
     const all = [...this.notes.keys()];
-    return all.find((note) => bare(note).toLowerCase() === wanted) ??
-      all.filter((note) => bare(note).toLowerCase().endsWith("/" + wanted)).sort((a, b) => a.length - b.length || (a < b ? -1 : 1))[0] ?? null;
+    const near = this.resolveNear && source && all.find((note) => path.posix.dirname(note) === path.posix.dirname(source) && bare(note.split("/").at(-1)).toLowerCase() === wanted);
+    return near || (all.find((note) => bare(note).toLowerCase() === wanted) ??
+      all.filter((note) => bare(note).toLowerCase().endsWith("/" + wanted)).sort((a, b) => a.length - b.length || (a < b ? -1 : 1))[0] ?? null);
   }
-  links(note) { return [...this.notes.get(note).matchAll(LINK)].map(([, target, subpath]) => ({ target, subpath, to: this.resolve(target) })); }
+  links(note) { return [...this.notes.get(note).matchAll(LINK)].map(([, target, subpath]) => ({ target, subpath, to: this.resolve(target, note) })); }
   backlinks(note) {
     const found = [];
     for (const source of this.notes.keys()) {
@@ -78,8 +80,8 @@ export class UndoVault {
   preflightMove(sourcePath, destinationPath) {
     if (!this.allow.move) refuse(400, "native_moves_disabled");
     if (!this.notes.has(sourcePath)) refuse(400, "metadata_snapshot_unavailable");
-    if (this.notes.has(destinationPath)) refuse(400, "destination_not_free");
-    if (!this.folders.has(destinationPath.split("/").slice(0, -1).join("/"))) refuse(400, "destination_parent_missing");
+    if ([...this.notes.keys()].some((note) => note.toLowerCase() === destinationPath.toLowerCase())) refuse(400, "destination_not_free");
+    if (!this.folders.has(destinationPath.split("/").slice(0, -1).join("/"))) refuse(400, "destination_not_free");
     return sealNativeMove({ bindingFingerprint: sha256(this.binding + "move"), sourcePath, destinationPath, updateLinks: true, notes: this.neighborhood(sourcePath) });
   }
   form(note, source) {
@@ -159,7 +161,7 @@ export class UndoVault {
     });
     if (route === "/effect-fence/resolve") return { ok: true, contractVersion: 1, bindingFingerprint: this.binding, epoch: this.fence.epoch, mode: body.mode,
       results: body.attempts.map((attempt) => ({ ...attempt, ...this.fence.resolve(attempt, body.mode) })), ...(body.includeLegacy ? { legacy: this.fence.legacy() } : {}) };
-    if (route === "/notes/links/resolve" && !this.oldBridge) return { ok: true, contractVersion: 1, path: body.path, targets: body.links.map((link) => this.resolve(link)) };
+    if (route === "/notes/links/resolve" && !this.oldBridge) return { ok: true, contractVersion: 1, path: body.path, targets: body.links.map((link) => this.resolve(link, body.path)) };
     if (route === "/note-create/preflight") {
       if (!this.allow.create) refuse(403, "note_create_disabled");
       if (body.restore && this.oldBridge) refuse(400, "note_create_request_invalid");

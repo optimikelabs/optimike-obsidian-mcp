@@ -206,7 +206,7 @@ export class UndoService {
       const kept = this.store.imageText(change.operationId, to);
       if (kept === undefined) warnings.push({ code: "links_repaired_not_exact" });
       else if (maskedLinksSha256(withoutDates(kept, change.dateKeys)) !== await this.runner.sealMove(from)) warnings.push({ code: "content_changed_since_move", paths: [from] });
-      if (index === 0) await this.checkMove(from, to, change);
+      if (index === 0) await this.checkMove(from, to);
       steps.push({ type: "move", from, to, maskedSha256: maskedSha256! });
     }
     if (moves.length) { this.granted(status, "edit", { ...moves[0], kind: "move" }); steps.push(...texts.values()); }
@@ -238,28 +238,31 @@ export class UndoService {
     return steps;
   }
 
-  private async checkMove(from: string, to: string, change: StoredChange): Promise<void> {
+  private async checkMove(from: string, to: string): Promise<void> {
     try { await this.engine.checkMove(from, to); }
-    catch (error) { this.bridgeRefusal(error, "move", to, change); }
+    catch (error) {
+      if (reasonOf(error) === "note_name_case_collision") refuse("undo_path_taken", { path: to });
+      // The path itself was read free just before: what is left is its folder.
+      if (reasonOf(error) === "move_destination_not_free") refuse("undo_folder_missing", { folder: to.split("/").slice(0, -1).join("/") });
+      this.bridgeRefusal(error, "move");
+    }
   }
   private async checkTrash(path: string): Promise<{ backlinks: string[] }> {
     try { return await this.engine.checkTrash(path); }
-    catch (error) { return this.bridgeRefusal(error, "delete", path); }
+    catch (error) { return this.bridgeRefusal(error, "delete"); }
   }
   private async checkRecreate(path: string): Promise<void> {
     try { await this.engine.checkRecreate(path); }
     catch (error) {
       if (reasonOf(error) === "note_create_parent_missing") refuse("undo_folder_missing", { folder: path.split("/").slice(0, -1).join("/") });
       if (reasonOf(error) === "note_name_case_collision" || reasonOf(error) === "note_create_target_exists") refuse("undo_path_taken", { path });
-      this.bridgeRefusal(error, "create", path);
+      this.bridgeRefusal(error, "create");
     }
   }
-  private bridgeRefusal(error: unknown, grant: Grant, path: string, change?: StoredChange): never {
+  private bridgeRefusal(error: unknown, grant: Grant): never {
     const reason = reasonOf(error);
     if (reason?.startsWith("write_")) refusePermission("server");
     if (reason === "move_bridge_grant_disabled" || reason === "delete_bridge_grant_disabled" || reason === "note_delete_disabled") refusePermission(grant);
-    // The path itself was read free just before: what is left is its folder, or a name that differs only by case.
-    if (reason === "move_destination_not_free") refuse("undo_folder_missing", { path, ...(change ? { folder: path.split("/").slice(0, -1).join("/") } : {}) });
     throw error;
   }
 }

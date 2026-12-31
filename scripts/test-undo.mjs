@@ -246,6 +246,102 @@ sections.delete = async () => {
   await t.end();
 };
 
+// --- 5. A rename: the note goes back, and so does the exact text of its neighbours ------------------------------------------
+sections.move = async () => {
+  const t = await setup("move");
+  const notes = {
+    "A/Idée.md": "---\nstatut: actif\n---\nvoir [[Voisine#Titre|v]] et [[Idée]]\n",
+    "A/Voisine.md": "# Titre\nretour [[Idée|alias]] puis [[A/Idée#Titre]] et [[idée]]\r\nfin sans saut", "B/Loin.md": "\uFEFF[[Idée]] [[Idée#^bloc|x]]\n", "C/Autre.md": "aucun lien\n",
+  };
+  const move = (from, to) => t.server.write("obsidian_note_move", { sourcePath: from, destinationPath: to });
+  for (const format of ["shortest", "relative", "absolute"]) {
+    t.reset(notes, ["Archives"]);
+    t.vault.linkFormat = format;
+    const before = t.vault.bytes(), moved = await move("A/Idée.md", "Archives/Idée neuve.md");
+    assert.notEqual(t.vault.notes.get("B/Loin.md"), before["B/Loin.md"]);
+    const view = await t.undo(moved.planRef);
+    assert.deepEqual(t.vault.bytes(), before, `${format}: every note, to the byte`);
+    assert.deepEqual([view.exactNotes, view.linksRepairedOnly, view.warnings], [3, [], []], format);
+    assert.deepEqual(view.steps.map((step) => [step.action, step.path]),
+      [["move", "Archives/Idée neuve.md"], ["restore_text", "A/Idée.md"], ["restore_text", "A/Voisine.md"], ["restore_text", "B/Loin.md"]]);
+  }
+
+  // Edited since: the edited neighbour and the edited note keep their new text, with links that work.
+  t.reset(notes, ["Archives"]);
+  const edited = await move("A/Idée.md", "Archives/Neuve.md");
+  t.vault.notes.set("A/Voisine.md", t.vault.notes.get("A/Voisine.md") + "\nune phrase de la personne");
+  t.vault.notes.set("Archives/Neuve.md", t.vault.notes.get("Archives/Neuve.md") + "suite écrite depuis\n");
+  t.vault.set("D/Récente.md", "lien ajouté depuis [[Neuve]]\n");
+  const view = await t.undo(edited.planRef);
+  assert.deepEqual(view.linksRepairedOnly, ["A/Idée.md", "A/Voisine.md"]);
+  assert.deepEqual(view.warnings, [{ code: "content_changed_since_move", paths: ["Archives/Neuve.md"] }]);
+  assert.equal(t.vault.notes.get("B/Loin.md"), notes["B/Loin.md"]);
+  assert.match(t.vault.notes.get("A/Voisine.md"), /une phrase de la personne$/u);
+  assert.match(t.vault.notes.get("A/Idée.md"), /suite écrite depuis\n$/u);
+  assert.equal(t.vault.notes.get("D/Récente.md"), "lien ajouté depuis [[Idée]]\n");
+  assert.deepEqual(t.vault.links("A/Voisine.md").map((link) => link.to), ["A/Idée.md", "A/Idée.md", "A/Idée.md"]);
+
+  // A person pointed the link at another note, without touching anything else: their choice stays.
+  t.reset({ ...notes, "C/Tiers.md": "x\n" }, ["Archives"]);
+  const repointed = await move("A/Idée.md", "Archives/Neuve.md");
+  t.vault.notes.set("B/Loin.md", "\uFEFF[[Tiers]] [[Neuve#^bloc|x]]\n");
+  assert.deepEqual((await t.undo(repointed.planRef)).linksRepairedOnly, ["B/Loin.md"]);
+  assert.equal(t.vault.notes.get("B/Loin.md"), "\uFEFF[[Tiers]] [[Idée#^bloc|x]]\n");
+
+  // Same name in another folder. The short link of the neighbour now leads there: giving its old text back would move the link.
+  t.reset({ "A/Idée.md": "corps\n", "B/Loin.md": "[[Idée]]\n" }, ["Archives"]);
+  const twin = await move("A/Idée.md", "Archives/Neuve.md");
+  t.vault.set("B/Idée.md", "une autre note du même nom\n");
+  t.vault.resolveNear = true; // As Obsidian does: the note of the same folder wins over a homonym elsewhere.
+  const homonym = await t.undo(twin.planRef);
+  assert.deepEqual(t.vault.links("B/Loin.md").map((link) => link.to), ["A/Idée.md"], JSON.stringify(t.vault.bytes()));
+  assert.deepEqual(homonym.linksRepairedOnly, ["B/Loin.md"]);
+  t.vault.resolveNear = false;
+
+  // An older Bridge cannot say where a short link leads: only a spelled-out path is trusted, the rest keeps Obsidian's repair.
+  t.reset({ "A/Idée.md": "corps\n", "B/Court.md": "[[Idée]]\n", "B/Long.md": "[[A/Idée]]\n" }, ["Archives"]);
+  t.vault.linkFormat = "absolute"; t.vault.oldBridge = true;
+  const old = await move("A/Idée.md", "Archives/Neuve.md");
+  assert.deepEqual((await t.undo(old.planRef)).linksRepairedOnly, ["B/Court.md"]);
+  assert.deepEqual([t.vault.notes.get("B/Court.md"), t.vault.notes.get("B/Long.md")], ["[[A/Idée]]\n", "[[A/Idée]]\n"]);
+
+  // Refusals: the old name is taken, the old folder is gone, the note is no longer there, the right was taken back.
+  t.reset(notes, ["Archives"]);
+  const blocked = await move("A/Idée.md", "Archives/Neuve.md");
+  t.vault.set("A/Idée.md", "prise\n");
+  assert.equal((await t.refused(blocked.planRef, "undo_path_taken")).details.path, "A/Idée.md");
+  t.vault.notes.delete("A/Idée.md");
+  t.vault.set("A/idée.md", "même nom sous Windows et macOS\n");
+  assert.equal((await t.refused(blocked.planRef, "undo_path_taken")).details.path, "A/Idée.md");
+  t.vault.notes.delete("A/idée.md");
+  t.vault.folders.delete("A");
+  assert.equal((await t.refused(blocked.planRef, "undo_folder_missing")).details.folder, "A");
+  t.vault.folders.add("A");
+  t.vault.allow.move = false;
+  assert.equal((await t.refused(blocked.planRef, "undo_permission_missing")).details.setting, "Allow note moves and renames");
+  t.vault.allow.move = true;
+  const second = await move("Archives/Neuve.md", "Archives/Encore.md");
+  assert.deepEqual((await t.refused(blocked.planRef, "undo_note_missing")).details.laterChanges, [second.planRef]);
+  // In reverse order, everything comes back.
+  await t.undo(second.planRef);
+  await t.undo(blocked.planRef);
+  assert.deepEqual(t.vault.bytes(), Object.fromEntries(Object.entries(notes).sort()));
+
+  // Edited between the preview and the execution: the note itself is judged, not its links.
+  const late = await move("A/Idée.md", "Archives/Neuve.md"), plan = await t.plan(late.planRef);
+  t.vault.notes.set("Archives/Neuve.md", "tout autre\n");
+  assert.deepEqual([(await t.apply(plan)).steps[0].reasonCode, t.vault.notes.get("Archives/Neuve.md")], ["undo_note_changed", "tout autre\n"]);
+
+  // Date lines: each note keeps the current ones.
+  t.reset({ "A/Idée.md": "---\nmodifié: 1\n---\ncorps\n", "B/Loin.md": "---\nmodifié: 1\n---\n[[A/Idée]]\n" }, ["Archives"]);
+  t.vault.dates = { modified: "modifié" };
+  const dated = await move("A/Idée.md", "Archives/Neuve.md");
+  t.vault.stamp("Archives/Neuve.md"); t.vault.stamp("B/Loin.md");
+  assert.equal((await t.undo(dated.planRef)).exactNotes, 2);
+  assert.match(t.vault.notes.get("B/Loin.md"), /^---\nmodifié: 2026-12-31T[^\n]*\n---\n\[\[A\/Idée\]\]\n$/u);
+  await t.end();
+};
+
 for (const name of wanted.length ? wanted : Object.keys(sections)) {
   const started = Date.now();
   await sections[name]();
