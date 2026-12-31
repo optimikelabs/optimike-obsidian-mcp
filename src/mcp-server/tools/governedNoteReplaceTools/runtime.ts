@@ -40,7 +40,7 @@ import { isDeepStrictEqual } from "node:util";
 import { load } from "js-yaml";
 import { operationDigest } from "../../../services/operations/contract.js";
 import { compileFrontmatterPatch, nativeFrontmatterPatchKeys, type FrontmatterPatchOperation } from "../../../services/frontmatterPatchCompiler.js";
-import { DatePreparationPlanFailure, frontmatterEnvelope, frontmatterLoss, inspectNativeFrontmatter, withFrontmatter } from "../../../services/obsidianFrontmatterFormat.js";
+import { DatePreparationPlanFailure, frontmatterEnvelope, frontmatterLoss, frontmatterValuesChange, inspectNativeFrontmatter, withFrontmatter } from "../../../services/obsidianFrontmatterFormat.js";
 import { DatePreparationFileStatSchema, dateMatchesFileTime, type DatePreparationCheck } from "../../../services/datePreparationProvenance.js";
 import { assertVisibleVaultWritePath } from "../../../services/hiddenVaultPath.js";
 import { z } from "zod/v3";
@@ -570,12 +570,17 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     // caller requires it or the Bridge offers it, only sets the comparison
     // baseline; without it the raw source bytes are the (stricter) baseline.
     const baselineFormat = originalFormat ?? await inspectNativeFrontmatter(this.delegate, source.content, source.bindingFingerprint).catch(() => undefined);
-    // The date plugin would write the header again before the caller has agreed to anything: never at the cost of a comment.
+    // The date plugin would write the header again before the caller has agreed to anything: never at the cost of a comment
+    // or of the text of a value. Quotes, spacing and list style may change: the plan then says so.
     const preparationLoss = baselineFormat ? frontmatterLoss(source.content, baselineFormat.content) : undefined;
     if (preparationLoss?.removedComments.length)
       throw new McpError(BaseErrorCode.CONFLICT,
         "La note n'a pas encore de date de création, et la faire dater par le plugin de dates supprimerait les commentaires de ses propriétés. Rien n'a été modifié.",
         { reasonCode: "date_preparation_would_remove_comments", mutationMayHaveApplied: false });
+    if (baselineFormat?.normalized && frontmatterValuesChange(source.content, baselineFormat.content))
+      throw new McpError(BaseErrorCode.CONFLICT,
+        "La note n'a pas encore de date de création, et la faire dater par le plugin de dates changerait le texte d'une valeur de ses propriétés. Rien n'a été modifié.",
+        { reasonCode: "date_preparation_would_change_values", mutationMayHaveApplied: false });
     let prepared;
     // The lock attempt id is also the Bridge effect-fence token (durable before dispatch).
     const fenceEpoch = effectFenceEpoch(status);

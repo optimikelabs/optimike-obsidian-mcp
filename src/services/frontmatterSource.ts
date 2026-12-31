@@ -1,4 +1,4 @@
-import { isCollection, isMap, isPair, isScalar, Lexer, parseDocument, type Pair } from "yaml";
+import { isCollection, isMap, isPair, isScalar, Lexer, parse, parseDocument, type Pair } from "yaml";
 
 /** Where each comment and top-level property sits in a YAML header, by the parser's own offsets. */
 export type SourceComment = { start: number; end: number; text: string };
@@ -51,6 +51,23 @@ export function yamlProperties(yaml: string): SourceProperty[] | undefined {
       blockCollection: isCollection(pair.value) && !pair.value.flow });
   }
   return properties.some((property, index) => index > 0 && properties[index - 1].end > property.start) ? undefined : properties;
+}
+
+/** True when a value or a key would no longer hold the same text: `007` read as 7, `1.50` as 1.5, a very long number
+ * rounded. Quotes, spacing, list style and order are not text; `~` and an empty value both mean nothing, `True` is `true`. */
+export function changesValueText(before: string, after: string): boolean {
+  const text = (yaml: string): unknown => parse(yaml, { schema: "failsafe", logLevel: "silent" });
+  const plain = (value: unknown) => {
+    const word = String(value ?? "");
+    return /^(?:~|null|Null|NULL)?$/u.test(word) ? "" : /^(?:true|True|TRUE|false|False|FALSE)$/u.test(word) ? word.toLowerCase() : word;
+  };
+  const same = (left: unknown, right: unknown): boolean => {
+    if (typeof (left ?? "") !== "object" || typeof (right ?? "") !== "object") return plain(left) === plain(right);
+    const entries = Object.entries(left as object);
+    return Array.isArray(left) === Array.isArray(right) && entries.length === Object.keys(right as object).length &&
+      entries.every(([key, value]) => Object.hasOwn(right as object, key) && same(value, (right as Record<string, unknown>)[key]));
+  };
+  try { return !same(text(before) ?? {}, text(after) ?? {}); } catch { return true; }
 }
 
 const MAX_CHANGES = 20;

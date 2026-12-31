@@ -4,7 +4,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { requireAtomicBridgeVersion } from "./atomicBridgeVersion.js";
 import type { AtomicWriteBackend } from "./operations/obsidianNoteReplaceOperationAdapter.js";
 import type { OperationReceipt } from "./operations/contract.js";
-import { clipComments, describeFrontmatterLoss, type FrontmatterLoss } from "./frontmatterSource.js";
+import { changesValueText, clipComments, describeFrontmatterLoss, type FrontmatterLoss } from "./frontmatterSource.js";
 
 const WarningSchema = z.object({
   key: z.string().max(1024),
@@ -39,6 +39,11 @@ export function requestedPropertyChange(removedComments: string[]): FrontmatterC
 
 export function frontmatterLoss(before: string, after: string): FrontmatterLoss {
   return describeFrontmatterLoss(frontmatterEnvelope(before)?.yaml ?? "", frontmatterEnvelope(after)?.yaml ?? "");
+}
+
+/** True when a rewritten header would no longer hold the same words in its values. */
+export function frontmatterValuesChange(before: string, after: string): boolean {
+  return changesValueText(frontmatterEnvelope(before)?.yaml ?? "", frontmatterEnvelope(after)?.yaml ?? "");
 }
 
 /** The same note with another header text between its delimiters. */

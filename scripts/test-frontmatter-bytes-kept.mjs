@@ -24,7 +24,7 @@ const { governedResponse } = await import("../dist/services/governedResponse.js"
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const binding = hash("vault");
 const native = nativeFormatFixture(binding);
-const NOTE = "Note.md";
+let NOTE = "Note.md";
 let content = "";
 let plugin = "none"; // none | rewrites | silent
 let pluginLines = "LF"; // Obsidian writes the lines between the two "---" with LF; "kept" leaves CRLF
@@ -280,7 +280,19 @@ try {
   plugin = "rewrites";
   for (const [runtime, input] of [[text, { operations: body }], [properties, { operations: [set("fin", "y")] }], [rows, { baseId: "Work.base", view: "Open", operations: [set("fin", "y")] }]])
     await refused("---\n# à relire\nfin: x\n---\navant\n", runtime, input, "date_preparation_would_remove_comments");
+  // Nor would it change the text of a value. Quotes, spacing and list style do not stop it: the date plugin is then called.
+  const undatedBody = { operations: body };
+  for (const value of ["a: 007", "a: 0o17", "a: 0x1F", "a: 1.50", "a: 1e3", "a: +5", "a: 12345678901234567890", "a: [1, 007]", "a:\n  b: 1.0", "007: x"])
+    await refused(`---\n${value}\nfin: x\n---\navant\n`, text, undatedBody, "date_preparation_would_change_values");
   assert.equal(preparations, 0);
+  for (const value of ["a: 'x'", "a: \"007\"", "a: [1,  'b']", "a: {b: 1}", "a: ~", "a: True", "a: yes", "a: >-\n  un\n  deux", "a: \"un\n  deux\"", "a: &b 1\nc: *b", "'2026': x", "a:   2026-01-02", "a: [[A]]", "a: 'x'\n..."]) {
+    const called = preparations;
+    NOTE = `Note ${called}.md`; // A preparation that fails, as this fake's does, locks its note.
+    content = `---\nfin: x\n${value}\n---\navant\n`;
+    await assert.rejects(run(text, undatedBody));
+    assert.equal(preparations, called + 1, value);
+  }
+  NOTE = "Note.md";
   assert.equal(writes, before);
   console.log(`PASS: ${Object.keys(TABLE).length} headers x ${Object.keys(WRITES).length} writes x 3 date-plugin behaviours keep every byte outside the request; what a date plugin removes is named first.`);
 } finally {

@@ -610,6 +610,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "date_preparation_fdm_pending",
   "date_preparation_not_started",
   "date_preparation_would_remove_comments",
+  "date_preparation_would_change_values",
   "note_replace_base_changed",
   "note_write_bridge_upgrade_required",
   "markdown_bom_base_projection_unsupported",
@@ -963,6 +964,8 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
     return "La note n'a pas encore de date de création et le Bridge installé ne peut pas prouver celle que le gestionnaire de dates écrirait. Rien n'a été modifié et la note n'est pas verrouillée. Demandez au propriétaire du coffre de mettre à jour l'Atomic Write Bridge (0.9.2 ou plus), puis relancez le plan. Ne réessayez pas avant.";
   if (reasonCode === "date_preparation_would_remove_comments")
     return "La note n'a pas encore de date de création, et la faire dater par le plugin de dates supprimerait les commentaires de ses propriétés. Rien n'a été modifié. Demandez au propriétaire du coffre d'ajouter cette date dans Obsidian ou de déplacer ces commentaires dans le corps de la note, puis relancez le plan. Ne réessayez pas avant.";
+  if (reasonCode === "date_preparation_would_change_values")
+    return "La note n'a pas encore de date de création, et la faire dater par le plugin de dates changerait le texte d'une valeur de ses propriétés, comme 007 qui devient 7. Rien n'a été modifié. Demandez au propriétaire du coffre de mettre cette valeur entre guillemets ou d'ajouter la date dans Obsidian, puis relancez le plan. Ne réessayez pas avant.";
   if (reasonCode === "create_dates_require_frontmatter")
     return "La note n'a pas été créée. Un plugin de dates est actif dans ce coffre et le contenu n'a aucune propriété : ajoutez au moins une propriété en tête de la note, puis relancez le plan.";
   if (reasonCode === "date_preparation_fdm_pending")

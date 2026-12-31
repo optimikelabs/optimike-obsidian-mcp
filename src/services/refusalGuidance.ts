@@ -128,7 +128,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "note_create_disabled", "file_create_disabled", "delete_bridge_grant_disabled", "move_bridge_grant_disabled",
     "move_update_links_disabled", "delete_trash_preference_permanent", "create_bridge_unsupported",
     "base_query_filter_bridge_upgrade_required", "date_preparation_bridge_upgrade_required",
-    "date_preparation_would_remove_comments",
+    "date_preparation_would_remove_comments", "date_preparation_would_change_values",
     "note_write_bridge_upgrade_required", "canvas_atomic_capability_missing",
     "capability_pending_approval", "consent_required",
     "apply_confirmation_cancelled", "apply_confirmation_invalid", "apply_confirmation_unavailable",
