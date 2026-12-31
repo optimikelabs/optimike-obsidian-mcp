@@ -47,6 +47,10 @@ for (const rejected of [
     "modification: 2026-08-17T09:58",
   ),
   observed.replace("modification: 2026-08-17T10:00", "modification: demain"),
+  // Without its space the line is no property any more, and a lone CR breaks it: no date plugin writes either.
+  observed.replace("modification: 2026-08-17T10:00", "modification:2026-08-17T10:00"),
+  observed.replace("modification: 2026-08-17T10:00", "modification:\r 2026-08-17T10:00"),
+  observed.replace("modification: 2026-08-17T10:00", "modification: 2026-08-17T10:00\r\r"),
 ]) {
   assert.equal(
     resolveModifiedTimeSettlement(expected, rejected, policy, window),
