@@ -780,6 +780,11 @@ sections.review = async () => {
   // Another server takes the undo over while this one writes.
   t.reset({ "Note.md": "ancien\n" });
   plan = await t.plan((await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") })).planRef);
+  // Obsidian is starting: the Bridge has no routes yet. The note is not "missing", the undo waits.
+  hook = (path) => { if (path.startsWith(prefix)) throw Object.assign(new Error("Not Found"), { status: 404, code: 40400 }); };
+  view = await t.apply(plan);
+  assert.deepEqual([view.steps[0].state, view.steps[0].reasonCode], ["pending", "undo_requires_obsidian"], JSON.stringify(view));
+  hook = undefined;
   const steal = (owner) => { const db = new DatabaseSync(t.server.undoFile); db.prepare("UPDATE runs SET owner = ?, lease_until = ? WHERE state <> 'done'").run(owner, owner ? Date.now() + 60_000 : 0); db.close(); };
   t.vault.after = () => { t.vault.after = undefined; steal("other"); };
   view = await t.apply(plan);

@@ -233,10 +233,26 @@ try {
     store.close();
     const { ObsidianNoteReplaceJournal } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
     const journal = new ObsidianNoteReplaceJournal(path.join(folder, "journal.sqlite"));
+    const small = journal.create({ idempotencyKey: "petit", path: "N.md", nextContent: "x", beforeSha256: "a", afterSha256: "b", bindingFingerprint: "c", requestDigest: "d" });
     journal.db.exec("PRAGMA max_page_count=1");
     assert.throws(() => journal.create({ idempotencyKey: "k", path: "N.md", nextContent: big, beforeSha256: "a", afterSha256: "b", bindingFingerprint: "c", requestDigest: "d" }),
       (error) => error.details.reasonCode === "disk_full" && error.details.mutationMayHaveApplied === false);
+    // Upkeep that finds no room waits: what the journal knows stays readable.
+    journal.nextPurgeAt = 0;
+    DatabaseSync.prototype.prepare = function (sql) {
+      if (/^\s*(?:UPDATE|DELETE)/u.test(sql)) throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+      return prepare.call(this, sql);
+    };
+    try { assert.equal(journal.get(small.operationId).status, "planned"); } finally { DatabaseSync.prototype.prepare = prepare; }
     journal.close();
+
+    // Another server left this file: go on in the same new one.
+    const shared = path.join(folder, "shared.sqlite"), late = new UndoStore(shared, { retentionDays: 30, maxBytes: 1e6 });
+    late.putChange(change("k"), []);
+    writeFileSync(`${shared}.r2`, "");
+    late.putChange(change("l"), []);
+    late.close();
+    assert.deepEqual([late.replacements, read(`${shared}.r2`, "SELECT operation_id AS id FROM changes")], [1, [{ id: "l" }]]);
   } finally { try { rmSync(folder, { recursive: true, force: true }); } catch { /* A failed check left the store open. */ } }
   }
   console.log("test-undo-capture: ok");
