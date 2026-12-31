@@ -37,6 +37,7 @@ export type StoredChange = {
   outcome: ChangeOutcome;
   binding: string | null;
   dateKeys: string[];
+  /** One digest per form the write may leave, separated by a space. */
   afterUndatedSha256: string | null;
   unavailableReason: string | null;
 };

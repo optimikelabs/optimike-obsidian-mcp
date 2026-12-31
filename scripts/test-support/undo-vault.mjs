@@ -7,6 +7,7 @@ import http from "node:http";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { parse, stringify } from "yaml";
 import { nativeFormatFixture } from "../fixtures/native-frontmatter-format.mjs";
 import { isolatedStateDirectory, isolatedStateEnv } from "./isolated-state.mjs";
 import { EffectFence, EffectFenceRefused } from "../../plugins/obsidian-atomic-write-bridge/src/effectFence.ts";
@@ -114,6 +115,9 @@ export class UndoVault {
     if (!/^\uFEFF?---\r?\n/u.test(text)) { this.notes.set(note, `---\n${key}: ${value}\n---\n${text}`); return; }
     this.notes.set(note, new RegExp(`^${key}:`, "mu").test(text) ? text.replace(new RegExp(`^${key}:[^\\r\\n]*`, "mu"), `${key}: ${value}`)
       : text.replace(/^(\uFEFF?---\r?\n)/u, `$1${key}: ${value}\n`));
+    // A real plugin saves its date through Obsidian, which writes the whole header again: comments and spelling go.
+    if (this.dates.rewrites) this.notes.set(note, this.notes.get(note).replace(/^(\uFEFF?---\r?\n)([\s\S]*?\n)(?=---)/u, (all, open, yaml) =>
+      open + stringify(parse(yaml), null, { nullStr: "", lineWidth: 0, aliasDuplicateObjects: false })));
   }
 
   status() {

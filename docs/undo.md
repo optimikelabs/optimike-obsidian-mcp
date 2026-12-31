@@ -50,7 +50,7 @@ A refused preview writes nothing.
 | `undo_requires_obsidian` | Obsidian does not answer. The list still works. |
 | `undo_bridge_update_required` | Giving a deleted note back needs a newer Atomic Write Bridge. |
 
-Dates kept up to date by a supported date plugin do not count as a change. A note without a creation date can be undone like any other.
+Dates kept up to date by a supported date plugin do not count as a change. When that plugin saves its date, Obsidian writes the whole header of the note again and drops the comments and the spelling of its properties. This does not block an undo either, but the plugin does it again after the undo: the preview warns with `header_reformatted_by_date_plugin`, and the result names these notes in `headersReformatted` instead of counting them in `exactNotes`. A note without a creation date can be undone like any other.
 
 An undo interrupted by a crash can wait up to 30 seconds before it resumes. It resumes only when nothing from the first attempt can still reach the vault. When that cannot be proven, the step stays `uncertain`, and nothing is announced as done. A deletion is announced as done only when the Bridge confirms it: if Obsidian was restarted in between, look in the vault and in the trash.
 

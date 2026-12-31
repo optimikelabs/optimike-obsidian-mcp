@@ -50,7 +50,7 @@ Un aperçu refusé n’écrit rien.
 | `undo_requires_obsidian` | Obsidian ne répond pas. La liste marche quand même. |
 | `undo_bridge_update_required` | Rendre une note supprimée demande un Atomic Write Bridge plus récent. |
 
-Les dates tenues à jour par un plugin de dates pris en charge ne comptent pas comme un changement. Une note sans date de création s’annule comme les autres.
+Les dates tenues à jour par un plugin de dates pris en charge ne comptent pas comme un changement. Quand ce plugin enregistre sa date, Obsidian réécrit tout l’en-tête de la note et retire les commentaires et la mise en forme de ses propriétés. Cela ne bloque pas non plus une annulation, mais le plugin recommence après elle : l’aperçu prévient avec `header_reformatted_by_date_plugin`, et le résultat nomme ces notes dans `headersReformatted` au lieu de les compter dans `exactNotes`. Une note sans date de création s’annule comme les autres.
 
 Une annulation coupée par un arrêt brutal peut attendre jusqu’à 30 secondes avant de reprendre. Elle ne reprend que si plus rien de la première tentative ne peut arriver dans le coffre. Quand ce n’est pas prouvable, l’étape reste `uncertain`, et rien n’est annoncé comme fait. Une suppression n’est annoncée comme faite que si le Bridge la confirme : si Obsidian a redémarré entre-temps, regarder dans le coffre et dans la corbeille.
 

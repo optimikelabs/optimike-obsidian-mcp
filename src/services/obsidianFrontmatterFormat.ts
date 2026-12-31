@@ -52,6 +52,12 @@ export function withFrontmatter(content: string, yaml: string): string {
   return envelope ? content.slice(0, envelope.start) + yaml + content.slice(envelope.end) : content;
 }
 
+/** What a date plugin may leave of `content` when it writes the header again as `yaml`: with the line endings of the
+ * note, or with the LF Obsidian writes. */
+export function pluginWrittenForms(content: string, yaml: string): string[] {
+  return [...new Set([yaml, yaml.replace(/\r\n/gu, "\n")])].map((form) => withFrontmatter(content, form));
+}
+
 export function frontmatterAssessment(source: string, normalized: string, warnings: FrontmatterTypeWarning[]): FrontmatterAssessment {
   const digest = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
   const applied = source !== normalized;

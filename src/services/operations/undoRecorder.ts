@@ -84,7 +84,8 @@ export class UndoRecorder implements ChangeRecorder {
         path: change.path, newPath: change.newPath ?? null, otherPaths: [], connection: trace?.connection ?? null, client: null,
         runId: run?.runId ?? null, runIndex: run?.index ?? null, outcome: "prepared", binding: change.bindingFingerprint,
         dateKeys: [...change.dateKeys],
-        afterUndatedSha256: change.afterText === undefined ? null : textSha256(withoutDates(change.afterText, change.dateKeys)),
+        afterUndatedSha256: change.afterText === undefined ? null
+          : [...new Set([change.afterText, ...change.rewrittenTexts ?? []].map((text) => textSha256(withoutDates(text, change.dateKeys))))].join(" "),
         unavailableReason: change.unavailableReason ?? null,
       }, images.filter((image) => !this.denied(image.path)));
     } catch (error) {

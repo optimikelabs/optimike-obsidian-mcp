@@ -31,7 +31,7 @@ const capability = (status: unknown, grant: Grant): Capability => {
   return value?.[grant === "create" ? "noteCreate" : grant === "move" ? "nativeMove" : "noteDelete"];
 };
 
-export type UndoWarning = { code: "content_changed_since_move" | "incoming_links_will_break" | "links_repaired_not_exact" | "copy_stays_in_trash" | "file_dates_not_restored"; paths?: string[] };
+export type UndoWarning = { code: "content_changed_since_move" | "incoming_links_will_break" | "links_repaired_not_exact" | "copy_stays_in_trash" | "file_dates_not_restored" | "header_reformatted_by_date_plugin"; paths?: string[] };
 export type ChangeView = {
   changeRef: string | null; kind: string; tool: string; paths: string[]; noteCount: number; at: string; thisConnection: boolean;
   undo: { state: "kept" | "unavailable"; reasonCode?: string }; undoneBy: string | null; undoOf: string | null;
@@ -129,6 +129,12 @@ export class UndoService {
       if (isUnavailable(error) && !reasonOf(error)?.startsWith("undo_")) return refuse("undo_requires_obsidian");
       throw error;
     }
+    const reformatted: string[] = [];
+    for (const step of steps) if (step.type === "restore_text" || step.type === "recreate") {
+      const text = this.store.imageText(step.operationId, step.path);
+      if (text !== undefined && (await this.engine.pluginForms(step.path, text)).length) reformatted.push(step.path);
+    }
+    if (reformatted.length) warnings.push({ code: "header_reformatted_by_date_plugin", paths: reformatted });
     return this.preview(this.runner.seal("undo", key, steps, changeRef), warnings, this.now());
   }
 

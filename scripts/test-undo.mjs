@@ -182,6 +182,47 @@ sections.dates = async () => {
   assert.equal(withCurrentDates(dated, now, []), dated);
 };
 
+// --- A date plugin that writes the whole header again: comments go, and that is not a person's change ---------------------
+sections.rewrites = async () => {
+  const t = await setup("rewrites");
+  const loose = "---\nmodifié: 2026-01-02T00:00:00\nstatut:   actif # à revoir\n---\nancien\n", tidy = (text) => text.replace("  actif # à revoir", "actif").replace(/modifié: .*/u, "modifié: X");
+  const now = () => t.vault.notes.get("Note.md").replace(/modifié: .*/u, "modifié: X");
+  t.reset({ "Note.md": loose });
+  t.vault.dates = { modified: "modifié", rewrites: true };
+  const receipt = await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") });
+  await wait(100);
+  assert.equal(now(), tidy(loose).replace("ancien", "nouveau"), "the plugin removed the comment");
+  // Undo works, and does not claim the exact bytes: the plugin writes the header again after it too.
+  const view = await t.undo(receipt.planRef);
+  assert.deepEqual(view.warnings, [{ code: "header_reformatted_by_date_plugin", paths: ["Note.md"] }]);
+  assert.deepEqual([view.exactNotes, view.headersReformatted, view.linksRepairedOnly], [0, ["Note.md"], []]);
+  await wait(100);
+  assert.equal(now(), tidy(loose));
+  // Redo, then a person's change of the header is still seen.
+  await t.undo(view.planRef);
+  await wait(100);
+  assert.equal(now(), tidy(loose).replace("ancien", "nouveau"));
+  t.vault.notes.set("Note.md", t.vault.notes.get("Note.md").replace("statut: actif", "statut: clos"));
+  await t.refused(receipt.planRef, "undo_note_changed");
+  // The reply of the restoring write is lost, and the plugin has already been there: the note itself still answers.
+  t.reset({ "Note.md": loose });
+  t.vault.dates = { modified: "modifié", rewrites: true };
+  const lost = await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") });
+  await wait(100);
+  const plan = await t.plan(lost.planRef);
+  t.vault.after = async (route) => { if (route !== "/notes/cas") return undefined; t.vault.after = undefined; await wait(60); return "drop"; };
+  const answered = await t.apply(plan);
+  assert.equal(answered.state, "done", JSON.stringify(answered));
+  // A deleted note given back.
+  t.reset({ "Note.md": loose });
+  t.vault.dates = { modified: "modifié", rewrites: true };
+  const deleted = await t.server.write("obsidian_note_delete", { path: "Note.md", acknowledgeBacklinks: true });
+  const given = await t.undo(deleted.planRef);
+  await wait(100);
+  assert.deepEqual([now(), given.exactNotes, given.headersReformatted], [tidy(loose), 0, ["Note.md"]]);
+  await t.end();
+};
+
 // --- A change nobody can vouch for: no undo until its own family has settled it ------------------------------------------
 sections.origin = async () => {
   const t = await setup("origin");

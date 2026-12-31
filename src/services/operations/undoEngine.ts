@@ -19,6 +19,8 @@ export interface UndoEngine {
   /** Bridge status; throws when Obsidian does not answer. */
   status(): Promise<unknown>;
   dateKeys(status: unknown): string[];
+  /** What an active date plugin would leave of this text after writing its header again; empty when it changes only its dates. */
+  pluginForms(path: string, text: string): Promise<string[]>;
   /** `undefined` when no note is at this path. */
   read(path: string): Promise<NoteText | undefined>;
   restoreText(input: { path: string; text: string; expectedSha256: string }): UndoOperation;

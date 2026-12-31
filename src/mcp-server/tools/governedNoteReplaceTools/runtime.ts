@@ -41,7 +41,7 @@ import { isDeepStrictEqual } from "node:util";
 import { load } from "js-yaml";
 import { operationDigest } from "../../../services/operations/contract.js";
 import { compileFrontmatterPatch, nativeFrontmatterPatchKeys, type FrontmatterPatchOperation } from "../../../services/frontmatterPatchCompiler.js";
-import { DatePreparationPlanFailure, frontmatterEnvelope, frontmatterLoss, frontmatterValuesChange, inspectNativeFrontmatter, withFrontmatter } from "../../../services/obsidianFrontmatterFormat.js";
+import { DatePreparationPlanFailure, frontmatterEnvelope, frontmatterLoss, frontmatterValuesChange, inspectNativeFrontmatter, pluginWrittenForms, withFrontmatter } from "../../../services/obsidianFrontmatterFormat.js";
 import { DatePreparationFileStatSchema, dateMatchesFileTime, type DatePreparationCheck } from "../../../services/datePreparationProvenance.js";
 import { assertVisibleVaultWritePath } from "../../../services/hiddenVaultPath.js";
 import { z } from "zod/v3";
@@ -444,6 +444,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     const [tool, prefix] = CHANGE_FAMILIES[plan.projection?.kind ?? "obsidian.note.replace"] ?? CHANGE_FAMILIES["obsidian.note.replace"];
     this.recorder.prepare({ operationId: plan.operationId, changeRef: prefix + plan.operationId, kind: "edit", tool, path: plan.path,
       bindingFingerprint: plan.bindingFingerprint, afterText: plan.nextContent,
+      ...(plan.pluginFrontmatter === undefined ? {} : { rewrittenTexts: pluginWrittenForms(plan.nextContent, plan.pluginFrontmatter) }),
       dateKeys: current.dateManagement?.managed === false ? [] : GovernedAtomicWriteBackend.dateKeys(status as never),
     }, [{ path: plan.path, text: current.content, role: "self" }]);
   }
@@ -1346,6 +1347,10 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
       operationStatus,
       status: () => this.backend.status(),
       dateKeys: (status) => GovernedAtomicWriteBackend.dateKeys(status as never),
+      pluginForms: async (path, text) => {
+        const note = await this.backend.read({ contractVersion: 1, path }).catch(() => undefined);
+        return note?.dateManagement?.managed === false ? [] : this.adapter.pluginForms(text);
+      },
       read: async (path) => {
         try {
           const { content, sha256 } = await this.backend.read({ contractVersion: 1, path });
@@ -1382,7 +1387,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
         apply: (planRef, key) => trash.apply(planRef, key),
       }),
       recreate: (path, content, dateKeys) => ({
-        plan: (idempotencyKey) => create.planRestore({ path, content, dateKeys, idempotencyKey }),
+        plan: async (idempotencyKey) => create.planRestore({ path, content, dateKeys, idempotencyKey, rewrittenTexts: await this.adapter.pluginForms(content) }),
         apply: (planRef, key) => create.apply(planRef, key),
       }),
       proveAbsent: async (planRef) => {

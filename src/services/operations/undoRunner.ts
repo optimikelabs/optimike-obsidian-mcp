@@ -29,8 +29,11 @@ type StepRecord = {
   reasonCode?: string;
   /** Texts only: the note is what was kept (true), or only its links were repaired (false). */
   exact?: boolean;
+  /** Texts only: an active date plugin writes the header of this text again after it. */
+  reformatted?: boolean;
 };
-type StepEnd = Pick<StepRecord, "state" | "reasonCode" | "exact" | "planRef">;
+type StepEnd = Pick<StepRecord, "state" | "reasonCode" | "exact" | "reformatted" | "planRef">;
+type Prepared = { operation: UndoOperation; exact?: boolean; reformatted?: boolean };
 class TakenOver extends Error {}
 /** One call of `run`: how it records its steps, and whether it sent anything to the vault. */
 type Execution = { save(): void; sent: boolean };
@@ -84,15 +87,16 @@ export class UndoRunner implements StepRunner {
 
   viewOf(run: StoredRun): RunView {
     const steps = JSON.parse(run.steps) as StepRecord[], state = run.state as RunState;
-    const texts = new Map<string, boolean>();
+    const texts = new Map<string, boolean>(), reformatted = steps.filter((record) => record.state === "done" && record.reformatted).map(({ step }) => (step as { path: string }).path);
     for (const { step, state: done, exact } of steps) if (done === "done" && "operationId" in step && step.type !== "trash") texts.set(step.path, exact !== false);
     return {
       contractVersion: UNDO_CONTRACT_VERSION, planRef: RUN_PREFIXES[run.kind] + run.runId, state, ...(run.changeRef ? { changeRef: run.changeRef } : {}),
       steps: steps.map(({ step, state: stepState, reasonCode, planRef }, index) => ({ index, action: step.type,
         path: step.type === "move" ? step.from : step.path, ...(step.type === "move" ? { newPath: step.to } : {}), state: stepState,
         ...(reasonCode ? { reasonCode } : {}), ...(planRef ? { planRef } : {}) })),
-      exactNotes: [...texts.values()].filter(Boolean).length,
+      exactNotes: [...texts].filter(([path, exact]) => exact && !reformatted.includes(path)).length,
       linksRepairedOnly: [...texts].filter(([, exact]) => !exact).map(([path]) => path),
+      ...(reformatted.length ? { headersReformatted: reformatted } : {}),
       // Calling again is always safe: a step is launched again only once its earlier attempt is proven without effect.
       nextAction: state === "done" ? "none" : "apply",
     };
@@ -192,10 +196,11 @@ export class UndoRunner implements StepRunner {
       delete record.planRef;
     }
     for (let retry = 0; ; retry++) {
-      let prepared: { operation: UndoOperation; exact?: boolean } | StepEnd;
+      let prepared: Prepared | StepEnd;
       try { prepared = await this.prepare(record.step, steps); }
       catch (error) { return this.refused(error, record); }
       if (!("operation" in prepared)) return prepared;
+      record.reformatted = prepared.reformatted;
       const end = await this.launch(runId, index, record, prepared.operation, execution);
       if (end.state === "done" && prepared.exact !== undefined) end.exact = prepared.exact;
       // The note moved between the reading and the write (a date plugin, an editor): judge the new text again.
@@ -276,7 +281,9 @@ export class UndoRunner implements StepRunner {
     }
     const now = await this.engine.read(step.path), text = this.store().imageText(step.operationId, step.path);
     const keys = this.changeKeys(step.operationId);
-    return !!now && text !== undefined && withoutDates(now.content, keys) === withoutDates(text, keys);
+    if (!now || text === undefined) return false;
+    const given = withCurrentDates(text, now.content, keys), forms = [given, ...await this.engine.pluginForms(step.path, given)];
+    return forms.some((form) => withoutDates(now.content, keys) === withoutDates(form, keys));
   }
 
   private changeKeys(operationId: string): string[] { return this.store().getChange(operationId)?.dateKeys ?? []; }
@@ -296,7 +303,7 @@ export class UndoRunner implements StepRunner {
     }
   }
 
-  private async prepare(step: Step, steps: readonly StepRecord[]): Promise<{ operation: UndoOperation; exact?: boolean } | StepEnd> {
+  private async prepare(step: Step, steps: readonly StepRecord[]): Promise<Prepared | StepEnd> {
     if (step.type === "ensure_folder") return refuse("undo_step_refused", {}, "Folders are not created here.");
     if (step.type === "move") {
       const now = await this.sealMove(step.from);
@@ -314,7 +321,7 @@ export class UndoRunner implements StepRunner {
     }
     const kept = this.store().imageText(step.operationId, step.path);
     if (kept === undefined) return { state: "refused", reasonCode: "undo_text_expired" };
-    if (step.type === "recreate") return { operation: this.engine.recreate(step.path, kept, change.dateKeys) };
+    if (step.type === "recreate") return { operation: this.engine.recreate(step.path, kept, change.dateKeys), ...(await this.reformats(step.path, kept)) };
 
     const now = await this.engine.read(step.path);
     if (!now) return { state: "refused", reasonCode: "undo_note_missing" };
@@ -323,7 +330,10 @@ export class UndoRunner implements StepRunner {
     } else if (!unchangedSince(now.content, change)) return { state: "refused", reasonCode: "undo_note_changed" };
     const text = withCurrentDates(kept, now.content, change.dateKeys);
     if (text === now.content) return { state: "done", exact: true };
-    return { operation: this.engine.restoreText({ path: step.path, text, expectedSha256: now.sha256 }), exact: true };
+    return { operation: this.engine.restoreText({ path: step.path, text, expectedSha256: now.sha256 }), exact: true, ...(await this.reformats(step.path, text)) };
+  }
+  private async reformats(path: string, text: string): Promise<{ reformatted?: true }> {
+    return (await this.engine.pluginForms(path, text)).length ? { reformatted: true } : {};
   }
 
   /** The kept text may replace the current one only if every difference is another spelling of a link to a moved note. */
@@ -342,5 +352,5 @@ export class UndoRunner implements StepRunner {
 
 /** The note is still what the write left, the dates of a plugin apart. */
 export function unchangedSince(content: string, change: { afterUndatedSha256: string | null; dateKeys: readonly string[] }): boolean {
-  return change.afterUndatedSha256 !== null && textSha256(withoutDates(content, change.dateKeys)) === change.afterUndatedSha256;
+  return change.afterUndatedSha256 !== null && change.afterUndatedSha256.split(" ").includes(textSha256(withoutDates(content, change.dateKeys)));
 }

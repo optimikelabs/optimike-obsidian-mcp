@@ -110,7 +110,7 @@ export class NoteCreateOperationAdapter {
    * Plans giving back the exact text of a note this server deleted. Its text comes from the undo file, never from a
    * caller: invalid properties, a BOM or a name today's rules refuse are given back as they were.
    */
-  async planRestore(input: NoteCreatePlanInput & { dateKeys: readonly string[] }) {
+  async planRestore(input: NoteCreatePlanInput & { dateKeys: readonly string[]; rewrittenTexts?: readonly string[] }) {
     nativeNotePath(input.path);
     const key = internalKey(input.idempotencyKey), hash = noteCreateHash(input.content), identity = intent(input.path, hash);
     const winner = () => {
@@ -129,7 +129,8 @@ export class NoteCreateOperationAdapter {
       beforeSha256: absence({ path: input.path, bindingFingerprint: plan.bindingFingerprint }), afterSha256: hash, bindingFingerprint: plan.bindingFingerprint,
       requestDigest: operationDigest({ ...plan, contentSha256: hash }),
       projection: { contractVersion: 1, kind: KIND, publicIdempotencyKey: input.idempotencyKey, intentDigest: identity,
-        proof: { preflight: plan, restore: { dateKeys: [...input.dateKeys], undatedSha256: noteCreateHash(withoutDates(input.content, input.dateKeys)) } } } });
+        proof: { preflight: plan, restore: { dateKeys: [...input.dateKeys], 
+          undatedSha256: [...new Set([input.content, ...input.rewrittenTexts ?? []].map((text) => noteCreateHash(withoutDates(text, input.dateKeys))))].join(" ") } } } });
     return this.receipt(row);
   }
   private restoring(row: ObsidianNoteReplacePlan): { dateKeys: string[]; undatedSha256: string } | undefined {
@@ -321,7 +322,7 @@ export class NoteCreateOperationAdapter {
         conclusive = settled;
         const restore = this.restoring(row);
         const match = !settled ? undefined
-          : restore && noteCreateHash(withoutDates(observation.content!, restore.dateKeys)) === restore.undatedSha256
+          : restore && restore.undatedSha256.split(" ").includes(noteCreateHash(withoutDates(observation.content!, restore.dateKeys)))
             ? { kind: "date-settled" as const, sha256: observation.sha256! }
             : observeCreateContent(row.nextContent, observation.content!, plan.policy, start, this.now());
         if (match) {

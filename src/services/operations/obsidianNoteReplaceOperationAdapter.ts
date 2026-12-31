@@ -39,7 +39,7 @@ import {
   type ModifiedTimeSettlementEvidence,
   type ModifiedTimeSettlementPolicy,
 } from "./modifiedTimeSettlement.js";
-import { frontmatterEnvelope, frontmatterLoss, inspectNativeFrontmatter, withFrontmatter } from "../obsidianFrontmatterFormat.js";
+import { frontmatterEnvelope, frontmatterLoss, inspectNativeFrontmatter, pluginWrittenForms } from "../obsidianFrontmatterFormat.js";
 
 const SHA256 = /^[a-f0-9]{64}$/u;
 const DatePluginIdSchema = z.enum([
@@ -1633,6 +1633,14 @@ export class ObsidianNoteReplaceOperationAdapter
       loss: { ...frontmatterLoss(content, format.content), ...(windowsLines ? { lineEndings: "LF" as const } : {}) } };
   }
 
+  /** What an active date plugin would leave of this text once it has saved its date; empty when it changes nothing else. */
+  async pluginForms(content: string): Promise<string[]> {
+    const status = StatusSchema.parse(await this.backend.status());
+    if (!settlementPolicy(status, this.options.modifiedTimeProtectedKeys ?? [])?.integrations.length) return [];
+    const rewrite = await this.pluginRewrite(content, status.backend.bindingFingerprint);
+    return rewrite ? pluginWrittenForms(content, rewrite.yaml) : [];
+  }
+
   private modifiedTimeSettlement(
     plan: ObsidianNoteReplacePlan,
     observedContent: string,
@@ -1654,8 +1662,7 @@ export class ObsidianNoteReplaceOperationAdapter
     const exact = resolveModifiedTimeSettlement(plan.nextContent, observedContent, plan.modifiedTimeSettlementPolicy, window);
     if (exact || plan.pluginFrontmatter === undefined) return exact;
     // The same words, with the line endings of the note or with the LF Obsidian writes: nothing else is compared loosely.
-    const forms = [...new Set([plan.pluginFrontmatter, plan.pluginFrontmatter.replace(/\r\n/gu, "\n")])]
-      .map(yaml => withFrontmatter(plan.nextContent!, yaml));
+    const forms = pluginWrittenForms(plan.nextContent, plan.pluginFrontmatter);
     for (const rewritten of forms) {
       const dated = resolveModifiedTimeSettlement(rewritten, observedContent, plan.modifiedTimeSettlementPolicy, window);
       if (dated) return { ...dated, frontmatterRewritten: true };

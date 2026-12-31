@@ -57,6 +57,8 @@ export type PreparedChange = {
   dateKeys: readonly string[];
   /** Text left by the write. Edits and creations; the recorder keeps only its SHA-256 without the date lines. */
   afterText?: string;
+  /** The same text once a date plugin has written its whole header again. The note may be in any of these forms. */
+  rewrittenTexts?: readonly string[];
   /** Set when the write goes on although it will not be undoable (for example `undo_note_too_large`). */
   unavailableReason?: UndoReasonCode;
 };
@@ -113,6 +115,8 @@ export type RunView = {
   exactNotes: number;
   /** Notes someone edited since: their text was kept, only their links were repaired by Obsidian. */
   linksRepairedOnly: string[];
+  /** Notes given back whose header an active date plugin writes again: comments and spelling of the properties go. */
+  headersReformatted?: string[];
   nextAction: "apply" | "status" | "none";
 };
 
