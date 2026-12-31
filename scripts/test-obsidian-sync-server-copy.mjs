@@ -2,18 +2,19 @@ import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { existsSync, watch } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { filesystemLockDirectory, vaultIdentity } from "../dist/services/operations/headlessWriteAuthority.js";
 
 // With --server-copy, a bidirectional pass must never start when obsidian-headless
 // 0.0.14 would delete a file on the server or send old versions over newer ones.
 // Every case has its own vault and ob state, so cases run side by side.
-const { openJournal } = createRequire(import.meta.url)("../plugins/optimike-save-journal/store.cjs");
 const scratch = await realpath(await mkdtemp(path.join(os.tmpdir(), "sync-server-copy-")));
 const vaultId = "d".repeat(32);
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -50,7 +51,7 @@ async function fixture(name, configuration = {}) {
   await mkdir(vault, { recursive: true });
   await mkdir(state, { recursive: true });
   await writeFile(path.join(state, "config.json"), "{}", "utf8");
-  let output = [];
+  let output = ["Starting sync:\n", "Fully synced\n"];
   const open = () => {
     const db = new DatabaseSync(path.join(state, "state.db"));
     db.exec(`PRAGMA journal_mode = WAL;
@@ -147,12 +148,14 @@ const cases = {
       "selected theme": f.remote(".obsidian/themes/T/theme.css", "x"),
       "note replaced by a folder": f.remote(title("dossier"), "x"),
       "name with another case": f.remote(title("CASSE"), "x"),
+      ...(process.platform === "win32" ? {} : { "note replaced by a named pipe": f.remote(title("tube"), "x") }),
     });
     await Promise.all(Object.keys(records(await fixture("deleted-names"))).map(async (label, index) => {
       const f = await fixture("deleted-" + index, { configs: ["app", "appearance-data"] });
       await f.synced([title("présente")]);
       await mkdir(f.at(title("dossier")));
       await f.write(title("casse"), "x");
+      if (process.platform !== "win32") await promisify(execFile)("mkfifo", [f.at(title("tube"))]);
       f.put("server_files", [records(f)[label]]);
       await f.refused("server_copy_missing_files", label);
     }));
@@ -234,16 +237,24 @@ const cases = {
     const cut = title("coupée");
     await f.write(cut, "comp");
     f.put("pending_files", [f.remote(cut, "complete", initial)]);
-    await f.refused("server_copy_partial_download", "cut note, first start");
-    await f.refused("server_copy_partial_download", "never accepted", ["--accept-changes", "1"]);
-    await rm(f.at(cut));
-    await f.allowed("way out: without the cut file, ob downloads it again");
+    await f.refused("server_copy_diverged_file", "cut note, first start");
+    await f.refused("server_copy_diverged_file", "never accepted", ["--accept-changes", "1"]);
+    await rename(f.at(cut), path.join(f.base, "aside.md"));
+    await f.allowed("way out: with that file kept elsewhere, ob downloads it again");
     const image = title("coupée", ".png");
     await f.synced([image]);
     await f.write(image, "comp");
     f.put("pending_files", [f.remote(image, "complete")]);
-    await f.refused("server_copy_partial_download", "cut attachment, later pass");
-    await rm(f.at(image));
+    await f.refused("server_copy_diverged_file", "cut attachment, later pass");
+    await rename(f.at(image), path.join(f.base, "aside.png"));
+    // The server went back to the version this copy had last synced: ob then sends the piece instead of keeping both.
+    const back = title("retour");
+    await f.write(back, "comp");
+    f.put("server_files", [f.remote(back, "entre-temps")]);
+    f.put("pending_files", [f.remote(back, "complete")]);
+    f.put("local_files", [{ path: back, folder: false, mtime: 0, size: 14, hash: "", synchash: sha("complete") }]);
+    await f.refused("server_copy_diverged_file", "cut note, back to the last synced version");
+    await rename(f.at(back), path.join(f.base, "aside-back.md"));
     // A note changed on both sides is a normal conflict: ob keeps both versions.
     const both = title("deux côtés");
     await f.synced([both]);
@@ -266,53 +277,81 @@ const cases = {
     }
   },
 
-  async "a burst the server published"() {
-    const f = await fixture("burst");
-    const notes = many(9, "N");
-    await f.synced(notes);
-    await f.allowed("complete copy");
-    const root = path.join(f.base, "save-journal");
-    const published = async (files, content, now) => {
-      const journal = openJournal({ root, vault: f.vault, syncRoots: [], ...now && { now } });
-      try {
-        for (const file of files) {
-          const bytes = Buffer.from(content + file);
-          journal.preparePublication({ planId: sha(now + file + content), path: file, bytes, sha256: sha(bytes), baseSha256: null });
-          await f.write(file, bytes);
-        }
-        return journal.directory;
-      } finally {
-        journal.close();
-      }
-    };
-    const directory = await published(notes.slice(0, 8), "publiée ");
-    await f.refused("server_copy_too_many_changes", "eight writes without the journal");
-    const strict = ["--server-copy", "--max-changes", "0", "--save-journal", directory];
-    await f.refused("server_copy_too_many_changes", "an unreadable journal explains nothing", ["--save-journal", f.base]);
-    const { lastSuccessfulPull } = await f.receipt();
-    await f.allowed("the journal holds these exact versions", strict);
-    // The server had published them before the last good pass: put back now, they are earlier versions.
-    assert.ok((await f.receipt()).lastSuccessfulPull.startedAt > lastSuccessfulPull.startedAt);
-    await f.refused("server_copy_too_many_changes", "versions published before the last good pass", strict.slice(1));
-    await published([notes[8]], "publiée ");
-    await f.write(notes[8], "autre");
-    f.put("server_files", notes.slice(0, 8).map(note => f.remote(note, "publiée " + note)));
-    assert.match(await f.refused("server_copy_too_many_changes", "other bytes than the published ones", strict.slice(1)),
-      /\(1 changed, limit 0\)/u);
-  },
-
   async "fuse"() {
     const f = await fixture("fuse");
     await f.synced([title("note")]);
-    f.say(["Fully synced\n", "Uploading file " + title("Deleting remote file") + "\n"]);
+    f.say(["Uploading file " + title("Deleting remote file") + "\n", "Fully synced\n"]);
     await f.allowed("a title that quotes the message");
     for (const [label, chunks] of [["file", ["Connecting...\nDeleting remote file " + title("note") + "\n", "hang"]],
       ["folder, cut across two reads", ["Connecting...\nDeleting rem", "ote folder Dossier " + MARK + "\n", "hang"]]]) {
       f.say(chunks);
       await f.refused("server_copy_deletion_stopped", label, [], {}, 1);
     }
-    f.say([]);
+    f.say(["Fully synced\n"]);
     await f.allowed("way out: the next pass checks the copy again");
+  },
+
+  async "a pass counts only once ob says it is complete"() {
+    const f = await fixture("complete");
+    await f.synced([title("note")]);
+    for (const [label, chunks] of [["ob stopped by a signal exits with 0", ["Starting sync:\n", "\nReceived signal to shut down...\n"]],
+      ["a title that quotes the message", ["Uploading file Fully synced\n", "Fully synced " + MARK + "\n"]],
+      ["a cut line", ["Fully synced"]]]) {
+      f.say(chunks);
+      await f.refused(undefined, label, [], {}, 1);
+    }
+    f.config.syncMode = "pull-only";
+    await f.refused(undefined, "pull-only as well", [], {}, 1);
+    f.say(["Fully syn", "ced\n"]);
+    await f.allowed("the whole line, read in two parts");
+    await f.allowed("without the option, the exit code decides", []);
+  },
+
+  async "a write already admitted"() {
+    const f = await fixture("admitted");
+    const notes = many(6, "N");
+    await f.synced(notes);
+    await f.allowed("complete copy");
+    // The lock of the server's write worker, held here as during a replacement.
+    const directory = filesystemLockDirectory(f.vault, vaultIdentity(f.vault));
+    const holder = new DatabaseSync(path.join(directory, "vault.sqlite"));
+    try {
+      holder.exec("BEGIN IMMEDIATE");
+      const met = path.join(f.base, "met.log");
+      const pass = f.refused("server_copy_too_many_changes", "the write that ends meanwhile is counted", ["--max-changes", "0"],
+        { OPTIMIKE_TEST_HEADLESS_LOCK_CONTENDED: met });
+      // The worker creates this file when it meets the held lock.
+      const watcher = watch(f.base);
+      await Promise.race([pass, (async () => {
+        for (;;) if (existsSync(met)) return; else await once(watcher, "change");
+      })()]);
+      watcher.close();
+      await f.write(notes[0], "écriture en cours");
+      holder.exec("ROLLBACK");
+      await pass;
+      holder.exec("BEGIN IMMEDIATE");
+      await writeFile(path.join(directory, "owner.json"), JSON.stringify({ until: 0 }));
+      await f.refused("server_copy_write_in_progress", "a write that does not end");
+    } finally {
+      holder.close();
+    }
+    await rm(path.join(directory, "owner.json"));
+    await f.allowed("way out: the write ended");
+  },
+
+  async "two names that ob reads as one"() {
+    for (const [label, first, second] of [["folders", "A " + MARK + "/a.md", "A\u00A0" + MARK + "/b.md"],
+      ["notes", title("\u00E9t\u00E9"), title("e\u0301te\u0301")]]) {
+      const f = await fixture("collision-" + label);
+      await f.write(first, "a");
+      const other = await f.write(second, "b");
+      const key = file => file.replace("\u00A0", " ").normalize("NFC");
+      f.put("server_files", [...new Set([key(first), key(second)])].map(file => f.remote(file, file === key(first) ? "a" : "b")));
+      await f.refused("server_copy_name_collision", label, ["--max-changes", "1000"]);
+      await rename(label === "folders" ? path.dirname(other) : other, path.join(f.base, "aside"));
+      if (label === "folders") await f.write("A " + MARK + "/b.md", "b");
+      await f.allowed("way out: one name left");
+    }
   },
 
   async "the server is idle while the copy is read"() {
@@ -351,6 +390,27 @@ const cases = {
     await f.allowed("way out: the link is removed");
   },
 
+  async "links in the settings"() {
+    const type = process.platform === "win32" ? "junction" : "dir";
+    const settings = [".obsidian/app.json", ".obsidian/plugins/un/data.json"];
+    for (const [label, link] of Object.entries({ outside: ".obsidian/plugins/deux", broken: ".obsidian/casse", "settings folder": ".obsidian" })) {
+      const f = await fixture("settings-" + label.split(" ")[0], { configs: ["app", "community-plugin-data"] });
+      const outside = path.join(f.base, "outside");
+      await mkdir(outside);
+      if (label === "settings folder") {
+        await mkdir(path.join(outside, "plugins", "un"), { recursive: true });
+        for (const file of settings) await writeFile(path.join(outside, file.slice(".obsidian/".length)), "{}");
+      } else for (const file of settings) await f.write(file, "{}");
+      f.put("server_files", settings.map(file => f.remote(file, "{}")));
+      await symlink(outside, f.at(link), type);
+      if (label === "broken") await rename(outside, outside + "-moved");
+      await f.refused("sync_state_unknown", label, ["--max-changes", "1000"]);
+      await rm(f.at(link));
+      if (label === "settings folder") await cp(outside, f.at(link), { recursive: true });
+      await f.allowed("way out: " + label, ["--server-copy", "--max-changes", "0"]);
+    }
+  },
+
   async "another folder at the same path"() {
     const f = await fixture("replaced");
     await f.synced([title("note")]);
@@ -377,7 +437,7 @@ const cases = {
 
   async "options that do nothing alone"() {
     const f = await fixture("options");
-    for (const extra of [["--max-changes", "9"], ["--accept-changes", "9"], ["--save-journal", f.base]]) {
+    for (const extra of [["--max-changes", "9"], ["--accept-changes", "9"]]) {
       const { code, stderr } = await f.run(extra);
       assert.equal(code, 1);
       assert.match(stderr, /need --server-copy/u);

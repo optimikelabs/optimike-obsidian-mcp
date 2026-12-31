@@ -21,7 +21,6 @@ async function main() {
     "server-copy": { type: "boolean", default: false },
     "max-changes": { type: "string" },
     "accept-changes": { type: "string" },
-    "save-journal": { type: "string" },
   } });
   if (![values.vault, values.heartbeat, values["ob-cli"]].every(value => value && path.isAbsolute(value))) {
     throw Error("Pass absolute paths with --vault, --heartbeat, and --ob-cli");
@@ -30,13 +29,12 @@ async function main() {
   if (!/^\d+$/u.test(values["timeout-seconds"]) || timeout < 1 || timeout > 86_400) {
     throw Error("--timeout-seconds must be an integer from 1 to 86400");
   }
-  const copyOptions = ["max-changes", "accept-changes", "save-journal"].filter(name => values[name] !== undefined);
+  const copyOptions = ["max-changes", "accept-changes"].filter(name => values[name] !== undefined);
   if (copyOptions.length && !values["server-copy"]) throw Error("--" + copyOptions.join(" and --") + " need --server-copy");
   const [limit, accepted] = [values["max-changes"] ?? "5", values["accept-changes"] ?? "0"].map(value => {
     if (!/^\d{1,6}$/u.test(value)) throw Error("--max-changes and --accept-changes must be whole numbers");
     return Number(value);
   });
-  if (values["save-journal"] && !path.isAbsolute(values["save-journal"])) throw Error("Pass an absolute path with --save-journal");
   const vault = await realpath(values.vault);
   const vaultBinding = await syncVaultBinding(vault);
   // Creation time tells a recreated folder from one that reuses its inode; 0 means unsupported.
@@ -102,9 +100,8 @@ async function main() {
     // The server writes only while the receipt is "ok": stop it before the copy is read.
     await publish("running", startedAt);
     ({ refusal, detail } = rootChanged ? { refusal: "vault_root_changed" }
-      : await serverCopyRefusal(vault, stateDirectory(client.vaultId), client,
-        { limit, accepted, saveJournal: values["save-journal"], since: lastSuccessfulPull?.startedAt })
-        .catch(error => ({ refusal: UNREADABLE.includes(error.code) ? "vault_unreadable" : "sync_state_unknown" })) ?? {});
+      : await serverCopyRefusal(vault, stateDirectory(client.vaultId), client, { limit, accepted })
+        .catch(error => ({ refusal: error.refusal ?? (UNREADABLE.includes(error.code) ? "vault_unreadable" : "sync_state_unknown") })) ?? {});
   } else {
     refusal = await guardRefusal(vault, client, rootChanged)
       .catch(error => error.vaultUnreadable ? "vault_unreadable" : "sync_state_unknown");
@@ -119,10 +116,12 @@ async function main() {
   process.on("SIGTERM", stop);
   let exitCode;
   let deletionStopped = false;
+  // ob can also exit with 0 when a signal stops it early: only this line says that a pass is complete.
+  let complete = !values["server-copy"];
   try {
     exitCode = await new Promise(resolve => {
       const child = spawn(process.execPath, [cli, "sync", "--path", vault], {
-        stdio: ["ignore", serverCopy ? "pipe" : "ignore", "ignore"], windowsHide: true, signal, killSignal: "SIGKILL",
+        stdio: ["ignore", values["server-copy"] ? "pipe" : "ignore", "ignore"], windowsHide: true, signal, killSignal: "SIGKILL",
       });
       let failed = false;
       // ob names each remote deletion just before it sends it, and a server copy expects none.
@@ -133,10 +132,11 @@ async function main() {
           deletionStopped = true;
           child.kill("SIGKILL");
         }
+        if (/^Fully synced\n/mu.test(line)) complete = true;
         line = line.slice(line.lastIndexOf("\n") + 1);
       });
       child.on("error", () => { failed = true; });
-      child.once("close", code => resolve(failed || deletionStopped || signal.aborted ? null : code));
+      child.once("close", code => resolve(failed || deletionStopped || !complete || signal.aborted ? null : code));
     });
     if (exitCode === 0 && (await inspect(signal))?.binding !== clientBinding) exitCode = null;
   } finally {

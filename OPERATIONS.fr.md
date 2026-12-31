@@ -173,36 +173,52 @@ Pour une copie du coffre sans Obsidian, où seul ce serveur crée et modifie des
 
 ```text
 ob sync-config --path <coffre-absolu> --mode bidirectional --conflict-strategy conflict
-node scripts/obsidian-sync-heartbeat.mjs --vault <coffre-absolu> --heartbeat <reçu-absolu> --ob-cli <point-entrée-cli-absolu> --server-copy --save-journal <dossier-absolu-du-journal-de-sauvegarde>
+node scripts/obsidian-sync-heartbeat.mjs --vault <coffre-absolu> --heartbeat <reçu-absolu> --ob-cli <point-entrée-cli-absolu> --server-copy
 ```
 
-Le reçu passe à `running` avant la lecture de la copie : le serveur refuse donc toute nouvelle écriture pendant le contrôle et la passe. Le producteur compare ensuite chaque fichier du disque à `state.db`, avec les mêmes filtres que `ob` (types de pièces jointes, réglages, dossiers exclus). Les refus fonctionnent comme ci-dessus, avec ces codes. La sortie et le reçu donnent des nombres, jamais un chemin.
+Le reçu passe à `running` avant la lecture de la copie : le serveur refuse donc toute nouvelle écriture pendant le contrôle et la passe. Le producteur prend et relâche ensuite le verrou d’écriture du serveur, pour laisser finir une écriture déjà admise. Il partage ce verrou seulement s’il tourne avec le même compte système, le même dossier personnel et le même chemin de coffre que le serveur. Il compare enfin chaque fichier du disque à `state.db`, avec les mêmes filtres que `ob` (types de pièces jointes, réglages, dossiers exclus). Les refus fonctionnent comme ci-dessus, avec ces codes. La sortie et le reçu donnent des nombres, jamais un chemin.
 
 | `refusal` | Sens | Sortie |
 | --- | --- | --- |
 | `server_copy_missing_files` | Au moins un fichier ou dossier que `ob` supprimerait sur le serveur manque. Aucune option ne l’accepte. | Remettre les fichiers manquants, ou réparer la copie (ci-dessous). |
 | `server_copy_too_many_changes` | Le nombre de fichiers nouveaux ou différents du serveur dépasse `--max-changes` (5 par défaut). Seul le contenu compte, pas les dates. | Si ces changements sont attendus, lancer une fois à la main avec `--accept-changes <nombre>`, le nombre exact affiché par le refus. Sinon, réparer la copie. |
-| `server_copy_partial_download` | Un fichier ne correspond ni à la version d’avant ni à celle que le serveur a annoncée : une passe arrêtée a sans doute coupé son téléchargement, et `ob` enverrait ce morceau. Aucune option ne l’accepte. | Supprimer ce fichier de la copie : la passe suivante le télécharge de nouveau. Si on ne sait pas lequel, réparer la copie. |
+| `server_copy_diverged_file` | Un fichier ne correspond ni à la version d’avant ni à celle que le serveur a annoncée, et `ob` l’enverrait par-dessus. C’est un changement fait des deux côtés, ou un téléchargement coupé. Aucune option ne l’accepte. | Réparer la copie. Ce fichier est peut-être la seule version de son texte : ne pas le supprimer. |
+| `server_copy_name_collision` | Deux fichiers ou dossiers portent un nom que `ob` lit comme un seul : seuls le type d’espace ou la forme des accents diffèrent. `ob` n’en verrait qu’un et supprimerait le contenu de l’autre sur le serveur. | Réparer la copie, en sortant d’abord les deux du coffre. |
+| `server_copy_write_in_progress` | Une écriture du serveur tient encore le verrou après 10 secondes. | Rien à faire si la passe suivante part. Sinon, lire le statut de la dernière opération et finir sa reprise. |
 | `server_copy_conflict_strategy` | `ob` fusionne les conflits au lieu de garder les deux versions. | `ob sync-config --path <coffre-absolu> --conflict-strategy conflict` |
 | `server_copy_deletion_stopped` | `ob` a commencé à supprimer un fichier ou un dossier sur le serveur pendant la passe, et a été tué. Une suppression a pu déjà partir. | Regarder les fichiers supprimés dans Obsidian sur un autre appareil et restaurer ce qui manque. La passe suivante contrôle de nouveau la copie. |
 
-`vault_root_changed`, `vault_unreadable` et `sync_state_unknown` gardent leur sens. `sync_state_unknown` couvre aussi un lien symbolique qui sort du coffre : le retirer.
+`vault_root_changed`, `vault_unreadable` et `sync_state_unknown` gardent leur sens. `sync_state_unknown` couvre aussi un lien symbolique qui sort du coffre et, quand des réglages sont synchronisés, tout lien dans leur dossier : le déplacer hors du coffre.
 
-**Beaucoup d’écritures entre deux passes.** Sans `--save-journal`, une sixième note écrite depuis la dernière passe bloque la suivante. Avec cette option, le producteur ne compte pas un fichier dont le serveur a mis le chemin et le contenu exact dans son journal de sauvegarde depuis le début de la dernière passe réussie. Ce doit être le dossier que le serveur utilise pour remplacer des notes, et pour en créer (`OBSIDIAN_HEADLESS_CREATE_SAVE_JOURNAL_DIR`). Un journal illisible n’écarte rien du compte. Sans journal, monter `--max-changes` à la plus grande rafale attendue.
+Une passe ne compte comme réussie que si `ob` écrit `Fully synced` et sort avec le code 0. Un `ob` arrêté par un signal sort aussi avec 0 : le reçu devient alors `error`, sans `refusal`.
 
-**Réparer la copie.** Arrêter la minuterie et le serveur. Mettre de côté toute note écrite ici et pas encore arrivée sur le serveur : cette passe la retire. Laisser ensuite `ob` télécharger ce qui manque et annuler ce qui diffère, sans rien envoyer :
+**Choisir `--max-changes`.** Le serveur n’écrit que si le reçu est `ok` et le dernier succès assez récent. Les écritures ne s’accumulent donc qu’entre deux passes. Prendre le plus grand nombre de notes que le serveur peut écrire dans cet intervalle ; une note de plus bloque la passe suivante jusqu’à `--accept-changes`. Raccourcir l’intervalle avant de monter le plafond : c’est aussi le nombre d’anciennes versions qui peuvent partir en une passe.
 
-```text
-ob sync-config --path <coffre-absolu> --mode mirror-remote
-ob sync --path <coffre-absolu>
-ob sync-config --path <coffre-absolu> --mode bidirectional
-```
+**Pièces jointes trop grandes.** `ob` n’envoie jamais un fichier au-dessus de la limite de taille du compte, et l’état ne le dit pas. Ce fichier compte donc comme un changement à chaque passe, même après `--accept-changes`. Le garder hors du coffre, ou exclure son dossier de Sync.
 
-Ne jamais restaurer une sauvegarde de cette copie par-dessus elle : d’anciennes versions passeraient pour des changements récents. Une sauvegarde sert seulement à reprendre une note. Pour une première mise en route, partir d’un dossier vide. Une première mise en route interrompue reprend d’elle-même.
+**Arrêter le producteur.** Si le producteur est tué, `ob` peut finir sa passe sans surveillance. Le service qui le lance doit arrêter tout son groupe de processus : `KillMode=control-group` pour systemd (le défaut), `AbandonProcessGroup` absent pour launchd, ou l’arrêt du conteneur. Vérifier ensuite, là où il tourne, que `pgrep -af "sync --path"` n’affiche rien.
+
+**Réparer la copie.**
+
+1. Arrêter la minuterie et le serveur, puis vérifier qu’aucun `ob` ne tourne (ci-dessus).
+2. Copier tout le dossier du coffre ailleurs, hors de tout dossier synchronisé : `cp -a <coffre-absolu> <copie-à-part>`. Les étapes suivantes retirent du coffre tout ce que le serveur Sync n’a pas.
+3. Pour `server_copy_name_collision`, déplacer aussi les deux éléments hors du coffre. Si on ne sait pas lesquels, déplacer tout le contenu, mais garder le dossier du coffre lui-même.
+4. Laisser `ob` télécharger ce qui manque et annuler ce qui diffère, sans rien envoyer :
+
+   ```text
+   ob sync-config --path <coffre-absolu> --mode mirror-remote
+   ob sync --path <coffre-absolu>
+   ob sync-config --path <coffre-absolu> --mode bidirectional
+   ```
+
+5. Comparer : `diff -rq <copie-à-part> <coffre-absolu>`.
+6. Relancer la minuterie, puis le serveur. Réécrire par le serveur, ou depuis un autre appareil, le texte utile qui n’existe que dans la copie à part. La garder jusque-là.
+
+Ne jamais restaurer une sauvegarde de cette copie par-dessus elle : d’anciennes versions passeraient pour des changements récents. Une sauvegarde sert seulement à reprendre une note. Pour une première mise en route, partir d’un dossier vide. Si elle est interrompue, elle reprend d’elle-même, sauf si un fichier est resté incomplet (`server_copy_diverged_file`).
 
 Ne jamais mettre `--accept-changes` ni `--accept-vault-root` dans un service ou une minuterie. En mode `pull-only`, `ob` n’envoie rien et la garde ordinaire s’applique.
 
-Non couvert : jusqu’à `--max-changes` anciennes versions par passe ; un fichier autre qu’une note (canvas, base, pièce jointe) modifié ici et ailleurs entre deux passes, dont `ob` envoie la version de cette copie ; un changement fait pendant la passe, sauf les suppressions ; une autre version de `ob` que la 0.0.14, dont il faut d’abord comparer les règles.
+Non couvert : jusqu’à `--max-changes` anciennes versions par passe ; un fichier autre qu’une note (canvas, base, pièce jointe) modifié ici et ailleurs entre deux passes, dont `ob` envoie la version de cette copie ; un changement fait par un autre programme pendant la passe, sauf les suppressions ; une autre version de `ob` que la 0.0.14, dont il faut d’abord comparer les règles.
 
 Le contrôle interne d’admission exige `OBSIDIAN_RUNTIME_MODE=headless-filesystem`, une politique d’écriture différente de `readonly` et un nombre entier de secondes de 1 à 600 dans `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` (par exemple 60). Le reçu doit être un fichier ordinaire : un lien symbolique, une jonction ou un fichier à liens physiques multiples est refusé. L’âge est mesuré depuis le **début** du dernier pull réussi. Le contrôle exige un reçu v3 avec les deux liaisons et prépare les futures écritures gouvernées sur disque. Les opérations MCP et HTTP conservent leurs droits actuels.
 
