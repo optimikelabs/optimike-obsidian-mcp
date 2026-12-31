@@ -41,6 +41,8 @@ const REASONS: Readonly<Record<string, string>> = {
 };
 const fold = (path: string) => noteNameFoldKey(path);
 const unique = (values: readonly string[]) => [...new Set(values)];
+/** `A/B/c.md`: `A`, `A/B`. */
+const foldersOf = (path: string) => path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"));
 
 /**
  * The order asked for, except that a destination held by another note of the batch is freed first.
@@ -90,6 +92,13 @@ export class NoteMoveBatch {
       const seen = new Map<string, number[]>();
       for (const [index, move] of moves.entries()) seen.set(fold(move[side]), [...seen.get(fold(move[side])) ?? [], index]);
       for (const same of seen.values()) if (same.length > 1) for (const index of same) refuse(index, "move_batch_duplicate", { hint: HINTS.move_batch_duplicate });
+    }
+    // Two spellings of one new folder: the second would be refused halfway.
+    const spelled = new Map<string, string>();
+    for (const [index, move] of moves.entries()) if (!refused.has(index)) for (const folder of foldersOf(move.destinationPath)) {
+      const first = spelled.get(fold(folder));
+      if (first !== undefined && first !== folder) refuse(index, "move_destination_not_free", { hint: NATIVE_MOVE_REFUSALS.destination_not_free[2] });
+      else spelled.set(fold(folder), folder);
     }
     const { order, cycle } = orderMoves(moves);
     for (const index of cycle) refuse(index, "move_batch_cycle", { hint: HINTS.move_batch_cycle });

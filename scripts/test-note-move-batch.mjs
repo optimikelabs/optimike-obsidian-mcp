@@ -270,6 +270,7 @@ sections.refused = async () => {
     [0, 1, 2, 3].map((index) => [index, "move_batch_duplicate"]));
   await refused([line("A.md", "Prise.md"), line(from(1), to(1)), line("Absente.md", "Ailleurs.md"), line("B.md", "b.md"), line(from(2), "N/a|b.md")],
     [[0, "move_destination_not_free"], [2, "move_metadata_unavailable"], [3, "move_same_or_case_only_path"], [4, "note_name_forbidden_character"]]);
+  await refused([line("A.md", "Neuf/Sous/A.md"), line(from(1), to(1)), line("B.md", "neuf/B.md")], [[2, "move_destination_not_free"]]);
 
   const shape = async (args, reasonCode) => {
     const result = await t.server.call("obsidian_note_move_plan", { ...args, idempotencyKey: randomUUID() });
