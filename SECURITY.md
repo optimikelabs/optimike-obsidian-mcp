@@ -286,6 +286,9 @@ Closing the window is a refusal.
   change files of the vault, plugin settings included, or click, without going through
   this server. No MCP server can prevent that. Limit what the AI application itself may
   run without asking you.
+- **The answer is a file of the vault.** A program that can write in the files of the vault
+  can forge the answer **Allow**; another device that syncs the vault probably could too
+  (not tried).
 - The practice vault created by `setup --practice` is writable from the start.
 - "Trust author and enable plugins" is a choice of Obsidian for the whole vault: it starts
   every community plugin listed there, not only the ones setup adds.

@@ -296,6 +296,9 @@ pour la réponse à sa propre demande. Fermer la fenêtre vaut refus.
   modifier des fichiers du coffre, réglages des plugins compris, ou cliquer, sans passer
   par ce serveur. Aucun serveur MCP ne peut l’empêcher. Limitez ce que l’application d’IA
   elle-même peut lancer sans vous demander.
+- **La réponse est un fichier du coffre.** Un programme qui peut écrire dans les fichiers du
+  coffre peut fabriquer la réponse **Autoriser** ; un autre appareil qui synchronise le
+  coffre le pourrait sans doute aussi (pas essayé).
 - Le coffre d’essai créé par `setup --practice` est ouvert à l’écriture dès le départ.
 - « Faire confiance à l’auteur et activer les modules » est un choix d’Obsidian pour tout
   le coffre : il démarre tous les modules communautaires qui y sont listés, pas seulement
