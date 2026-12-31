@@ -1,6 +1,7 @@
 // Undo through the public tools, on a disposable vault: `node scripts/test-undo.mjs [section...]`.
 // Without a name, every section runs. Each one starts its own server, so they can run apart.
-import { startServer, UndoVault } from "./test-support/undo-vault.mjs";
+import "./test-support/isolated-state.mjs";
+import { sha256, startServer, UndoVault } from "./test-support/undo-vault.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -582,6 +583,36 @@ sections.list = async () => {
   const { connectionOf } = await import("../dist/mcp-server/changeTraceGate.js");
   assert.equal(connectionOf("identity:unverified"), undefined);
   assert.notEqual(connectionOf("identity:a"), connectionOf("identity:b"));
+};
+
+// --- 1 again. A property changed through a Base row is an edit of its note ---------------------------------------------------
+sections.rows = async () => {
+  const vault = await new UndoVault().listen();
+  Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: vault.url });
+  const { config } = await import("../dist/config/index.js"); // Already read when another section ran before.
+  Object.assign(config, { obsidianApiKey: "fixture-key", obsidianBaseUrl: vault.url, obsidianRuntimeMode: "live", mcpWriteMode: "full" });
+  const { ObsidianRestApiService } = await import("../dist/services/obsidianRestAPI/service.js");
+  const { createGovernedNoteReplaceRuntime } = await import("../dist/mcp-server/tools/governedNoteReplaceTools/runtime.js");
+  const { BaseRowSelectionReader } = await import("../dist/services/baseRowSelection.js");
+  const { BaseRowsPatchRuntime } = await import("../dist/services/baseRowsPatchRuntime.js");
+  const yaml = "views:\n  - name: Ouverts\n    type: table\n", target = { baseId: "Travail.base", view: "Ouverts", path: "Note.md" };
+  const base = { contractVersion: 1, path: target.baseId, sha256: sha256(yaml), bindingFingerprint: "a".repeat(64) };
+  const selection = new BaseRowSelectionReader({ read: async () => ({ ok: true, ...base, yaml, size: Buffer.byteLength(yaml) }),
+    query: async () => ({ baseSnapshot: base, total: 1, page: 1, source: "fallback", evaluate: false, warnings: [], rows: [{ file: { path: target.path, name: "Note" }, props: {} }] }) });
+  const notes = createGovernedNoteReplaceRuntime(new ObsidianRestApiService()), rows = new BaseRowsPatchRuntime(notes, selection);
+  vault.set("Note.md", "---\r\nstatut:   actif # à revoir\r\nautre: 1\r\n---\r\ncorps");
+  const before = vault.bytes(), key = randomUUID();
+  const planned = await rows.plan({ ...target, operations: [{ op: "set", key: "statut", value: "clos" }, { op: "delete", key: "autre" }], idempotencyKey: key });
+  const receipt = await rows.apply(planned.planRef, key);
+  assert.equal(receipt.outcome, "committed", JSON.stringify(receipt));
+  assert.notDeepEqual(vault.bytes(), before);
+  const [listed] = notes.undo.list({}, undefined).changes;
+  assert.deepEqual([listed.tool, listed.changeRef, listed.undo.state], ["bases_rows_patch", planned.planRef, "kept"]);
+  const plan = await notes.undo.plan(planned.planRef, "k"), view = await notes.undo.apply(plan.planRef, "k");
+  assert.equal(view.state, "done", JSON.stringify(view));
+  assert.deepEqual(vault.bytes(), before, "exact bytes");
+  notes.close();
+  await vault.close();
 };
 
 // --- 10. A folder denied to agents: no text and no path of it, in any answer or on disk ------------------------------------
