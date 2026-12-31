@@ -213,7 +213,9 @@ export class UndoService {
 
     for (const change of [...changes].reverse()) {
       const path = change.path!, missing = this.unavailable(change) as UndoReasonCode | undefined;
-      if (change.kind === "move" || (change.kind === "edit" && texts.has(path))) continue;
+      // A move of the group kept an older text of this note, under its name of that time.
+      const covered = texts.has(path) || moves.some((move) => move.newPath === path && move.seq < change.seq);
+      if (change.kind === "move" || (change.kind === "edit" && covered)) continue;
       if (missing) refuse(missing);
       const now = await this.engine.read(path);
       if (change.kind === "delete") {

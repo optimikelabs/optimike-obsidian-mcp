@@ -342,6 +342,35 @@ sections.move = async () => {
   await t.end();
 };
 
+// --- 6. Undo, redo, undo again: the same bytes each time ---------------------------------------------------------------
+sections.redo = async () => {
+  const t = await setup("redo");
+  const notes = { "A/Idée.md": "---\nstatut: actif\n---\nancien [[Idée]]\n", "A/Voisine.md": "[[Idée|alias]] et [[A/Idée]]\r\n", "B/Loin.md": "[[Idée#^x]]" };
+  const writes = {
+    edit: ["obsidian_text_patch", { path: "A/Idée.md", ...patch("ancien", "nouveau") }],
+    create: ["obsidian_note_create", { path: "A/Neuve.md", content: "neuve\n" }],
+    delete: ["obsidian_note_delete", { path: "A/Idée.md", acknowledgeBacklinks: true }],
+    move: ["obsidian_note_move", { sourcePath: "A/Idée.md", destinationPath: "Archives/Neuve.md" }],
+    // The moved note itself needs its text back too, under the name it has after the move.
+    "move, long links": ["obsidian_note_move", { sourcePath: "A/Idée.md", destinationPath: "Archives/Neuve.md" }],
+  };
+  for (const [kind, [family, args]] of Object.entries(writes)) {
+    t.reset(notes, ["Archives"]);
+    if (kind === "move, long links") t.vault.linkFormat = "absolute";
+    const before = t.vault.bytes(), receipt = await t.server.write(family, args), after = t.vault.bytes();
+    assert.notDeepEqual(after, before);
+    let reference = receipt.planRef;
+    for (const [turn, expected] of [before, after, before, after, before].entries()) {
+      const previous = reference;
+      reference = (await t.undo(reference)).planRef;
+      assert.deepEqual(t.vault.bytes(), expected, `${kind}, turn ${turn}`);
+      // The refusal names what to undo to get the change back.
+      if (turn === 0) assert.equal((await t.refused(previous, "undo_already_undone")).details.redoRef, reference);
+    }
+  }
+  await t.end();
+};
+
 for (const name of wanted.length ? wanted : Object.keys(sections)) {
   const started = Date.now();
   await sections[name]();
