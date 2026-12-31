@@ -6,29 +6,51 @@ type Span = { start: number; end: number };
 /** Below this size a piece is not cut: many small parses cost more than one. */
 const PIECE = 8 * 1024;
 
+/**
+ * A heading or a filled list item at the left margin ends every list, quote and
+ * paragraph above it, so a note can be read from there. An empty item, or a
+ * number other than 1, can still be the rest of a paragraph.
+ */
+const CUT = /\n(?:#{1,6}[ \t]|(?:[-*+]|1[.)])[ \t]+\S)/u;
+
 /** A checkbox line that the parser left inside a paragraph is the rest of the line above, not a task. */
 const TEXT_CHECKBOX = /\n[ \t>]*(?:[-*+]|\d+[.)])[ \t]+\[[^\r\n]\][^\n]*/gu;
 
+/** A line of dashes or stars is a rule, not a list item. */
+const RULE = /^[ \t]*([-*])(?:[ \t]*\1){2,}[ \t\r]*$/u;
+
 /**
  * Whether a checkbox of this piece could be anything but a task. Reading the
- * lines costs far less than parsing them, and plain task lists stop here.
- * A numbered line that does not start at 1 is text when it follows a text line.
+ * lines costs far less than parsing them, and plain task lists, indented with
+ * tabs or four spaces, stop here. Anything unusual goes to the parser.
  */
 function needsParser(piece: string): boolean {
-  if (/[`~<]|(?:^|\n)[ >]*(?: {4}|\t)/u.test(piece)) return true;
-  if (!/(?:^|\n)[ >]*\d+[.)][ \t]+\[/u.test(piece)) return false;
-  // True when a number at the start of the next line opens an item, whatever it is.
-  let opens = true;
+  if (/[`~<]/u.test(piece)) return true;
+  // The item above: its depth (-1 for none), and whether one more tab, or four spaces, is inside it.
+  let depth = -1, nests = true, afterBlank = true;
   for (const line of piece.split("\n")) {
-    const item = /^([ >]*)(?:[-*+]|(\d+)[.)])[ \t]+(\[)?/u.exec(line);
-    if (!item) {
-      opens = /^\s*$/u.test(line);
+    if (/^[ \t\r]*$/u.test(line)) {
+      afterBlank = true;
       continue;
     }
-    const [, indent, number, checkbox] = item;
-    const isItem = number === undefined || number === "1" || (opens && indent === "");
-    if (!isItem && checkbox) return true;
-    opens = isItem && indent === "";
+    const item = /^((?:\t| {4})*)((?:[-*+]|(\d+)[.)]) {1,4})(?=[^\s])/u.exec(line);
+    if (item && !RULE.test(line)) {
+      const [, indent, marker, number] = item, level = indent.replaceAll("    ", "\t").length;
+      // A number other than 1 cannot open a list right below a text line.
+      const opens = number === undefined || number === "1" || afterBlank;
+      if (level <= depth || (level === depth + 1 && nests && opens)) {
+        depth = level;
+        nests = marker.length <= 4;
+        afterBlank = false;
+        continue;
+      }
+    }
+    // Indented like code, or a number that may continue the text above.
+    if (/^[ >]*(?:(?:[-*+]|\d+[.)]) *)?(?: {4}|\t)/u.test(line)) return true;
+    if (!afterBlank && /^[ >]*(?!1[.)])\d+[.)][ \t]+\[/u.test(line)) return true;
+    depth = -1;
+    nests = true;
+    afterBlank = false;
   }
   return false;
 }
@@ -36,15 +58,15 @@ function needsParser(piece: string): boolean {
 /**
  * Code and HTML, as CommonMark reads them, and checkbox lines that are only
  * paragraph text (`texts`). The parser slows down much faster than the note
- * grows, so a long note is read in pieces: a heading at the start of a line
- * ends every list and quote, and only an open fence or HTML block goes past it.
+ * grows, so a long note is read in pieces that start at a `CUT`: only an open
+ * fence or HTML block goes past it.
  */
 function markdownSpans(body: string): { spans: Span[]; texts: Span[] } {
   const spans: Span[] = [], texts: Span[] = [];
   let start = 0, size = PIECE;
   while (start < body.length) {
-    const heading = body.slice(start + size).search(/\n#{1,6}[ \t]/u);
-    const end = heading === -1 ? body.length : start + size + heading + 1;
+    const cut = body.slice(start + size).search(CUT);
+    const end = cut === -1 ? body.length : start + size + cut + 1;
     const piece = body.slice(start, end);
     if (!needsParser(piece)) {
       start = end;

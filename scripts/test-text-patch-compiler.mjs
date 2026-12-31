@@ -557,12 +557,21 @@ for (const [before, after] of [
 assert.equal((await tickRefusal("Text\n2. [ ] Sample\n", { text: "Sample" })).reason, "task_not_shown", "only a list that starts at 1 can follow a text line");
 assert.equal((await tickRefusal("Text\n2. more\n3. [ ] Sample\n", { text: "Sample" })).reason, "task_not_shown", "nor can the numbers after it");
 assert.ok((await tick("1. [ ] a\n- [ ] b\n2. [ ] Sample\n", { text: "Sample" })).nextContent.endsWith("2. [x] Sample\n"));
-{
-  // A long numbered list has nothing to hide: parsing it would block the server for many seconds.
-  const note = "1. [ ] Numbered task\n".repeat(25_000) + "2. [ ] Sample\n", started = performance.now();
-  assert.ok((await tick(note, { text: "Sample" })).nextContent.endsWith("2. [x] Sample\n"));
+// A long list has nothing to hide, or only near its code: parsing it whole would block the server for many seconds.
+for (const [name, list] of [
+  ["numbered", "1. [ ] Numbered task\n".repeat(25_000)],
+  ["tab-indented", "- [ ] Task\n\t- [ ] Subtask\n\t\t- [ ] Detail\n".repeat(12_000)],
+  ["one inline code", "- [ ] Task\n".repeat(45_000) + "- [ ] `code`\n"],
+]) {
+  const started = performance.now();
+  assert.ok((await tick(list + "2. [ ] Sample\n", { text: "Sample" })).nextContent.endsWith("2. [x] Sample\n"));
   const elapsed = performance.now() - started;
-  assert.ok(elapsed < 4_000, `a 500 KB numbered list took ${Math.round(elapsed)} ms`);
+  assert.ok(elapsed < 4_000, `a 500 KB list (${name}) took ${Math.round(elapsed)} ms`);
+}
+// Reading the lines alone decides these: a list under a text line or a rule, under a wide marker, or two levels too deep.
+for (const before of ["Text\n\t", "* * *\n\t", "100. item\n\t", "- item\n\n\t\t\t"]) {
+  const note = `${before}- [ ] Sample\n`;
+  assert.equal((await tickRefusal(note, { text: "Sample" })).reason, "task_not_shown", JSON.stringify(note));
 }
 // These look alike, and are real tasks.
 for (const before of [
