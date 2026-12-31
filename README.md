@@ -207,7 +207,7 @@ Runtime suites use disposable vaults and run in Linux/Windows CI.
 - [External Roots Setup](docs/external-roots-setup.md)
 - [Headless Server Profile](docs/headless-server-profile.md)
 - [Gateway Compatibility](docs/gateway-compatibility.md)
-- [Vault agent instructions (AGENTS.md)](docs/vault-instructions.md) and [closing folders to AI access](docs/denied-folders.md)
+- [Vault agent instructions (AGENTS.md)](docs/vault-instructions.md) and [closing folders to AI access](docs/denied-folders.md). Name the folders to close: the tools of this server do not show their notes to the AI and do not write in them. It can still check a title or a link that it guesses, or read these notes through another access to your disk.
 - [ADR Index](docs/adr/README.md)
 
 ## Credits

@@ -2,7 +2,7 @@
 
 French version: [denied-folders.fr.md](denied-folders.fr.md)
 
-Some folders of a vault are not for an AI: a diary, health notes, client files. Name them in one line and the server neither reads them, nor lists them, nor writes in them.
+Some folders of a vault are not for an AI: a diary, health notes, client files. One line closes them. Name the folders to close: the tools of this server do not show their notes to the AI and do not write in them. It can still check a title or a link that it guesses, or read these notes through another access to your disk.
 
 ```text
 OBSIDIAN_DENIED_FOLDERS=Diary, Clients/Health
@@ -18,7 +18,7 @@ Without the setting, nothing changes. `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` keeps it
 
 ## What an AI gets
 
-- **Nothing about the closed notes**: no text, title, path, tag, property or count, in search, lists, links, Bases, tasks and the state of the server.
+- **Answers without the closed notes**: search, lists, links, Bases, tasks and the state of the server give none of their text, titles, paths, tags or properties, and do not count them. The exceptions are in [What the setting does not protect](#what-the-setting-does-not-protect).
 - **A clear refusal** when it asks for the folder itself: `reasonCode: "denied_folder"`. The answer is the same for a note that exists and for one that does not. It does confirm that some folder is closed.
 - **No write inside**, and no move into or out of the folder. A plan prepared before the folder was closed can no longer be read, applied or recovered.
 
@@ -41,6 +41,8 @@ Two servers with different settings can share one cache file (`OBSIDIAN_SHARED_C
 
 The server does not start, and says why on its error output (`denied_folders_invalid`): a folder that does not exist, a wildcard, a quote, `..`, a disk path, `/` or `.` (the whole vault), an ambiguous comma, a value without any name, or no `OBSIDIAN_VAULT`. It also refuses to start when `MCP_ASSET_FOLDER` is inside a closed folder.
 
+The name of the setting is checked too, by the server and by the stdio proxy. `OBSIDIAN_DENIED_FOLDER`, `OBSIDIAN_DENY_FOLDERS`, `obsidian_denied_folders` or a space after the name could leave the folder open: the server does not start, and gives the right name. A name that does not look like it at all cannot be recognized: [check that the protection is active](#checking-that-the-protection-is-active).
+
 **Folder renamed, moved or deleted while the server runs**: the server can no longer tell which notes were closed. Every tool that reads or writes the vault answers `denied_folder_missing` until you restore the folder, or correct the setting and restart. A note that you move out of the folder yourself becomes an ordinary note. The setting follows the name, not the content: if a new folder takes the old name, even empty, the renamed folder becomes open without a warning.
 
 ## What stops working while a folder is closed
@@ -51,7 +53,7 @@ Some answers are computed by Obsidian or Operon over the whole vault and cannot 
 - `operon_query_saved_filter`, `operon_find_tasks`, `operon_resolve_task`, `operon_get_relationships`, `operon_build_context`, `operon_get_timer_state`, `operon_get_diagnostics`, `operon_validate`, `operon_list_pending_recoveries`, `operon_recover_mutation`, `operon_create_periodic_task`, `operon_update_periodic_scheduling`;
 - a Base query on a view with a `limit`, or on a Base whose formulas or filters read other notes (`file(…)`, `asFile`, `backlinks`, `links`, `embeds`), or compute what they read: `this`, a bare `file`, an index that is not written out, such as `note[x]` or `(file)["back" + "links"]`. Write `file.name`, `note["my property"]`, `tags[0]`. The columns of a Base are only those written in the Base;
 - a Base query whose filter or sort uses a formula (`formula.…`): Obsidian would count the closed notes too. Filter or sort on a property;
-- reading a hidden file by its path (`.obsidian`, `.trash`, `.smart-env`…): Obsidian and its plugins keep titles and deleted notes there;
+- reading or listing a hidden folder of the vault (`.obsidian`, `.trash`, `.smart-env`…), external roots included: Obsidian and its plugins keep titles and deleted notes there;
 - targeting the active note or a periodic note of Obsidian: name the note by its path;
 - moving or deleting an open note that is linked with a closed one, because Obsidian would rewrite or break the closed note, and changing an Operon task related to a closed one. These refusals reveal that such a link exists, not which note it is;
 - creating an Operon task without a destination when the folder configured in Operon is closed: give `targetPath`;
@@ -67,8 +69,12 @@ Some answers are computed by Obsidian or Operon over the whole vault and cannot 
 - Hard links: a second name of the same file, placed in an open folder, is an open file.
 - What an AI has already read in earlier conversations.
 
-## Checking it
+## Checking that the protection is active
 
-Ask your AI to read a note of the closed folder, then to search for a word that appears only there. The first request must be refused, the second must find nothing.
+A version of this server older than the setting ignores it without a word, and leaves the folder open. Check once after installing, updating or changing the setting:
 
-For contributors: `src/services/deniedFolders.ts` takes the only decision. A new tool must state its rule in `src/mcp-server/deniedFoldersGate.ts` and its calls in `scripts/fixtures/denied-folders.mjs`; `npm run test:denied-folders` fails otherwise. The suite also records every file that the server opens in the vault, and fails when code opens a closed one.
+1. Ask your AI: “Call `obsidian_runtime_status` and give me `deniedFolders`.” It must answer `Protection active: 2 folders closed to AI access.`, with the number of folders you named. The server prints the same line when it starts.
+2. **No `deniedFolders` in the answer: nothing is closed.** The setting did not reach the server, or the server is too old. Update it, restart it and ask again before you let an AI use the vault.
+3. Then ask for a note of the closed folder, and search for a word that appears only there. The first request must be refused, the second must find nothing.
+
+For contributors: `src/services/deniedFolders.ts` takes the only decision. A new tool must state its rule in `src/mcp-server/deniedFoldersGate.ts` and its calls in `scripts/fixtures/denied-folders.mjs`; `npm run test:denied-folders` fails otherwise. It also fails when a text argument of any tool is classified neither as a path nor as something else. The suite also records every file that the server opens in the vault, and fails when code opens a closed one.
