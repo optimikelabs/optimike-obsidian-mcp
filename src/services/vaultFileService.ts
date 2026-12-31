@@ -11,7 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { JSON_SCHEMA, dump, load } from "js-yaml";
+import { DEFAULT_SCHEMA, Type, dump, load } from "js-yaml";
 import { config } from "../config/index.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
@@ -40,14 +40,30 @@ function hashContent(content: string): string {
   return createHash("sha1").update(content).digest("hex");
 }
 
+/** A date as the note writes it. The default schema reads a local time as UTC and writes it back so. Only that type
+ * is replaced: a quoted date stays quoted, and every other YAML tag is read as before. */
+class WrittenDate {
+  constructor(private readonly text: string) {}
+  toString() { return this.text; }
+  // js-yaml turns a mapping key into its text only when it is not a plain object.
+  get [Symbol.toStringTag]() { return "WrittenDate"; }
+}
+const FRONTMATTER_SCHEMA = DEFAULT_SCHEMA.extend({ implicit: [new Type("tag:yaml.org,2002:timestamp", {
+  kind: "scalar",
+  resolve: (text: unknown) => typeof text === "string"
+    && /^\d{4}-\d\d?-\d\d?(?:(?:[Tt]|[ \t]+)\d\d?:\d\d:\d\d(?:\.\d*)?(?:[ \t]*(?:Z|[-+]\d\d?(?::?\d\d)?))?)?$/u.test(text),
+  construct: (text: string) => new WrittenDate(text),
+  instanceOf: WrittenDate,
+  represent: value => String(value),
+})] });
+
 function splitFrontmatter(content: string): {
   frontmatter: Record<string, unknown>;
   body: string;
 } {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/u);
   const body = match ? content.slice(match[0].length) : content;
-  // Dates stay the text the note holds: the default schema would read a local time as UTC and write it back so.
-  const parsed = match ? load(match[1], { schema: JSON_SCHEMA }) : {};
+  const parsed = match ? load(match[1], { schema: FRONTMATTER_SCHEMA }) : {};
   return {
     frontmatter:
       parsed && typeof parsed === "object" && !Array.isArray(parsed)
@@ -61,7 +77,7 @@ function renderWithFrontmatter(
   frontmatter: Record<string, unknown>,
   body: string,
 ): string {
-  const yaml = dump(frontmatter, { schema: JSON_SCHEMA, lineWidth: -1, noRefs: true }).trim();
+  const yaml = dump(frontmatter, { schema: FRONTMATTER_SCHEMA, lineWidth: -1, noRefs: true }).trim();
   return `---\n${yaml}\n---\n${body}`;
 }
 
