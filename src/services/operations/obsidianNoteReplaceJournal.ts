@@ -194,6 +194,7 @@ const STABLE_TERMINAL = new Set<ObsidianNoteReplaceStatus>([
 ]);
 
 const SQLITE_BUSY_TIMEOUT_MS = 5_000;
+const LEASE_RETRY_DELAY_MS = 100;
 const SQLITE_STARTUP_RETRY_WINDOW_MS = 15_000;
 const SQLITE_STARTUP_RETRY_DELAY_MS = 50;
 const MAX_PENDING_OPERATION_ROWS_LIMIT = 100;
@@ -243,6 +244,42 @@ function sameRequestInput(
   );
 }
 
+/**
+ * Renew the execution lease for as long as the server runs. SQLite waits synchronously, so a journal held by another
+ * server would stop every request of this one: a renewal that finds it busy is tried again very soon instead, as often
+ * as SQLite would. `report` hears of a failure once, and of a busy journal once it has lasted the usual timeout.
+ */
+export function startExecutionLeaseHeartbeat(
+  journal: Pick<ObsidianNoteReplaceJournal, "renewExecutionLease" | "sqliteBusyTimeoutMs">,
+  intervalMs: number,
+  report: (error: unknown) => void,
+): () => void {
+  let timer: NodeJS.Timeout;
+  let busySince: number | undefined;
+  let reported = false;
+  const beat = () => {
+    let next = intervalMs;
+    try {
+      journal.renewExecutionLease({ wait: false });
+      busySince = undefined;
+      reported = false;
+    } catch (error) {
+      const busy = isTransientSqliteContention(error);
+      if (busy) {
+        busySince ??= performance.now();
+        next = Math.min(intervalMs, LEASE_RETRY_DELAY_MS);
+      }
+      if (!reported && (!busy || performance.now() - busySince! >= journal.sqliteBusyTimeoutMs)) {
+        reported = true;
+        report(error);
+      }
+    }
+    timer = setTimeout(beat, next).unref();
+  };
+  timer = setTimeout(beat, intervalMs).unref();
+  return () => clearTimeout(timer);
+}
+
 export class ObsidianNoteReplaceJournal {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
@@ -251,7 +288,7 @@ export class ObsidianNoteReplaceJournal {
   private readonly purgeIntervalMs: number;
   private readonly executionLeaseMs: number;
   private readonly executionSweepIntervalMs: number;
-  private readonly sqliteBusyTimeoutMs: number;
+  readonly sqliteBusyTimeoutMs: number;
   private readonly startupRetryWindowMs: number;
   private readonly startupRetryDelayMs: number;
   private readonly executionOwner = { instanceId: randomUUID() };
@@ -384,8 +421,18 @@ export class ObsidianNoteReplaceJournal {
     this.db.close();
   }
 
-  renewExecutionLease(): void {
+  /** With `wait: false`, a journal held by another process fails at once instead of stopping this one for the busy timeout. */
+  renewExecutionLease({ wait = true }: { wait?: boolean } = {}): void {
     if (this.closed) return;
+    if (!wait) {
+      this.db.exec("PRAGMA busy_timeout=0");
+      try {
+        this.renewExecutionLease();
+      } finally {
+        this.db.exec(`PRAGMA busy_timeout=${this.sqliteBusyTimeoutMs}`);
+      }
+      return;
+    }
     const now = this.now();
     const heartbeatAt = new Date(now).toISOString();
     const expiresAt = new Date(now + this.executionLeaseMs).toISOString();

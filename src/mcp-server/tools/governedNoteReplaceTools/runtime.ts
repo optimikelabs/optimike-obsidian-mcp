@@ -64,6 +64,7 @@ import {
   type ObsidianNoteReplacePlan,
   type PendingOperationRowsInput,
   type PendingOperationRowsPage,
+  startExecutionLeaseHeartbeat,
 } from "../../../services/operations/obsidianNoteReplaceJournal.js";
 import { RestAtomicWriteBackend } from "../../../services/operations/restAtomicWriteBackend.js";
 import {
@@ -841,8 +842,7 @@ export class GovernedNoteReplaceRuntime {
   private closed = false;
   private readonly closure: AdministrativeClosureService;
   private readonly unsettledObserver: UnsettledOperationObserver;
-  private readonly leaseHeartbeat: NodeJS.Timeout;
-  private leaseRenewalFailureReported = false;
+  private readonly stopLeaseHeartbeat: () => void;
 
   constructor(
     private readonly backend: GovernedAtomicWriteBackend,
@@ -912,22 +912,13 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
               : "native_backend_unavailable";
       }
     }
-    this.leaseHeartbeat = setInterval(() => {
-      try {
-        this.journal.renewExecutionLease();
-        this.leaseRenewalFailureReported = false;
-      } catch (error) {
-        if (this.leaseRenewalFailureReported) return;
-        this.leaseRenewalFailureReported = true;
-        logger.warning(
-          `Governed note-replacement lease renewal failed; the runtime will retry: ${error instanceof Error ? error.message : String(error)}`,
-          requestContextService.createRequestContext({
-            operation: "governedNoteReplaceLeaseRenewal",
-          }),
-        );
-      }
-    }, leaseHeartbeatMs);
-    this.leaseHeartbeat.unref();
+    this.stopLeaseHeartbeat = startExecutionLeaseHeartbeat(this.journal, leaseHeartbeatMs, (error) =>
+      logger.warning(
+        `Governed note-replacement lease renewal failed; the runtime will retry: ${error instanceof Error ? error.message : String(error)}`,
+        requestContextService.createRequestContext({
+          operation: "governedNoteReplaceLeaseRenewal",
+        }),
+      ));
   }
 
   /** Read-only `status` calls for the operations no agent came back for. Not used without Obsidian: headless
@@ -1257,7 +1248,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    clearInterval(this.leaseHeartbeat);
+    this.stopLeaseHeartbeat();
     this.unsettledObserver.stop();
     this.journal.close();
   }

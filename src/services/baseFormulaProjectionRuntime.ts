@@ -24,6 +24,7 @@ import {
   type ObsidianNoteReplaceProjection,
   type PendingOperationRowsInput,
   type PendingOperationRowsPage,
+  startExecutionLeaseHeartbeat,
 } from "./operations/obsidianNoteReplaceJournal.js";
 import { RestBaseAtomicWriteBackend } from "./operations/restBaseAtomicWriteBackend.js";
 import { BASE_CONFIG_OPERATION_KIND, GovernedBaseConfigRuntime } from "./baseConfigProjectionRuntime.js";
@@ -251,7 +252,7 @@ function assertPolicy(
 
 export class GovernedBaseFormulaRuntime {
   private closed = false;
-  private readonly heartbeat: NodeJS.Timeout;
+  private readonly stopHeartbeat: () => void;
   /** Whole-Base configuration edits share this journal, lease and backend. */
   readonly configPatch: GovernedBaseConfigRuntime;
 
@@ -264,19 +265,13 @@ export class GovernedBaseFormulaRuntime {
     private readonly engine?: BaseEngine,
   ) {
     this.configPatch = new GovernedBaseConfigRuntime(backend, journal, engine);
-    this.heartbeat = setInterval(() => {
-      try {
-        this.journal.renewExecutionLease();
-      } catch (error) {
-        logger.warning(
-          `Governed Base lease renewal failed; retrying: ${error instanceof Error ? error.message : String(error)}`,
-          requestContextService.createRequestContext({
-            operation: "governedBaseFormulaLeaseRenewal",
-          }),
-        );
-      }
-    }, heartbeatMs);
-    this.heartbeat.unref();
+    this.stopHeartbeat = startExecutionLeaseHeartbeat(this.journal, heartbeatMs, (error) =>
+      logger.warning(
+        `Governed Base lease renewal failed; retrying: ${error instanceof Error ? error.message : String(error)}`,
+        requestContextService.createRequestContext({
+          operation: "governedBaseFormulaLeaseRenewal",
+        }),
+      ));
   }
 
   listPendingOperationRows(
@@ -398,7 +393,7 @@ export class GovernedBaseFormulaRuntime {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    clearInterval(this.heartbeat);
+    this.stopHeartbeat();
     this.journal.close();
   }
 
