@@ -30,7 +30,7 @@ The list marks with `thisConnection` the changes made by the connection that ask
 | Rename or move (`obsidian_note_move_*`) | The note goes back to its path. The notes whose links Obsidian had rewritten get their exact previous text back, as long as only link forms changed in them since. Otherwise their own text is kept, with the links repaired by Obsidian. |
 | Several notes moved behind one plan | The whole batch with its `planRef`, or one note with the `planRef` of its step. Folders created by the move stay. A Canvas that shows the notes gets its paths back, rewritten by Obsidian; it is listed in `linksRepairedOnly` when it is not identical. |
 
-Not covered: tasks, Base files (views, filters, formulas), Canvas files, attachments, tag batches, and the direct tools (`obsidian_update_note`, `obsidian_delete_note` and the like). These writes still appear in the list, marked as impossible to undo, so that "undo what you just did" never points at an older change.
+Not covered: Operon tasks, Base files (views, filters, formulas), Canvas files, attachments, tag batches, and the direct tools (`obsidian_update_note`, `obsidian_delete_note` and the like). These writes still appear in the list, marked as impossible to undo, so that "undo what you just did" never points at an older change. A checkbox ticked with `obsidian_text_patch_*` is an edit: it can be undone.
 
 ## When it refuses
 
@@ -62,7 +62,7 @@ Undoing uses the permissions of what it does:
 | To undo | Atomic Write Bridge setting |
 | --- | --- |
 | An edit | **Allow note edits** |
-| A creation | **Allow note deletion** |
+| A creation | **Allow note deletion**, because undoing it moves the note to the trash. This setting also allows deletions elsewhere in the vault. |
 | A deletion | **Allow note creation** |
 | A rename or move | **Allow note moves and renames** and **Allow note edits** |
 
@@ -109,4 +109,4 @@ They are compressed, **not encrypted**: whoever can read this file can read the 
 
 ## Where it is available
 
-With Obsidian open (`live`, or `hybrid` while its API answers), in the `standard`, `authoring`, `operational` and `full` profiles. Headless modes keep no previous text and do not offer these tools.
+With Obsidian open (`live`, or `hybrid` while its API answers), in the `standard`, `authoring`, `operational` and `full` profiles. Headless modes keep no previous text and do not offer these tools. In `headless-guarded` and `headless-filesystem`, `obsidian_search_replace` writes directly, without a plan, and cannot be undone.

@@ -16,7 +16,7 @@ Profiles reduce schema volume and routing ambiguity. They are not an authorizati
 
 On live Local REST reads, `obsidian_read_note` with `format: "json"` and `obsidian_get_frontmatter` compare the cached properties with the YAML in the same REST response. If they differ, both return values from the Markdown and add `metadataCacheStale: { keys: [...] }` listing the added, removed or changed keys. The signal is inside `content` for the JSON note and at the top level for the key read. Dates stay strings. If the YAML cannot be parsed, the tools keep the REST properties and omit the signal. The check needs no extra REST request and does not refresh Obsidian’s index or correct Bases results.
 
-This profile has 99 live tools with cache versus 106 for `full`, excluding three optional asset tools. Select `/mcp/operational` or `--tool-profile operational`. `full` preserves compatibility and existing direct calls. No write rights or mutation contracts change. A structurally absent family may leave a bounded fallback visible on a dedicated runtime; a conflict, unavailable Bridge or uncertain effect in a governed runtime never authorizes direct-write fallback.
+This profile has 102 live tools with cache versus 109 for `full`, excluding three optional asset tools. Select `/mcp/operational` or `--tool-profile operational`. `full` preserves compatibility and existing direct calls. No write rights or mutation contracts change. A structurally absent family may leave a bounded fallback visible on a dedicated runtime; a conflict, unavailable Bridge or uncertain effect in a governed runtime never authorizes direct-write fallback.
 
 Skills already explicitly published to `full` remain visible to `operational` with the same root/path checks; cursors remain profile-bound. Other profile policies remain unchanged. Stdio selection is fixed for one proxy lifetime; an existing session may require reconnection to discover its new catalogue.
 
@@ -24,15 +24,15 @@ Skills already explicitly published to `full` remain visible to `operational` wi
 
 | Profile     | Intended use                                                                | Full live/hybrid surface |
 | ----------- | --------------------------------------------------------------------------- | -----------------------: |
-| `standard`  | General vault reading/search, common governed note/Frontmatter work, and governed Base settings (filters, sorts, views) |                 36 tools |
-| `authoring` | `standard` plus tags, bounded Bases authoring/formulas and Canvas authoring |                 56 tools |
+| `standard`  | General vault reading/search, common governed note/Frontmatter work, and governed Base settings (filters, sorts, views) |                 39 tools |
+| `authoring` | `standard` plus tags, bounded Bases authoring/formulas and Canvas authoring |                 59 tools |
 | `tasks`     | Markdown Tasks compatibility plus the complete live Operon MCP contract     |                 38 tools |
-| `operational` | Complete daily workflows with governed preference | 99 tools |
-| `full`      | Explicit complete/admin surface for the active runtime                      |                 106 tools |
+| `operational` | Complete daily workflows with governed preference | 102 tools |
+| `full`      | Explicit complete/admin surface for the active runtime                      |                 109 tools |
 
-The counts above exclude three optional asset tools: the current local configuration exposes 102 operational and 109 full tools. The local launcher explicitly selects operational; the package-wide unspecified default remains standard.
+The counts above exclude three optional asset tools: the current local configuration exposes 105 operational and 112 full tools. The local launcher explicitly selects operational; the package-wide unspecified default remains standard.
 
-Counts are projections of the current registry and may be lower in restricted runtimes. `full` means all tools structurally registered by the active runtime, not always 106 tools. The canonical registry covers 113 unique names across all runtimes because four names exist only in `headless-filesystem`. The operation cockpit is live-only because it reads the process-owned governed journals; visibility never substitutes for a write grant.
+Counts are projections of the current registry and may be lower in restricted runtimes. `full` means all tools structurally registered by the active runtime, not always 109 tools. The canonical registry covers 117 unique names across all runtimes because five names exist only in `headless-filesystem`. The operation cockpit is live-only because it reads the process-owned governed journals; visibility never substitutes for a write grant.
 
 `obsidian_note_links` is live/hybrid-live only because its semantics come from Obsidian Desktop's public `MetadataCache`; degraded and headless profiles omit it rather than simulating graph semantics from filesystem state.
 
@@ -84,6 +84,7 @@ Modern profiles hide a direct tool only when the corresponding governed family i
 - `live` / live-capable `hybrid`: expose `obsidian_frontmatter_patch_{plan,apply,status,recover}` and hide `obsidian_manage_frontmatter`;
 - `live` / live-capable `hybrid`: expose `obsidian_text_patch_{plan,apply,status,recover}` and hide direct `obsidian_update_note` / `obsidian_search_replace` only after the quartet is complete;
 - `headless-guarded` / `headless-filesystem`: the governed Frontmatter family is absent, so `obsidian_manage_frontmatter` remains the bounded fallback;
+- in these two modes, `obsidian_search_replace` writes the note directly, without a plan, and this write cannot be undone with `obsidian_undo_*`. `MCP_WRITE_MODE=readonly` refuses it;
 - `headless-filesystem` Canvas direct helpers remain available only where the governed live Canvas family is structurally absent;
 - `bases_upsert_config` is never a formula fallback and remains `full`-only.
 

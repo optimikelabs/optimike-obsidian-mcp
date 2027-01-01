@@ -53,13 +53,13 @@ Runtime answers what the backend can execute. It does not decide how many tools 
 
 | Need                                              | Profile     | Full live/hybrid size |
 | ------------------------------------------------- | ----------- | --------------------: |
-| General vault work, Base filters, sorts and views | `standard`  |                    36 |
-| Notes, tags, Bases and Canvas authoring           | `authoring` |                    56 |
+| General vault work, Base filters, sorts and views | `standard`  |                    39 |
+| Notes, tags, Bases and Canvas authoring           | `authoring` |                    59 |
 | Tasks / Operon workflows                          | `tasks`     |                    38 |
-| Complete daily workflows with governed preference | `operational` | 99 |
-| Explicit complete, admin and specialized surfaces | `full`      |                    106 |
+| Complete daily workflows with governed preference | `operational` | 102 |
+| Explicit complete, admin and specialized surfaces | `full`      |                    109 |
 
-The counts above exclude three optional asset tools: the current local configuration exposes 102 operational and 109 full tools. The local launcher explicitly selects operational; the package-wide unspecified default remains standard.
+The counts above exclude three optional asset tools: the current local configuration exposes 105 operational and 112 full tools. The local launcher explicitly selects operational; the package-wide unspecified default remains standard.
 
 In 3.0, an unspecified profile defaults to `standard`. `smart_semantic_search` is the only registered semantic-search name; the former `smart_search` and `smart-search` aliases have been removed. `full` remains an explicit opt-in for the complete active-runtime surface. `bases_upsert_config` is a `full`-only whole-Base compatibility path; legacy whole-file config writes are default-off, while normal authoring uses bounded Base creation/row writes plus the governed formula family.
 

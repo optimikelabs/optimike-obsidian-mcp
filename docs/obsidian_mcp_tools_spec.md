@@ -28,8 +28,8 @@ registration and tool-profile exposure are separate filters:
 - a hidden tool remains protected by the same runtime/write/security checks;
   visibility is not authorization.
 
-The current cross-runtime registry contains 113 unique names, including three
-optional asset tools. Full live/hybrid registration currently contains 106 names
+The current cross-runtime registry contains 117 unique names, including three
+optional asset tools. Full live/hybrid registration currently contains 109 names
 without them. See
 [Tool Surface Profiles](tool-surface-profiles.md) for exact profile semantics.
 

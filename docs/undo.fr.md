@@ -30,7 +30,7 @@ La liste marque par `thisConnection` les changements faits par la connexion qui 
 | Renommage ou déplacement (`obsidian_note_move_*`) | La note retourne à sa place. Les notes dont Obsidian avait réécrit les liens retrouvent leur ancien texte exact, si seule la forme des liens y a changé depuis. Sinon leur texte est gardé, avec les liens réparés par Obsidian. |
 | Plusieurs notes déplacées avec un seul plan | Tout le lot avec son `planRef`, ou une seule note avec le `planRef` de son étape. Les dossiers créés par le déplacement restent. Un Canvas qui montre ces notes retrouve ses chemins, mais Obsidian le réécrit ; il figure dans `linksRepairedOnly` quand il n’est pas identique. |
 
-Non couverts : les tâches, les fichiers Base (vues, filtres, formules), les Canvas, les pièces jointes, les lots de tags et les outils directs (`obsidian_update_note`, `obsidian_delete_note`, etc.). Ces écritures apparaissent quand même dans la liste, marquées impossibles à annuler, pour que « annule ce que tu viens de faire » ne vise jamais un changement plus ancien.
+Non couverts : les tâches Operon, les fichiers Base (vues, filtres, formules), les Canvas, les pièces jointes, les lots de tags et les outils directs (`obsidian_update_note`, `obsidian_delete_note`, etc.). Ces écritures apparaissent quand même dans la liste, marquées impossibles à annuler, pour que « annule ce que tu viens de faire » ne vise jamais un changement plus ancien. Une case cochée avec `obsidian_text_patch_*` est une modification : elle s’annule.
 
 ## Quand il refuse
 
@@ -62,7 +62,7 @@ Une annulation demande les autorisations de ce qu’elle fait :
 | Pour annuler | Réglage d’Atomic Write Bridge |
 | --- | --- |
 | Une modification | **Autoriser les écritures atomiques** |
-| Une création | **Autoriser les suppressions gouvernées de notes** |
+| Une création | **Autoriser les suppressions gouvernées de notes**, car l’annuler met la note à la corbeille. Ce réglage autorise aussi les suppressions ailleurs dans le coffre. |
 | Une suppression | **Autoriser la création exclusive de notes** |
 | Un renommage ou un déplacement | **Autoriser les déplacements natifs gouvernés** et **Autoriser les écritures atomiques** |
 
@@ -109,4 +109,4 @@ Ils sont compressés, **pas chiffrés** : qui peut lire ce fichier peut lire l�
 
 ## Où c’est disponible
 
-Avec Obsidian ouvert (`live`, ou `hybrid` quand son API répond), dans les profils `standard`, `authoring`, `operational` et `full`. Les modes headless ne gardent aucun ancien texte et ne proposent pas ces outils.
+Avec Obsidian ouvert (`live`, ou `hybrid` quand son API répond), dans les profils `standard`, `authoring`, `operational` et `full`. Les modes headless ne gardent aucun ancien texte et ne proposent pas ces outils. En `headless-guarded` et `headless-filesystem`, `obsidian_search_replace` écrit directement, sans plan, et ne s’annule pas.

@@ -207,8 +207,8 @@ kill "$pid"
 
 Restarting the computer does the same.
 
-The default `standard` profile shows 32 tools. For Bases and Canvas editing or
-Operon tasks, choose another [profile](tool-surface-profiles.md).
+The default `standard` profile shows 39 tools. To edit Canvas files, Base
+formulas or Operon tasks, choose another [profile](tool-surface-profiles.md).
 
 ## 6. Check that it works
 

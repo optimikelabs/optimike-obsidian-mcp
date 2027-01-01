@@ -220,8 +220,8 @@ kill "$pid"
 
 Redémarrer l’ordinateur a le même effet.
 
-Le profil par défaut, `standard`, montre 32 outils. Pour modifier des Bases et
-des Canvas ou gérer des tâches Operon, choisissez un autre
+Le profil par défaut, `standard`, montre 39 outils. Pour modifier des Canvas ou
+des formules de Bases, ou gérer des tâches Operon, choisissez un autre
 [profil](tool-surface-profiles.fr.md).
 
 ## 6. Vérifier que tout marche
