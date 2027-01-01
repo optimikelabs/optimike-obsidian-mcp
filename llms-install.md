@@ -182,11 +182,13 @@ is refused (`ROLLBACK_WOULD_OPEN_FOLDERS`): it would show these folders to the A
   the user turned writing off in the settings of the plugin. Forbid it: the same with `off`,
   without a question.
 - Close one more folder: `npx -y optimike-obsidian-mcp@latest setup --denied-folders "<folder>"`.
-  It adds to the folders already closed, at once and without a question. If some were closed
-  before, the AI sessions already open refuse every tool until their application is restarted.
+  It adds to the folders already closed, at once and without a question.
 - Open a folder again, only when the user asks for it:
   `npx -y optimike-obsidian-mcp@latest setup --reopen-folders "<folder>"`. Obsidian asks them, and
   the folder stays closed until they click **Allow**. Not in the same command as `--writes`.
+- If some folders were already closed, changing the list makes the AI sessions already open refuse
+  every tool (`denied_folders_mismatch`), this conversation included, until their application is
+  restarted. The `NEXT:` line says so: tell the user.
 - See the closed folders: the last line of `npx -y optimike-obsidian-mcp@latest guide`.
 - Another vault: `setup --vault "<path>"`. One vault is connected at a time.
 - Another tool profile, for example the task tools: not with this command, which installs the

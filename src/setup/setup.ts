@@ -4,7 +4,7 @@ import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { chooseBackendPort, portTakenByAnother, SERVER_STILL_RUNNING, stopBackend } from "./backend.js";
 import { CLIENT_NAMES, connectClient, detectClients, disconnectClient, planClient, type ClientTarget } from "./clients.js";
-import { closedFolders, closedFoldersLine, foldersToClose, foldersToOpen, keepClosedFolders, keptClosedFolders, quoted, requireClosedFolders, requireFoldersKept, withoutFolders } from "./closedFolders.js";
+import { closedFolders, closedFoldersLine, foldersToClose, foldersToOpen, keepClosedFolders, keptClosedFolders, openSessionsRefuse, quoted, requireClosedFolders, requireFoldersKept, withoutFolders } from "./closedFolders.js";
 import { askInObsidian, vaultAllowsWrites, whatIsOpen, withdrawWriteRequest, WRITE_BRIDGE, writeBridgeSettings } from "./consent.js";
 import { editFile, readIfPresent, setJson, writeAtomic } from "./files.js";
 import { LOCAL_REST_ID, localRestSettingsFile, pluginDirectory } from "./localRest.js";
@@ -189,6 +189,7 @@ export async function setup(options: SetupOptions): Promise<number> {
   else if (closing.length > 0) {
     await report.change(`Close to the AI: ${quoted(closing)}`, async () => {
       if (!state || !record) return;
+      if (sameVault && openSessionsRefuse(before, closed)) state.restartNeeded = true;
       record.deniedFolders = closed;
       writeState(state);
       if (sameVault) await stopBackend(state.backendPort);
@@ -235,6 +236,7 @@ export async function setup(options: SetupOptions): Promise<number> {
     vaults,
     clients: state?.clients ?? [],
   };
+  if (next && state && openSessionsRefuse(closedFolders(state), closed)) next.restartNeeded = true;
   const save = (): void => {
     if (next && !report.dryRun) writeState(next);
   };
@@ -278,7 +280,10 @@ export async function setup(options: SetupOptions): Promise<number> {
   let keptClosed = false;
   if (opening.length > 0) {
     keptClosed = (await askInObsidian(record, options.waitSeconds, save, opening)) === "refused";
-    if (!keptClosed) record.deniedFolders = withoutFolders(record.deniedFolders ?? [], opening);
+    if (!keptClosed) {
+      record.deniedFolders = withoutFolders(record.deniedFolders ?? [], opening);
+      next.restartNeeded = true;
+    }
     save();
     withdrawWriteRequest(record);
     save();
@@ -313,7 +318,9 @@ export async function setup(options: SetupOptions): Promise<number> {
   pruneVersions([next.current, ...(next.previous ? [next.previous] : [])]);
   report.result(
     keptClosed ? "FOLDERS_KEPT_CLOSED" : refused ? "INSTALLED_READ_ONLY" : "INSTALLED",
-    `Tell the user: ${clients.map((target) => CLIENT_NAMES[target.id]).join(" and ") || "the AI application"} must be restarted once to see the server "${SERVER_NAME}". ` +
+    (next.restartNeeded
+      ? "Tell the user to restart their AI applications now, this one included: the list of closed folders changed, and the sessions already open refuse every tool of this server until then. "
+      : `Tell the user: ${clients.map((target) => CLIENT_NAMES[target.id]).join(" and ") || "the AI application"} must be restarted once to see the server "${SERVER_NAME}". `) +
       (refused
         ? "Writing was not allowed in Obsidian: the AI can read this vault and cannot change it. Respect this answer: do not ask again, and do not turn writing on another way."
         : next.writeMode === "readonly"
@@ -322,6 +329,10 @@ export async function setup(options: SetupOptions): Promise<number> {
       closedFoldersLine(closedFolders(next)) +
       (keptClosed ? " The user chose to keep them closed: respect this answer, do not ask again." : ""),
   );
+  if (next.restartNeeded) {
+    delete next.restartNeeded;
+    save();
+  }
   return EXIT.done;
 }
 

@@ -35,6 +35,8 @@ export type InstallState = {
   backendPort: number;
   vaults: VaultRecord[];
   clients: ClientRecord[];
+  /** The list of closed folders changed under open AI sessions; the last line of `setup` says so, once. */
+  restartNeeded?: true;
   /** Present only while an update is in flight; a crash leaves it behind. */
   pendingUpdate?: { from: InstalledVersion; worked: boolean };
 };

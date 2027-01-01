@@ -60,6 +60,10 @@ export function foldersToOpen(wanted: readonly string[], closed: readonly string
 
 export const withoutFolders = (folders: readonly string[], removed: readonly string[]): string[] => folders.filter((folder) => !includes(removed, folder));
 
+/** A session keeps the list it started with. It refuses every tool once the server applies another one, unless it had none. */
+export const openSessionsRefuse = (before: readonly string[], after: readonly string[]): boolean =>
+  before.length > 0 && (before.length !== after.length || before.some((folder) => !includes(after, folder)));
+
 /** The server refuses the whole vault then: say it before a check that would blame a version. */
 export function requireClosedFolders(vault: string, closed: readonly string[]): void {
   const missing = closed.filter((folder) => {

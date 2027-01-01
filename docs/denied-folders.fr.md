@@ -35,7 +35,7 @@ Une note ouverte qui contient `[[Mon journal de mai]]` contient ce titre dans so
 Le proxy stdio demande au serveur partagé s’il ferme des dossiers, et compare :
 
 - **Seul le serveur a le réglage** : le proxy refuse toute racine externe qui contient le coffre ou qui se trouve dedans, et toutes les racines externes quand il ne connaît pas le même coffre (`EXTERNAL_ROOT_PATH_NOT_ALLOWED`). Les autres racines répondent encore.
-- **Seul le client a le réglage, ou les deux diffèrent** : le proxy ne démarre pas et dit pourquoi. Si le serveur change ensuite, chaque outil répond `denied_folders_mismatch` jusqu’à ce que les deux aient la même valeur.
+- **Seul le client a le réglage, ou les deux diffèrent** : le proxy ne démarre pas et dit pourquoi. Si le serveur change ensuite, chaque outil répond `denied_folders_mismatch` jusqu’à ce que les deux aient la même valeur. Après l’[installation en une phrase](getting-started.fr.md), cela arrive aux sessions d’IA déjà ouvertes quand vous changez une liste qui n’était pas vide : redémarrez vos applications d’IA.
 
 Deux serveurs aux réglages différents peuvent partager un fichier de cache (`OBSIDIAN_SHARED_CACHE_DB_PATH`), mais c’est à éviter : celui qui est fermé ne sert toujours rien, tandis que l’autre continue d’écrire le texte des notes fermées dans ce fichier, et les perd dans ses propres réponses chaque fois que le premier les retire. Donner le même réglage aux deux, ou un cache à chacun.
 

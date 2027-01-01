@@ -218,6 +218,10 @@ for (const [toolName, code, details, message, released] of [
     // The installer gives both: the same command, and the same question in Obsidian.
     assert.equal(full.includes(install), installed, file);
     assert.equal(full.includes("restart it"), !installed, file);
+    // The installer holds the list: the person has no variable to set, only an application to restart.
+    const closed = text("denied_folders_mismatch");
+    assert.equal(/restart this AI application/u.test(closed), installed, file);
+    assert.equal(closed.includes("OBSIDIAN_DENIED_FOLDERS"), !installed, file);
   }
   // No tool of an installed server deletes a note: only undoing a creation may ask for that right, and it says why.
   const { permissionMessage } = await import("../dist/services/operations/undoPermission.js");

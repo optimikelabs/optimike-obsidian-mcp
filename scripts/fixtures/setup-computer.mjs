@@ -44,8 +44,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 }).on("close", () => process.exit(0));
 `;
 
-/** A package as npx leaves it, with its own plugin files. */
-function release(home, version, { plugin = "", server = "" } = {}) {
+/** A package as npx leaves it, with its own plugin files. `real`: with the server of this repository instead of the stand-in. */
+function release(home, version, { plugin = "", server = "", real = false } = {}) {
   const tree = path.join(home, "_npx", version, "node_modules");
   const directory = path.join(tree, NAME);
   const put = (name, text) => {
@@ -60,7 +60,8 @@ function release(home, version, { plugin = "", server = "" } = {}) {
   // And the rule of the closed folders there.
   for (const name of ["services/deniedFolders.js", "services/vaultPathIdentity.js", "types-global/errors.js"]) fs.cpSync(path.join(root, "dist", name), path.join(directory, "dist", name));
   put("package.json", JSON.stringify({ name: NAME, version, type: "module" }));
-  put("dist/stdio-proxy.js", SERVER);
+  if (real) fs.cpSync(path.join(root, "dist"), path.join(directory, "dist"), { recursive: true });
+  else put("dist/stdio-proxy.js", SERVER);
   if (server) put("broken", server);
   put("scripts/install-bridge-bundle.mjs", fs.readFileSync(path.join(root, "scripts", "install-bridge-bundle.mjs")));
   const bridges = BRIDGES.map((id) => ({ id, version, files: [
@@ -103,6 +104,16 @@ async function openObsidian(t, vault) {
     if (request.url === "/") return send(200, { authenticated: true });
     if (request.url === "/commands/app:reload/") { app.reloads += 1; app.load(); app.away = Date.now() + 400; }
     if (request.url === `/commands/${WRITE}:review-write-request/`) { app.asked += 1; const { answer } = app; if (answer) setTimeout(() => (typeof answer === "string" ? app.click(answer) : answer()), 200); }
+    // What the real server reads.
+    const note = /^\/vault\/(.*)$/u.exec(decodeURIComponent(request.url.split("?")[0]))?.[1];
+    if (note !== undefined && request.method === "GET") {
+      const file = path.join(vault, note);
+      if (!fs.existsSync(file)) return send(404, {});
+      if (fs.statSync(file).isDirectory()) return send(200, { files: fs.readdirSync(file, { withFileTypes: true }).filter(({ name }) => !name.startsWith(".")).map((entry) => entry.name + (entry.isDirectory() ? "/" : "")) });
+      const content = fs.readFileSync(file, "utf8"), { ctimeMs: ctime, mtimeMs: mtime, size } = fs.statSync(file);
+      if (/note\+json/u.test(request.headers.accept ?? "")) return send(200, { path: note, content, frontmatter: {}, tags: [], stat: { ctime, mtime, size } });
+      return response.writeHead(200, { "content-type": "text/markdown", connection: "close" }).end(content);
+    }
     const id = /^\/extensions\/([^/]+)\/(?:atomic\/)?status$/u.exec(request.url)?.[1];
     if (id) return app.running[id] ? send(200, { ok: true, plugin: { id, version: app.running[id] } }) : send(404, {});
     send(204, {});
@@ -116,11 +127,6 @@ async function openObsidian(t, vault) {
 export async function computer(t) {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "optimike update é-")));
   const modules = path.join(home, "node_modules");
-  t.after(() => {
-    // The link first: the clean-up must never enter the repository's own modules.
-    fs.rmSync(modules, { force: true });
-    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
-  });
   fs.symlinkSync(path.join(root, "node_modules"), modules, "junction");
   const vault = path.join(home, "Mes notes");
   const plugins = path.join(vault, ".obsidian", "plugins");
@@ -146,6 +152,16 @@ export async function computer(t) {
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ name: NAME, "dist-tags": {}, versions: published })));
   const registryPort = await listen(registry);
   t.after(() => registry.close());
+  // After the two servers: a clean-up that fails must not leave them holding the test run.
+  t.after(async () => {
+    // The link first: the clean-up must never enter the repository's own modules.
+    fs.rmSync(modules, { force: true });
+    // Windows keeps the files of a stopped program for a moment, and the retries of rmSync do not wait there.
+    for (let left = 40; ; left -= 1) {
+      try { return fs.rmSync(home, { recursive: true, force: true }); } catch (error) { if (left === 0) throw error; }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  });
   const publish = (...args) => {
     const made = release(home, ...args);
     published[made.version] = { name: NAME, version: made.version, dist: { integrity: made.integrity, tarball: "http://127.0.0.1:9/none.tgz" } };

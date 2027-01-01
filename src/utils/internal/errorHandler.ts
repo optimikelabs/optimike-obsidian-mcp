@@ -32,7 +32,7 @@ import {
   OPERON_REFUSAL_CODES, OPERON_REFUSAL_MESSAGES, isOperonRefusalCode,
 } from "../../services/operon/refusalCodes.js";
 import { BASE_REFUSAL_MESSAGES, isBaseRefusalCode } from "../../services/baseRefusals.js";
-import { isWriteSwitchRefusalCode, serverWriteModeMessage, WRITE_SWITCHES, writeSwitchMessage } from "../../services/writeSwitchRefusals.js";
+import { installedBySetup, isWriteSwitchRefusalCode, serverWriteModeMessage, WRITE_SWITCHES, writeSwitchMessage } from "../../services/writeSwitchRefusals.js";
 import {
   TEXT_PATCH_REFUSAL_CODES, TEXT_PATCH_REFUSAL_MESSAGES, isPublicTaskCandidates, isTextPatchRefusalCode, type PublicTaskCandidates,
 } from "../../services/textPatchRefusals.js";
@@ -912,7 +912,9 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (reasonCode === "denied_folders_template_code")
     return "Nothing was written: the text, or the note, task or template it comes from, holds <%, the start of a Templater command. While the vault owner closes folders to AI access, tools do not write or copy code that a plugin of Obsidian could run on the closed notes.";
   if (reasonCode === "denied_folders_mismatch")
-    return "This client closes vault folders with OBSIDIAN_DENIED_FOLDERS, but the shared server does not close the same ones. Nothing was sent to it. The owner must give both the same setting, then restart the server.";
+    return installedBySetup()
+      ? "The list of folders closed to AI access changed after this session started. Nothing was sent to the vault. Ask the person to restart this AI application: its tools then answer again, with the new list."
+      : "This client closes vault folders with OBSIDIAN_DENIED_FOLDERS, but the shared server does not close the same ones. Nothing was sent to it. The owner must give both the same setting, then restart the server.";
   if (reasonCode === "headless_publication_create_only")
     return "Headless publication only allows the configured Markdown note families in configured agent directories.";
   if (reasonCode === "headless_markdown_invalid_path")

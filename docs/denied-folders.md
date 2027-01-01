@@ -35,7 +35,7 @@ An open note that contains `[[My diary of May]]` contains that title in its own 
 The stdio proxy asks the shared server whether it closes folders, and compares:
 
 - **Only the server has the setting**: the proxy refuses every external root that contains the vault or is inside it, and every external root when it does not know the same vault (`EXTERNAL_ROOT_PATH_NOT_ALLOWED`). Other roots still answer.
-- **Only the client has it, or the two differ**: the proxy does not start, and says why. If the server changes later, every tool answers `denied_folders_mismatch` until both have the same value.
+- **Only the client has it, or the two differ**: the proxy does not start, and says why. If the server changes later, every tool answers `denied_folders_mismatch` until both have the same value. After the [one-sentence installation](getting-started.md#the-short-way-one-sentence-for-your-ai), this happens to the AI sessions already open when you change a list that was not empty: restart your AI applications.
 
 Two servers with different settings can share one cache file (`OBSIDIAN_SHARED_CACHE_DB_PATH`), but should not: the closed one still serves nothing, while the other keeps writing the text of the closed notes in that file, and loses them from its own answers each time the closed one removes them. Give both the same setting, or each its own cache.
 

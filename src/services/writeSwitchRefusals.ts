@@ -47,7 +47,7 @@ export const writeSwitchRefusal = (reasonCode: WriteSwitchRefusalCode, hint?: st
   new McpError(BaseErrorCode.FORBIDDEN, writeSwitchMessage(reasonCode), { reasonCode, mutationMayHaveApplied: false, ...(hint ? { hint } : {}) });
 
 /** `setup` starts the server with this file, in its own directory. Read from the environment, never from the disk. */
-const installedBySetup = (): boolean =>
+export const installedBySetup = (): boolean =>
   /[\\/]optimike-obsidian-mcp[\\/]install[\\/]backend\.json$/u.test(process.env.MCP_BACKEND_PID_FILE ?? "");
 
 export function serverWriteModeMessage(reasonCode: "write_mode_readonly" | "write_requires_full_mode", { state = "Nothing was changed.", next }: RefusalWording = {}): string {

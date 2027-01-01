@@ -5,8 +5,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import test from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { computer, NAME, WRITE } from "./fixtures/setup-computer.mjs";
 
 /** An installation with `Journal intime` and `Clients/Santé` in its vault. */
@@ -155,3 +158,98 @@ test("an update and a removal keep folders closed, a version that ignores them i
   assert.equal(fs.existsSync(path.join(env.LOCALAPPDATA, NAME, "closed-folders.json")), false, "nothing is kept once everything is open");
   assert.equal(fs.existsSync(path.join(plugins, WRITE)), false);
 });
+
+const NOTE = "Note.md", DIARY = "Journal intime/Secret.md", HEALTH = "Clients/Santé/Secret.md";
+const RESTART = /restart their AI applications now, this one included: the list of closed folders changed/u;
+/** Which of these notes the session reads; every other answer is the refusal of a closed folder. */
+const reads = async (call) => {
+  const open = [];
+  for (const filePath of [NOTE, DIARY, HEALTH]) {
+    const refusal = await call("obsidian_read_note", { filePath });
+    if (refusal) assert.match(refusal, /"denied_folder"/u, filePath);
+    else open.push(filePath);
+  }
+  return open;
+};
+const mustRestart = async (call) => {
+  for (const [name, args] of [["obsidian_read_note", { filePath: NOTE }], ["obsidian_read_note", { filePath: DIARY }], ["obsidian_runtime_status", {}]]) {
+    const refusal = await call(name, args);
+    assert.match(refusal, /"denied_folders_mismatch"/u, name);
+    assert.match(refusal, /Nothing was sent to the vault\. Ask the person to restart this AI application/u);
+    assert.doesNotMatch(refusal, /OBSIDIAN_DENIED_FOLDERS|MCP_|Journal|Clients|Secret/u);
+  }
+};
+
+/** An installation with the real server, and AI sessions that stay open while the command runs. */
+async function withSessions(t, folders, work) {
+  const { first, env, ...pc } = await installed(t, ...folders);
+  pc.expect(first, "INSTALLED", 0);
+  const root = path.join(env.LOCALAPPDATA, NAME, "install");
+  // A port of its own before the real server comes: other test files use the first ones of the installer meanwhile.
+  const port = await new Promise((resolve) => { const probe = net.createServer().listen(0, "127.0.0.1", () => { const free = probe.address().port; probe.close(() => resolve(free)); }); });
+  fs.writeFileSync(path.join(root, "install.json"), JSON.stringify({ ...pc.state(), backendPort: port }));
+  const cli = pc.publish("1.1.0", { real: true });
+  const clients = [];
+  // In the test itself: the clean-up of the computer comes first among the hooks, and these programs hold its files.
+  const leave = async () => {
+    for (const client of clients) await client.close().catch(() => undefined);
+    let pid;
+    try { ({ pid } = JSON.parse(fs.readFileSync(path.join(root, "backend.json"), "utf8"))); process.kill(pid); } catch { /* already gone */ }
+    for (let count = 0; pid && count < 100; count += 1) { try { process.kill(pid, 0); } catch { break; } await new Promise((resolve) => setTimeout(resolve, 100)); }
+  };
+  try {
+    pc.expect(await pc.run(cli, "update"), "UPDATED", 0);
+    assert.equal(pc.state().backendPort, port);
+    const session = async () => {
+      const client = new Client({ name: "open-session", version: "1" });
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(root, "launch.mjs")], env, stderr: "ignore" }));
+      clients.push(client);
+      return async (name, args = {}) => { const answer = await client.callTool({ name, arguments: args }); return answer.isError ? answer.content[0].text : ""; };
+    };
+    await work({ ...pc, cli, session });
+  } finally { await leave(); }
+}
+
+test("AI sessions already open: a first folder closes under them and they go on; one more makes them ask for a restart", { timeout: 180_000 }, (t) =>
+  withSessions(t, [], async ({ cli, run, expect, next, app, session }) => {
+    const before = await session();
+    assert.deepEqual(await reads(before), [NOTE, DIARY, HEALTH]);
+    const one = await run(cli, "setup", "--denied-folders", "Journal intime");
+    expect(one, "INSTALLED", 0);
+    assert.doesNotMatch(next(one), RESTART);
+    assert.deepEqual(await reads(before), [NOTE, HEALTH], "the open session goes on, and the folder is closed for it");
+
+    const between = await session();
+    assert.deepEqual(await reads(between), [NOTE, HEALTH]);
+    // Obsidian closed meanwhile: the run that finishes says it, even if it closes nothing more itself.
+    app.away = Date.now() + 60_000;
+    const waiting = await run(cli, "setup", "--denied-folders", "Clients/Santé");
+    assert.notEqual(waiting.code, 0, waiting.stdout);
+    app.away = 0;
+    const two = await run(cli, "setup", "--denied-folders", "Clients/Santé");
+    expect(two, "INSTALLED", 0);
+    assert.match(next(two), RESTART);
+    await mustRestart(between);
+    assert.deepEqual(await reads(before), [NOTE]);
+    assert.deepEqual(await reads(await session()), [NOTE], "restarting is enough");
+    assert.doesNotMatch(next(await run(cli, "setup")), RESTART, "said once");
+  }));
+
+test("AI sessions already open: opening a folder again makes them ask for a restart, a refusal changes nothing for them", { timeout: 180_000 }, (t) =>
+  withSessions(t, ["--denied-folders", "Journal intime", "--denied-folders", "Clients/Santé"], async ({ cli, run, expect, next, app, session }) => {
+    const open = await session();
+    app.answer = "Keep closed";
+    const kept = await run(cli, "setup", "--reopen-folders", "Journal intime");
+    expect(kept, "FOLDERS_KEPT_CLOSED", 0);
+    assert.doesNotMatch(next(kept), RESTART);
+    assert.deepEqual(await reads(open), [NOTE]);
+    app.answer = "Allow";
+    for (const [folder, now] of [["Journal intime", [NOTE, DIARY]], ["Clients/Santé", [NOTE, DIARY, HEALTH]]]) {
+      const known = await session();
+      const reopened = await run(cli, "setup", "--reopen-folders", folder);
+      expect(reopened, "INSTALLED", 0);
+      assert.match(next(reopened), RESTART);
+      await mustRestart(known);
+      assert.deepEqual(await reads(await session()), now, "restarting is enough");
+    }
+  }));
