@@ -76,7 +76,7 @@
   "expectedSurface": {
     "crossRuntime": 113,
     "liveProfiles": {
-      "standard": 35,
+      "standard": 39,
       "authoring": 59,
       "tasks": 38,
       "full": 109,

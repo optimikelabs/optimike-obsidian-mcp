@@ -17,6 +17,7 @@ const { createPolicyDigest } = await import("../../dist/services/noteCreateContr
 
 export const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 const PREFIX = "/extensions/obsidian-atomic-write-bridge";
+const BASES = "/extensions/obsidian-bases-bridge/atomic";
 const LINK = /\[\[([^\[\]|#\n]+)((?:#[^\[\]|\n]*)?)((?:\|[^\[\]\n]*)?)\]\]/gu;
 /** `Vault.read`, which deletions and moves hash, drops one leading BOM; `/notes/read` keeps it. */
 const decoded = (text) => text.replace(/^\uFEFF/u, "");
@@ -27,8 +28,10 @@ export class UndoVault {
   notes = new Map();
   folders = new Set([""]);
   trash = [];
+  /** Base files, behind their own Bridge and its own setting (`allow.base`). */
+  bases = new Map();
   binding = sha256("undo-fixture-vault");
-  allow = { edit: true, create: true, move: true, delete: true };
+  allow = { edit: true, create: true, move: true, delete: true, base: true };
   trashOption = "local";
   linkFormat = "shortest";
   bridgeVersion = "0.12.0";
@@ -53,7 +56,7 @@ export class UndoVault {
     const parts = note.split("/").slice(0, -1);
     parts.forEach((_, i) => this.folders.add(parts.slice(0, i + 1).join("/")));
   }
-  bytes() { return Object.fromEntries([...this.notes].sort()); }
+  bytes() { return Object.fromEntries([...this.notes, ...this.bases].sort()); }
 
   resolve(target, source) {
     if (/^\.\.?\//u.test(target)) target = path.posix.join(path.posix.dirname(source ?? "x"), target);
@@ -136,7 +139,7 @@ export class UndoVault {
   status() {
     const createBinding = sha256(this.binding + "create");
     return { ok: true, contractVersion: 1, plugin: { id: "obsidian-atomic-write-bridge", version: this.bridgeVersion },
-      frontmatterFormat: { contractVersion: 1, supported: true },
+      frontmatterFormat: { contractVersion: 1, supported: true }, taskToggle: { contractVersion: 1, supported: true },
       backend: { kind: "obsidian-vault-process", bindingFingerprint: this.binding, atomicCas: true, writeEnabled: this.allow.edit },
       limits: { markdownOnly: true }, effectFence: this.fence.capability(), ...(this.oldBridge ? {} : { noteLinks: { resolve: true } }),
       noteCreate: { supported: true, enabled: this.allow.create, exclusiveCreate: true, bindingFingerprint: createBinding, ...(this.oldBridge ? {} : { restore: true }) },
@@ -161,7 +164,25 @@ export class UndoVault {
     return result;
   }
 
+  baseRoute(route, body) {
+    const common = { ok: true, contractVersion: 1, bindingFingerprint: this.binding };
+    if (route === "/status") return { ...common, plugin: { id: "obsidian-bases-bridge", version: "1.3.4" },
+      backend: { kind: "obsidian-vault-process-base", bindingFingerprint: this.binding, atomicCas: true, writeEnabled: this.allow.base === true },
+      limits: { baseOnly: true, sourcePreservingCompilerRequired: true }, migration: { legacyConfigWritesEnabled: false } };
+    const yaml = this.bases.get(body?.path);
+    if (yaml === undefined) refuse(404, "base_not_found");
+    if (route === "/bases/read") return { ...common, path: body.path, yaml, sha256: sha256(yaml), size: Buffer.byteLength(yaml) };
+    if (route !== "/bases/cas") refuse(404, "fixture_route_not_found");
+    return this.effect("/bases/cas", body, () => {
+      if (!this.allow.base) refuse(403, "base_writes_disabled");
+      if (sha256(yaml) !== body.expectedSha256) refuse(409, "hash_conflict");
+      this.bases.set(body.path, body.nextYaml);
+      return { ...common, path: body.path, beforeSha256: body.expectedSha256, afterSha256: sha256(body.nextYaml), size: Buffer.byteLength(body.nextYaml) };
+    });
+  }
+
   async route(method, url, body) {
+    if (url.pathname.startsWith(BASES)) return this.baseRoute(url.pathname.slice(BASES.length), body);
     const route = url.pathname.startsWith(PREFIX) ? url.pathname.slice(PREFIX.length) : undefined;
     if (route) this.requests.push(route);
     if (route === "/status") return this.status();
@@ -183,6 +204,7 @@ export class UndoVault {
     });
     if (route === "/effect-fence/resolve") return { ok: true, contractVersion: 1, bindingFingerprint: this.binding, epoch: this.fence.epoch, mode: body.mode,
       results: body.attempts.map((attempt) => ({ ...attempt, ...this.fence.resolve(attempt, body.mode) })), ...(body.includeLegacy ? { legacy: this.fence.legacy() } : {}) };
+    if (route === "/tasks/toggle-preview") return { contractVersion: 1, bindingFingerprint: this.binding, lines: [body.line.replace("[ ]", "[x]")] };
     if (route === "/notes/links/resolve" && !this.oldBridge) return { ok: true, contractVersion: 1, path: body.path, targets: body.links.map((link) => this.resolve(link, body.path)) };
     if (route === "/note-create/preflight") {
       if (!this.allow.create) refuse(403, "note_create_disabled");
