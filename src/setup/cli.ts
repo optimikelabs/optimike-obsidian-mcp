@@ -32,7 +32,14 @@ if (["help", "--help", "-h"].includes(command) || (COMMANDS.includes(command) &&
 } else if (!COMMANDS.includes(command)) {
   await import("../index.js");
 } else {
-  process.exitCode = await main();
+  // A connection closed at once can leave fetch waiting with nothing left to keep Node running (seen with Node 22 on
+  // Windows), and AbortSignal.timeout does not count: the command would stop without its RESULT line.
+  const awake = setInterval(() => undefined, 60_000);
+  try {
+    process.exitCode = await main();
+  } finally {
+    clearInterval(awake);
+  }
 }
 
 async function main(): Promise<number> {

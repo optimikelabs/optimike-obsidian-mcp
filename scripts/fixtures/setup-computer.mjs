@@ -125,6 +125,9 @@ async function openObsidian(t, vault) {
     if (id) return app.running[id] ? send(200, { ok: true, plugin: { id, version: app.running[id] } }) : send(404, {});
     send(204, {});
   });
+  /** While this answers true, the port accepts a connection and closes it at once. */
+  app.shut = () => false;
+  server.on("connection", (socket) => { if (app.shut()) socket.destroy(); });
   app.port = await listen(server);
   t.after(() => server.close());
   return app;

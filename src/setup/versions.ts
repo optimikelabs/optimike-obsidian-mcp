@@ -97,6 +97,8 @@ async function fetchArchive(version: string, published: string | undefined, stag
 }
 
 function networkStop(error: unknown): SetupStop {
+  // npm itself is missing: the network is not the cause.
+  if (error instanceof SetupStop) return error;
   if (/EINTEGRITY/u.test(String((error as { stderr?: string }).stderr))) {
     return new SetupStop("CHECKSUM_MISMATCH", "npm refused a downloaded archive: its fingerprint is not the published one. It was not installed.", "Do not work around this. Tell the user and stop.");
   }

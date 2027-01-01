@@ -248,10 +248,22 @@ test("consent, update with other plugins, broken versions, rollback and removal"
     }
     app.answer = undefined;
   });
-  await t.test("--writes off needs no answer, and removal gives every file back", async () => {
+  await t.test("Obsidian accepts a connection and closes it at once: the command still says what to do", async () => {
+    app.shut = () => true;
+    for (const command of ["setup", "update"]) {
+      const outcome = await run(first, command);
+      expect(outcome, "WAITING_FOR_OBSIDIAN", 3);
+      assert.match(outcome.stdout, /^NEXT: Ask the user to look at Obsidian/mu);
+    }
+    app.shut = () => false;
+  });
+  await t.test("--writes off needs no answer, and removal gives every file back, even when Obsidian closes the connection before its reload", async () => {
     expect(await run(first, "setup", "--writes", "off"), "INSTALLED", 0);
     assert.deepEqual([allowed(), state().writeMode], [false, "readonly"]);
+    const { reloads } = app;
+    app.shut = () => !json(path.join(vault, ".obsidian", "community-plugins.json")).includes(WRITE);
     expect(await run(first, "uninstall"), "UNINSTALLED", 0);
+    assert.equal(app.reloads, reloads);
     assert.equal(fs.readFileSync(claude, "utf8"), '{ "mcpServers": {} }');
     assert.deepEqual(fs.readdirSync(plugins), ["obsidian-local-rest-api"]);
   });

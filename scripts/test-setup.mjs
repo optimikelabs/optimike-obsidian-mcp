@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cli = path.join(root, "dist", "setup", "cli.js");
@@ -208,6 +208,16 @@ test("help is printed, with or without a command, and starts nothing", (t) => {
     assert.deepEqual([shown.status, shown.stdout.startsWith("Usage: ")], [0, true], args.join(" "));
   }
   assert.deepEqual(snapshot(home), before);
+});
+
+test("npm missing beside Node.js is said as such, not as a network problem", (t) => {
+  const { home, env } = profile(t);
+  const alone = path.join(home, "node alone");
+  fs.mkdirSync(alone);
+  fs.writeFileSync(path.join(alone, "node.exe"), "");
+  const versions = JSON.stringify(pathToFileURL(path.join(root, "dist", "setup", "versions.js")).href);
+  const body = `process.execPath = ${JSON.stringify(path.join(alone, "node.exe"))}; await (await import(${versions})).installVersion();`;
+  assert.deepEqual(inProfile({ ...env, npm_execpath: "", PATH: alone, Path: alone }, body), { stop: "NPM_NOT_FOUND" });
 });
 
 test("text added after the Codex block survives its removal on its own line", (t) => {
