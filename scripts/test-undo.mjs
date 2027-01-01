@@ -210,6 +210,8 @@ sections.standard = async () => {
   const base = await t.server.write("bases_config_patch", { path: "Livres.base", operations: [{ op: "set_view_key", view: "Tous", key: "limit", value: 5 }] });
   assert.equal(base.outcome, "committed", JSON.stringify(base));
   const mixed = await t.server.call("obsidian_undo_status", {});
+  assert.deepEqual([mixed.changes[0].tool, mixed.changes[0].paths, mixed.changes[0].noteCount], ["bases_config_patch", ["Livres.base"], 1], "the file is named");
+  assert.equal((await t.server.call("obsidian_undo_status", { path: "Livres.base" })).changes.length, 1, "and found by its name");
   assert.deepEqual([mixed.changes[0].tool, mixed.changes[0].undo], ["bases_config_patch", { state: "unavailable", reasonCode: "undo_not_recorded" }], JSON.stringify(mixed));
   assert.notEqual(mixed.nextAction, "obsidian_undo_plan", JSON.stringify(mixed));
   // A tag added to a note, then "undo that" without any reference.
@@ -1510,6 +1512,10 @@ sections["closed-tools"] = async () => {
   const t = await closedSetup("closed-tools");
   t.reset({ "Notes/Ouverte.md": "un\n", "Notes/A.md": "a\n", "Notes/B.md": "b\n", "Privé/Journal.md": "phrase intime [[A]]\n" }, ["Notes", "Privé"]);
   const closed = await t.server.write("obsidian_text_patch", { path: "Privé/Journal.md", ...patch("intime", "intime et longue") });
+  t.vault.allow.base = true;
+  t.vault.bases.set("Privé/Journal.base", "views:\n  - type: table\n    name: Tous\n");
+  const base = await t.server.write("bases_config_patch", { path: "Privé/Journal.base", operations: [{ op: "set_view_key", view: "Tous", key: "limit", value: 5 }] });
+  assert.equal(base.outcome, "committed", JSON.stringify(base));
   const open = await t.server.write("obsidian_text_patch", { path: "Notes/Ouverte.md", ...patch("un", "deux") });
   const planned = await t.plan(closed.planRef);
   // This batch only cites a note of the folder: its path is in what the plan announces.

@@ -33,6 +33,10 @@ function pathsOf(...sources: unknown[]): string[] {
   const keys = /^(?:path|file|filePath|targetPath|targetIdentifier|sourcePath|destinationPath|base_id|affectedPaths)$/u;
   const visit = (value: unknown, depth: number): void => {
     if (!value || typeof value !== "object" || depth > 4 || found.size >= 50) return;
+    // A receipt on a Base or a Canvas names its file here only: the apply was given a planRef, not a path.
+    const { kind, logicalRef } = value as { kind?: unknown; logicalRef?: unknown };
+    const target = typeof kind === "string" && kind.startsWith("vault-") && typeof logicalRef === "string" ? normalizeVaultPath(logicalRef) : undefined;
+    if (target) found.add(target);
     for (const [key, item] of Object.entries(value)) {
       if (keys.test(key)) for (const one of Array.isArray(item) ? item : [item]) {
         const normalized = typeof one === "string" ? normalizeVaultPath(one) : undefined;
