@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { renameSync } from "node:fs";
 import { createServer } from "node:http";
@@ -100,6 +101,7 @@ const { processObsidianGlobalSearch, ObsidianGlobalSearchInputSchemaShape } =
 const { VaultCacheService } = await import("../dist/services/obsidianRestAPI/vaultCache/service.js");
 const { scanOpenVaultFolder } = await import("../dist/services/vaultFolderScan.js");
 const { searchHeadless } = await import("../dist/services/headlessVaultSearch.js");
+const { config } = await import("../dist/config/index.js");
 const { z } = await import("zod/v3");
 const schema = z.object(ObsidianGlobalSearchInputSchemaShape);
 const api = new ObsidianRestApiService();
@@ -113,7 +115,7 @@ async function search(params, { budgetMs, signal } = {}) {
 const paths = ({ result }) => result.results.map((note) => note.path).sort();
 
 beforeEach(async () => {
-  mounted = vault;
+  mounted = config.obsidianVaultPath = vault;
   bridge = true;
   for (const folder of [vault, other]) {
     await Promise.all((await readdir(folder)).map((name) => rm(path.join(folder, name), { recursive: true, force: true })));
@@ -244,6 +246,41 @@ test("a vault with a linked folder is searched through Obsidian", async () => {
   await write("Liée.md", "zyglomètre", other);
   await symlink(other, path.join(vault, "Lien"), "junction");
   assert.equal((await search({ query: "zyglomètre" })).usedObsidian, true);
+});
+
+test("a vault reached through a link or a Windows short name is searched through Obsidian, with the same answer", async () => {
+  await write("Note.md", "zyglomètre");
+  const link = path.join(root, "lien"), parent = path.join(root, "parent");
+  await symlink(vault, link, "junction");
+  await symlink(root, parent, "junction");
+  const places = [link, path.join(parent, "vault")];
+  if (process.platform === "win32") {
+    const short = execFileSync("cmd.exe", ["/d", "/c", `for %I in ("${vault}") do @echo %~sI`], { encoding: "utf8", windowsVerbatimArguments: true }).trim();
+    if (short.toLowerCase() !== vault.toLowerCase()) places.push(short); // Short names can be turned off for a disk.
+  }
+  const expected = await search({ query: "zyglomètre" });
+  assert.equal(expected.usedObsidian, false);
+  for (const place of places) {
+    config.obsidianVaultPath = place;
+    const found = await search({ query: "zyglomètre" });
+    assert.equal(found.usedObsidian, true, place);
+    assert.deepEqual(found.result, expected.result, place);
+  }
+});
+
+test("a vault in Documents, or in the iCloud folder of Obsidian, is read from its folder", async (t) => {
+  // The folders of the account on the Mac of the CI, and the same names under the folder of this test elsewhere.
+  const home = process.platform === "darwin" && process.env.CI ? os.homedir() : path.join(root, "home");
+  for (const place of ["Documents", "Library/Mobile Documents/iCloud~md~obsidian/Documents"]) {
+    const folder = path.join(home, place, `Mes notes ${process.pid}`);
+    const created = await mkdir(folder, { recursive: true });
+    t.after(() => rm(created, { recursive: true, force: true }));
+    await write("Accentuée.md", "zyglomètre", folder);
+    mounted = config.obsidianVaultPath = folder;
+    const found = await search({ query: "zyglomètre" });
+    assert.equal(found.usedObsidian, false, place);
+    assert.deepEqual(paths(found), ["Accentuée.md"], place);
+  }
 });
 
 test("above a thousand notes the folder gives every result, and a search through Obsidian still says it is partial", async () => {

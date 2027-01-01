@@ -374,10 +374,17 @@ const parts = {
       for (const filePath of [
         "JOURNAL INTIME/zorglub.md", "Journal intime\\Zorglub.md", "Notes/../Journal intime/Zorglub.md", "./Journal intime/Zorglub.md",
         "/Journal intime/Zorglub.md", "Journal intime./Zorglub.md", "Journal intime /Zorglub.md", "Journal\u00a0intime/Zorglub.md",
-        "Journal intime//Zorglub.md", "Journal intime\u200b/Zorglub.md", "Raccourci/Zorglub.md", "raccourci/Zorglub.md",
+        "Journal intime//Zorglub.md", "Journal intime\u200b/Zorglub.md", "Raccourci/Zorglub.md",
         `${NESTED.normalize("NFD")}/Zorglub dossier.md`, "clients/SANTÉ/Zorglub dossier.md",
       ]) await refused("obsidian_read_note", { filePath });
-      for (const dirPath of ["Raccourci", "RACCOURCI/", "Raccourci/Nouveau"]) await refused("obsidian_list_notes", { dirPath });
+      for (const dirPath of ["Raccourci", "Raccourci/Nouveau"]) await refused("obsidian_list_notes", { dirPath });
+      // The link in other letters: the same folder on Windows and macOS. Where the disk tells them apart, a name that exists nowhere.
+      for (const [tool, key, link, rest] of [["obsidian_read_note", "filePath", "raccourci", "/Zorglub.md"], ["obsidian_list_notes", "dirPath", "RACCOURCI", "/"]]) {
+        if (existsSync(path.join(vault, link))) { await refused(tool, { [key]: link + rest }); continue; }
+        const said = async (folder) => (await server.call(tool, { [key]: folder + rest })).raw.replaceAll(folder, "?").replace(/[0-9a-f]{8}-[0-9a-f-]{27}/gu, "");
+        assert.equal(await said(link), await said("nulle part"), `${tool} ${link}`);
+        assert.deepEqual(leaks(await said(link)), []);
+      }
       await refused("bases_get_schema", { base_id: "Journal%20intime/Zorglub.base" });
       await refused("bases_get_schema", { base_id: "Journal%2520intime/Zorglub.base" });
       // The refusal is the same for a note that exists and for one that does not.

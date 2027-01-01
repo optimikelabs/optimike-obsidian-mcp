@@ -2,7 +2,7 @@
 // filters anything: every route answers with the secret notes when the real
 // application would. What the MCP lets through is therefore the MCP's doing.
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import http from "node:http";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -49,7 +49,8 @@ export function createVault({ link = true, secret = true } = {}) {
   // The server only accepts a log directory inside the checkout.
   mkdirSync(path.join(process.cwd(), ".tmp"), { recursive: true });
   const logs = mkdtempSync(path.join(process.cwd(), ".tmp", "denied-logs-"));
-  const root = mkdtempSync(path.join(os.tmpdir(), "optimike-denied-"));
+  // The real path: the folder is read directly only at a path without a link (`/var` on macOS) or a Windows short name.
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "optimike-denied-")));
   const vault = path.join(root, "vault");
   for (const [name, text] of Object.entries(FILES)) {
     const file = path.join(vault, name);

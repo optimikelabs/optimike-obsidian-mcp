@@ -1,4 +1,4 @@
-# The only jobs on macOS: the installer, closed folders, undo, moves, and how a stdio process starts and stops.
+# The only jobs on macOS: the installer, closed folders, search, undo, moves, and how a stdio process starts and stops.
 # Not a required check. Every suite of a part runs even when one before it failed, and any failure fails the part.
 name: macOS
 
@@ -48,6 +48,8 @@ jobs:
         run: npm run test:setup
       - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'setup-and-closed-folders' }}
         run: npm run test:denied-folders
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'setup-and-closed-folders' }}
+        run: node --test scripts/test-open-vault-search.mjs
       - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'undo-and-moves' }}
         run: node scripts/test-undo-capture.mjs
       - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'undo-and-moves' }}

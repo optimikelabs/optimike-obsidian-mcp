@@ -1367,7 +1367,9 @@ sections["closed-damaged"] = async () => {
   assert.equal(next.store.earlierLost, false, "until every change of that time is too old anyway");
   next.close();
 
-  // Another server holds the file. Windows refuses to erase it: the hourly purge does it later.
+  // Another server holds the file. Today again: one past its time would leave at once, where an open file can be erased.
+  now = Date.now();
+  // Windows refuses to erase it: the hourly purge does it later.
   const held = make("held"), holder = new DatabaseSync(held, { readOnly: true });
   const waiting = new UndoRecorder(held, options, denied, true);
   if (process.platform === "win32") assert.ok(left(held).includes(""), "held");

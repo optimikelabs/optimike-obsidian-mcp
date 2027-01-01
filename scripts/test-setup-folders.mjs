@@ -2,6 +2,7 @@
  * Folders closed to the AI by the installer, against a stand-in for Obsidian: closing is immediate,
  * opening again needs an answer there, and no update, rollback or removal opens one.
  */
+import { isolatedStateDirectory } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -250,6 +251,9 @@ async function withSessions(t, folders, work) {
       return async (name, args = {}) => { const answer = await client.callTool({ name, arguments: args }); return answer.isError ? answer.content[0].text : ""; };
     };
     await work({ ...pc, cli, session });
+    // The real servers kept their journals on this computer of the test, and nowhere else.
+    assert.ok(fs.readdirSync(path.join(env.LOCALAPPDATA, NAME)).some((name) => name.endsWith(".sqlite")), "journals beside the installation");
+    assert.equal(fs.existsSync(path.join(isolatedStateDirectory, NAME)), false, "none where this process keeps its own state");
   } finally { await leave(); }
 }
 
