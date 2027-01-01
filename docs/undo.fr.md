@@ -53,6 +53,8 @@ Un aperçu refusé n’écrit rien.
 | `undo_requires_obsidian` | Obsidian ne répond pas. La liste marche quand même. |
 | `undo_bridge_update_required` | Rendre une note supprimée demande un Atomic Write Bridge plus récent. |
 
+L’annulation d’un déplacement a deux autres refus : `move_neighborhood_limit` (plus de 16 fichiers citent la note déplacée) et `denied_folder` (l’un d’eux est dans un dossier fermé). Le plan du déplacement prévient du premier avec `undo_will_be_refused`, quand des liens demandent déjà le nouveau nom. Il ne dit rien du second, connu seulement au moment d’annuler.
+
 Annuler d’abord le changement le plus récent. Si une note qui cite la note déplacée a été corrigée après le déplacement, annuler le déplacement en premier fonctionne, mais cette correction ne peut plus être annulée ensuite (`undo_note_changed`) : rien n’est écrasé.
 
 Si un lien vers une note qui retourne à sa place est écrit après l’aperçu, dans un fichier que l’aperçu ne donnait pas, l’annulation s’arrête à cette note avec `move_unannounced_file`. `blockingPath` nomme le fichier, qui n’est pas touché. Si aucune étape n’est faite, refaire l’aperçu avec un nouvel `idempotencyKey`. Si des étapes sont faites, annuler cette annulation, puis refaire l’aperçu de la première ; ou retirer le lien et rappeler `obsidian_undo_apply`.

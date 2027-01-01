@@ -149,7 +149,8 @@ export class NoteMoveBatch {
     if (refused.size) throw new MoveBatchRefusal([...refused.values()].sort((a, b) => a.index - b.index));
 
     const steps = order.map((index): Step => ({ type: "move", from: moves[index].sourcePath, to: moves[index].destinationPath, maskedSha256: seals.get(index)!, affects: affected.get(index)! }));
-    return { ...this.worded(this.runner.seal("moves", key, steps)), foldersToCreate: unique(folders), affectedPaths: unique(order.flatMap((index) => [...affected.get(index)!, moves[index].destinationPath])) };
+    return { ...this.worded(this.runner.seal("moves", key, steps)), foldersToCreate: unique(folders), affectedPaths: unique(order.flatMap((index) => [...affected.get(index)!, moves[index].destinationPath])),
+      ...(this.undo ? names.warnings(true) : {}) };
   }
 
   async apply(planRef: string, key: string) {

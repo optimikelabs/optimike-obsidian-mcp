@@ -816,6 +816,30 @@ sections.waiting = async () => {
   const many = Object.fromEntries([...Array(17).keys()].map((i) => [`W${i}.md`, "[[N]]\n"]));
   start("[[N]]", many);
   await t.refused((await move("N.md")).planRef, "move_neighborhood_limit");
+  // The plan of a move says so beforehand: when the undo will be refused, for the same reason, and only then.
+  const waiting = (count, text = "[[N]]\n") => Object.fromEntries([...Array(count).keys()].map((i) => [`W${i}.md`, text]));
+  for (const [by, notes, moves, told] of [
+    ["16 wait", waiting(16), [["a.md", "N.md"]], []],
+    ["17 wait", waiting(17), [["a.md", "N.md"]], ["a.md"]],
+    ["1 cites, 16 wait", { ...waiting(16), "Cite.md": "[[a]]\n" }, [["a.md", "N.md"]], ["a.md"]],
+    ["16 do both", waiting(16, "[[a]] [[N]]\n"), [["a.md", "N.md"]], []],
+    ["17 wait for another name", waiting(17, "[[M]]\n"), [["a.md", "N.md"]], []],
+    ["a batch, 17 wait for one", waiting(17), [["b.md", "D/b.md"], ["a.md", "N.md"]], ["a.md"]],
+    ["a batch, 16 wait for one", waiting(16), [["b.md", "D/b.md"], ["a.md", "N.md"]], []],
+    ["a batch, two take the name 16 wait for", waiting(16), [["a.md", "D/N.md"], ["b.md", "E/N.md"]], []],
+  ]) {
+    t.reset({ "a.md": "a\n", "b.md": "b\n", ...notes }, ["D", "E"]);
+    const lines = moves.map(([sourcePath, destinationPath]) => ({ sourcePath, destinationPath })), idempotencyKey = randomUUID();
+    const input = { ...(lines.length > 1 ? { moves: lines } : lines[0]), idempotencyKey };
+    const plan = await t.server.call("obsidian_note_move_plan", input);
+    assert.deepEqual((plan.warnings ?? []).map(({ code, reasonCode, paths }) => [code, reasonCode, paths]), told.length ? [["undo_will_be_refused", "move_neighborhood_limit", told]] : [], `${by}: ${JSON.stringify(plan)}`);
+    if (told.length) assert.deepEqual((await t.server.call("obsidian_note_move_plan", input)).warnings, plan.warnings, `${by}: said again`);
+    const done = await t.server.call("obsidian_note_move_apply", { planRef: plan.planRef, idempotencyKey });
+    assert.ok(done.outcome === "committed" || done.state === "done", `${by}: ${JSON.stringify(done)}`);
+    if (told.length) await t.refused(plan.planRef, "move_neighborhood_limit");
+    else assert.equal((await t.undo(plan.planRef)).state, "done", by);
+  }
+
   const route = t.vault.route;
   for (const cut of ["/notes/read", "/native-note-move/waiting"]) {
     start("[[N]]");
@@ -1574,6 +1598,18 @@ sections["closed-waiting"] = async () => {
   const twice = await t.server.call("obsidian_note_move_plan", { ...batch(["Notes/A.md", "Notes/X/N.md"], ["Notes/B.md", "Notes/Y/N.md"]), idempotencyKey: randomUUID() });
   assert.deepEqual([twice.error?.details?.reasonCode, twice.error?.details?.items?.map((item) => [item.index, item.reasonCode])], ["move_batch_refused", [[1, "denied_folder"]]], JSON.stringify(twice));
   t.silent(twice, "batch");
+  // A plan moves nothing, so it must not tell that a closed note has a link to the name it is asked about: the same answer, whole, with and without that note.
+  for (const seen of [0, 16, 17]) for (const input of [{ sourcePath: "Notes/A.md", destinationPath: "Notes/N.md" }, batch(["Notes/B.md", "Notes/X/B.md"], ["Notes/A.md", "Notes/N.md"])]) {
+    const open = { "Notes/A.md": "a\n", "Notes/B.md": "b\n", ...Object.fromEntries([...Array(seen).keys()].map((i) => [`Notes/W${i}.md`, "[[N]]\n"])) }, answers = [];
+    for (const text of ["intime [[N]]\n", "intime\n", undefined]) {
+      t.reset({ ...open, ...(text ? { "Privé/Journal.md": text } : {}) }, ["Notes", "Notes/X", "Notes/Y", "Privé"]);
+      const view = await t.server.call("obsidian_note_move_plan", { ...input, idempotencyKey: randomUUID() });
+      assert.deepEqual([view.isError, view.warnings?.map((item) => item.reasonCode)], [false, seen > 16 ? ["move_neighborhood_limit"] : undefined], JSON.stringify(view));
+      answers.push(JSON.stringify(view).replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[\d:.]+Z/gu, "*").replace(/("(?:admittedAt|updatedAt|createdAt|expiresAt)":)\d+/gu, "$1*"));
+    }
+    assert.deepEqual(answers.slice(1), [answers[0], answers[0]], `${seen} open notes`);
+  }
+  t.reset(notes, ["Notes", "Notes/X", "Notes/Y", "Privé"]);
   const single = await t.server.write("obsidian_note_move", { sourcePath: "Notes/A.md", destinationPath: "Notes/N.md" });
   assert.equal(single.outcome, "committed");
   t.silent(single, "one move");

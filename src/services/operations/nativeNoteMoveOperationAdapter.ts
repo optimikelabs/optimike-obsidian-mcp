@@ -13,6 +13,7 @@ import {
   type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
 import { effectFenceEpoch } from "./obsidianNoteReplaceOperationAdapter.js";
+import { NamesTaken, type MoveWarning } from "./namesTaken.js";
 import { CONTENT_CHANGED, undoCaptureRefusal, type UndoCapture } from "./undoRecorder.js";
 
 const KIND = "obsidian.note.move";
@@ -113,7 +114,7 @@ export class NativeNoteMoveOperationAdapter {
     const internalKey = key(input.idempotencyKey);
     const identity = nativeDigest(paths);
     const existing = this.lookup(internalKey, identity);
-    if (existing) return this.receipt(existing);
+    if (existing) return this.planned(existing);
     this.authorize("plan", paths.sourcePath);
     let observed: NativeMovePreflight;
     try {
@@ -121,7 +122,7 @@ export class NativeNoteMoveOperationAdapter {
       if (observed.sourcePath !== paths.sourcePath || observed.destinationPath !== paths.destinationPath) bad("native_move_target_mismatch");
     } catch (error) {
       const winner = this.lookup(internalKey, identity);
-      if (winner) return this.receipt(winner);
+      if (winner) return this.planned(winner);
       // Both paths passed the same check here: a Bridge that rejects one speaks of a file citing the note.
       const named = nativeMoveBridgeRefusal(error);
       const refusal = named === NATIVE_MOVE_REFUSALS.invalid_note_path ? NATIVE_MOVE_REFUSALS.citing_file_unsupported : named;
@@ -134,7 +135,7 @@ export class NativeNoteMoveOperationAdapter {
       throw error;
     }
     const winner = this.lookup(internalKey, identity);
-    if (winner) return this.receipt(winner);
+    if (winner) return this.planned(winner);
     this.authorize("plan", paths.sourcePath);
     const sourceHash = observed.notes.find(note => note.path === paths.sourcePath)!.sha256;
     const row = this.journal.create({
@@ -147,7 +148,14 @@ export class NativeNoteMoveOperationAdapter {
       projection: { contractVersion: 1, kind: KIND, publicIdempotencyKey: input.idempotencyKey,
         intentDigest: identity, proof: { preflight: observed } },
     });
-    return this.receipt(row);
+    return this.planned(row);
+  }
+  /** What the plan shows: its receipt, and whether the move could be taken back. Without an answer about that, nothing is said. */
+  private async planned(row: ObsidianNoteReplacePlan): Promise<ReturnType<NativeNoteMoveOperationAdapter["receipt"]> & { warnings?: MoveWarning[] }> {
+    const receipt = this.receipt(row), sealed = this.sealed(row), names = new NamesTaken();
+    if (!this.undo?.enabled || row.status !== "planned") return receipt;
+    try { await names.affectedBy(this.backend, sealed, sealed.destinationPath); } catch { return receipt; }
+    return { ...receipt, ...names.warnings() };
   }
   private observation(value: unknown, row: ObsidianNoteReplacePlan): NativeMoveObservation {
     const result = Observation.safeParse(value);
