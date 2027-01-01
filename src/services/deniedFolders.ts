@@ -148,6 +148,11 @@ export class DeniedFolders {
     this.vaultKey = this.active ? foldPath(realpathSync.native(vault)) : [];
   }
 
+  /** For the installer, which the owner runs: a tool never gives them. */
+  get names(): string[] {
+    return this.denied.map(({ folder }) => folder);
+  }
+
   /** What a shared server tells its stdio proxies: enough to compare two settings, no name. */
   get statement(): { folders: string; vault: string } | undefined {
     return this.active ? { folders: digest(this.denied.map(({ key }) => key.join("/")).sort()), vault: digest(this.vaultKey) } : undefined;
@@ -335,17 +340,25 @@ export class DeniedFolders {
   }
 }
 
-let current = new DeniedFolders("", []);
+/** Two spellings of one folder, as the decision sees them. */
+export const sameDeniedFolder = (left: string, right: string): boolean => foldPath(left).join("/") === foldPath(right).join("/");
 
-/** Called once by the configuration module, before anything can read the vault. */
-export function configureDeniedFolders(value: string | undefined, vault: string | undefined): DeniedFolders {
+/** Reads and checks a setting without applying it. */
+export function checkDeniedFolders(value: string | undefined, vault: string | undefined): DeniedFolders {
   const folders = parseFolders(value);
   if (folders.length > 0 && (!vault || !existsSync(vault)))
     invalid("OBSIDIAN_VAULT must also give the vault folder, so that the names can be checked.");
   const next = new DeniedFolders(vault ?? "", folders);
   if (next.active) next.assertUnambiguous(value!);
   next.assertConfigured();
-  return current = next;
+  return next;
+}
+
+let current = new DeniedFolders("", []);
+
+/** Called once by the configuration module, before anything can read the vault. */
+export function configureDeniedFolders(value: string | undefined, vault: string | undefined): DeniedFolders {
+  return current = checkDeniedFolders(value, vault);
 }
 
 export const deniedFolders = (): DeniedFolders => current;

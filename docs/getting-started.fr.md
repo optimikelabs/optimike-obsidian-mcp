@@ -43,6 +43,8 @@ y écrive. Il vous reste au plus trois gestes :
 | Mettre à jour serveur et extensions | `npx -y optimike-obsidian-mcp@latest update`              |
 | Revenir à la version précédente    | `npx -y optimike-obsidian-mcp@latest rollback`             |
 | Demander, ou interdire, l’écriture | `npx -y optimike-obsidian-mcp@latest setup --writes on` (ou `off`) |
+| Fermer un dossier à l’IA           | `npx -y optimike-obsidian-mcp@latest setup --denied-folders "Journal"` |
+| Le rouvrir                         | `npx -y optimike-obsidian-mcp@latest setup --reopen-folders "Journal"` |
 | Retirer ce qui a été installé      | `npx -y optimike-obsidian-mcp@latest uninstall`            |
 
 Bon à savoir :
@@ -59,6 +61,13 @@ Bon à savoir :
   Obsidian l’autorise. Déplacer garde son propre réglage, coupé au départ, dans ceux
   d’Optimike Atomic Write Bridge. Cette installation ne supprime pas vos notes ;
   [ce que cela protège, et ce que cela ne protège pas](../SECURITY.fr.md#installateur-et-autorisation-décrire).
+- Nommez les dossiers à fermer : les outils de ce serveur n’en montrent pas les notes à l’IA
+  et n’y écrivent pas. Elle peut encore vérifier un titre ou un lien qu’elle devine, ou lire
+  ces notes par un autre accès à votre disque. Répétez `--denied-folders` pour chaque dossier.
+  Fermer est immédiat ; seul votre clic dans Obsidian rouvre un dossier. Les mises à jour les
+  gardent fermés. Pendant ce temps, les Bases ne s’interrogent pas, et la recherche est un peu
+  plus lente (environ 1 s au lieu de 0,7 s sur 10 000 notes d’essai).
+  [En savoir plus sur les dossiers fermés](denied-folders.fr.md).
 - Avec plusieurs coffres, donnez le chemin complet du coffre plutôt que son numéro.
 - Avec nvm ou un autre gestionnaire de versions de Node.js, relancez `setup` avant de
   supprimer la version utilisée aujourd’hui : les applications d’IA démarrent le serveur

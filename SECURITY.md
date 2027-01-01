@@ -275,6 +275,10 @@ Closing the window is a refusal.
 - **Limits of `guarded` that `full` does not have:** 100,000 characters per write and 25
   operations per batch. The limits of the tools themselves stay, 5 MiB per note among them.
   An installation in `readonly` or `guarded` stays in that mode after an update.
+- **Closed folders open only with a click.** `--denied-folders` closes a folder at once.
+  `--reopen-folders` only asks: a window names the folders, and its answer allows nothing else,
+  writing included. A rollback to a version that ignores the closed folders is refused. The list
+  is kept in clear outside the vault; a program with access to the disk can change it.
 - **Switches that are already on are not an answer.** In a copied or synced vault, or one
   set by hand, `--writes on` asks all the same, and a refusal leaves the switches as they
   were and the server in `readonly`.

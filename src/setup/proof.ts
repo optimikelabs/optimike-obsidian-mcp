@@ -4,6 +4,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { stopBackend } from "./backend.js";
+import { startingClosedFolders } from "./closedFolders.js";
 import { switchPositions, vaultAllowsWrites, WRITE_BRIDGE } from "./consent.js";
 import { pluginStatus } from "./obsidian.js";
 import { launcherPath } from "./paths.js";
@@ -72,11 +73,17 @@ export async function prove(state: InstallState, writeNote: boolean, seconds = 4
       throw failed("The server did not start.", reason || (error as Error).message);
     }
     type Runtime = { packageVersion?: string; configuration?: { writeMode?: string } } | undefined;
-    const ask = async (): Promise<Runtime> => (await call("obsidian_runtime_status", {})).runtime as Runtime;
+    let closedCount = 0;
+    const ask = async (): Promise<Runtime> => {
+      const status = await call("obsidian_runtime_status", {});
+      closedCount = (status.deniedFolders as { closedFolderCount?: number } | undefined)?.closedFolderCount ?? 0;
+      return status.runtime as Runtime;
+    };
+    const expected = startingClosedFolders(state).length;
     let runtime = await ask();
     // A server that was already starting when the state changed may have taken the port.
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (runtime?.packageVersion === state.current.version && runtime.configuration?.writeMode === state.writeMode) break;
+      if (runtime?.packageVersion === state.current.version && runtime.configuration?.writeMode === state.writeMode && closedCount === expected) break;
       await stopBackend(state.backendPort);
       runtime = await ask();
     }
@@ -86,7 +93,8 @@ export async function prove(state: InstallState, writeNote: boolean, seconds = 4
     if (runtime.configuration?.writeMode !== state.writeMode) {
       throw failed("Unexpected write mode:", `${runtime.configuration?.writeMode} instead of ${state.writeMode}.`);
     }
-    proofs.push(`server ${runtime.packageVersion} answers, write mode ${state.writeMode}`);
+    if (closedCount !== expected) throw failed("The closed folders are not applied:", `the server closes ${closedCount} folder(s) instead of ${expected}.`);
+    proofs.push(`server ${runtime.packageVersion} answers, write mode ${state.writeMode}${expected > 0 ? `, folders closed to the AI: ${expected}` : ""}`);
 
     const listing = JSON.stringify(await call("obsidian_list_notes", { dirPath: "/", recursionDepth: 0, limit: 500 }));
     const onDisk = fs

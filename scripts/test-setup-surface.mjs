@@ -113,7 +113,7 @@ for (const [variable, value] of [
       return next(url, context); } });`);
   const { ai, launcher } = await installed(t, "readonly", { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}`, [variable]: value, OBSIDIAN_DENIED_FOLDERS: "Privé" });
   assert.equal((await ai.callTool({ name: "obsidian_runtime_status", arguments: {} })).isError ?? false, false);
-  for (const name of ["index", "stdio-proxy"]) assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, `${name}.json`), "utf8")), [null, "Privé"], name);
+  for (const name of ["index", "stdio-proxy"]) assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, `${name}.json`), "utf8")), [null, '["Privé"]'], name);
   // Still this computer only, and still closed to a web page opened in its browser.
   const { backendPort } = JSON.parse(fs.readFileSync(path.join(path.dirname(launcher), "install.json"), "utf8"));
   const reached = (host) => new Promise((resolve) => { const socket = net.connect({ host, port: backendPort }, () => { socket.destroy(); resolve(true); }); socket.setTimeout(3000, () => { socket.destroy(); resolve(false); }); socket.on("error", () => resolve(false)); });

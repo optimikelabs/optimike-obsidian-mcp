@@ -4,6 +4,7 @@ import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { chooseBackendPort, portTakenByAnother, SERVER_STILL_RUNNING, stopBackend } from "./backend.js";
 import { CLIENT_NAMES, connectClient, detectClients, disconnectClient, planClient, type ClientTarget } from "./clients.js";
+import { closedFolders, closedFoldersLine, foldersToClose, foldersToOpen, keepClosedFolders, keptClosedFolders, quoted, requireClosedFolders, requireFoldersKept, withoutFolders } from "./closedFolders.js";
 import { askInObsidian, vaultAllowsWrites, whatIsOpen, withdrawWriteRequest, WRITE_BRIDGE, writeBridgeSettings } from "./consent.js";
 import { editFile, readIfPresent, setJson, writeAtomic } from "./files.js";
 import { LOCAL_REST_ID, localRestSettingsFile, pluginDirectory } from "./localRest.js";
@@ -20,6 +21,10 @@ export type SetupOptions = {
   practice?: boolean;
   writes?: "on" | "off";
   clients?: string[];
+  /** Each name is one folder: these are added to the closed ones. */
+  deniedFolders?: string[];
+  /** Obsidian asks the person before one of these opens. */
+  reopenFolders?: string[];
   replace?: boolean;
   dryRun?: boolean;
   waitSeconds: number;
@@ -171,6 +176,26 @@ export async function setup(options: SetupOptions): Promise<number> {
   for (const target of clients) planClient(target, serverCommand(), options.replace === true);
 
   const sameVault = state !== undefined && obsidian.samePath(state.vault, chosen.path);
+  const vaults = state?.vaults ?? [];
+  let record = vaults.find((vault) => obsidian.samePath(vault.path, chosen.path));
+  // A vault unknown to this installation may come from one that was removed.
+  const before = record ? (record.deniedFolders ?? []) : keptClosedFolders(chosen.path);
+  const opening = foldersToOpen(options.reopenFolders ?? [], before);
+  const closing = foldersToClose(chosen.path, options.deniedFolders ?? [], before);
+  const closed = [...before, ...closing];
+  requireClosedFolders(chosen.path, withoutFolders(closed, opening));
+  // Before everything else: what follows may stop and wait for the person.
+  if (closing.length > 0 && !(state && record)) report.ok(`To close from the first start of the server: ${quoted(closing)}`);
+  else if (closing.length > 0) {
+    await report.change(`Close to the AI: ${quoted(closing)}`, async () => {
+      if (!state || !record) return;
+      record.deniedFolders = closed;
+      writeState(state);
+      if (sameVault) await stopBackend(state.backendPort);
+    });
+  }
+  if (options.deniedFolders && record?.writeRequest?.reopen && !report.dryRun) withdrawWriteRequest(record);
+  if (before.length > 0) report.ok(`Already closed to the AI: ${quoted(before)}`);
   const writes = options.writes ?? (sameVault ? undefined : chosen.practice ? "on" : "off");
   // In a real vault this option only asks: the person allows it in Obsidian, once per installation.
   // Switches already on are not their answer: the vault may be copied, synced or set by hand.
@@ -187,9 +212,7 @@ export async function setup(options: SetupOptions): Promise<number> {
   }
 
   report.title("3. Obsidian");
-  const vaults = state?.vaults ?? [];
-  let record = vaults.find((vault) => obsidian.samePath(vault.path, chosen.path));
-  if (!record) vaults.push((record = { path: chosen.path, practice: chosen.practice, enabled: [], created: [] }));
+  if (!record) vaults.push((record = { path: chosen.path, practice: chosen.practice, enabled: [], created: [], ...(closed.length > 0 && { deniedFolders: closed }) }));
   if (chosen.practice && !fs.existsSync(chosen.path)) {
     await report.change(`Create a practice vault with ${Object.keys(PRACTICE_NOTES).length} notes in ${chosen.path}`, () => {
       for (const [name, text] of Object.entries(PRACTICE_NOTES)) writeAtomic(path.join(chosen.path, name), text, 0o644);
@@ -218,6 +241,7 @@ export async function setup(options: SetupOptions): Promise<number> {
   if (state && next && next.backendPort !== state.backendPort) report.note(`Another program uses port ${state.backendPort}: the server moves to ${next.backendPort}.`);
   if (options.writes === "off" && !report.dryRun) withdrawWriteRequest(record);
   if (mustAsk && report.dryRun) await report.change("Ask in a window of Obsidian whether the AI may edit and create notes in this vault; only the user can answer", () => undefined);
+  if (opening.length > 0 && report.dryRun) await report.change(`Ask in a window of Obsidian whether to open to the AI again: ${quoted(opening)}; only the user can answer`, () => undefined);
   if (changes.length === 0) report.ok("Plugins and settings are already in place");
   else {
     await withQuietObsidian(chosen.path, "Changing the plugins of this vault", report, async () => {
@@ -251,6 +275,21 @@ export async function setup(options: SetupOptions): Promise<number> {
 
   report.title("5. Proof");
   await waitForVault(chosen.path, options.waitSeconds, report);
+  let keptClosed = false;
+  if (opening.length > 0) {
+    keptClosed = (await askInObsidian(record, options.waitSeconds, save, opening)) === "refused";
+    if (!keptClosed) record.deniedFolders = withoutFolders(record.deniedFolders ?? [], opening);
+    save();
+    withdrawWriteRequest(record);
+    save();
+    if (keptClosed) {
+      report.note("The user kept these folders closed");
+      requireClosedFolders(chosen.path, closed);
+    } else {
+      report.ok(`The user opened to the AI again: ${quoted(opening)}`);
+      await stopBackend(next.backendPort);
+    }
+  }
   let refused = false;
   if (mustAsk) {
     refused = (await askInObsidian(record, options.waitSeconds, save)) === "refused";
@@ -273,13 +312,15 @@ export async function setup(options: SetupOptions): Promise<number> {
   for (const target of clients) await connectClient(target, server, records, false, report);
   pruneVersions([next.current, ...(next.previous ? [next.previous] : [])]);
   report.result(
-    refused ? "INSTALLED_READ_ONLY" : "INSTALLED",
+    keptClosed ? "FOLDERS_KEPT_CLOSED" : refused ? "INSTALLED_READ_ONLY" : "INSTALLED",
     `Tell the user: ${clients.map((target) => CLIENT_NAMES[target.id]).join(" and ") || "the AI application"} must be restarted once to see the server "${SERVER_NAME}". ` +
       (refused
         ? "Writing was not allowed in Obsidian: the AI can read this vault and cannot change it. Respect this answer: do not ask again, and do not turn writing on another way."
         : next.writeMode === "readonly"
         ? "The AI can read this vault and cannot change it. If the user wants note edits and creation later: npx -y optimike-obsidian-mcp@latest setup --writes on. Obsidian then asks them."
-        : whatIsOpen(chosen.path, next.writeMode)),
+        : whatIsOpen(chosen.path, next.writeMode)) +
+      closedFoldersLine(closedFolders(next)) +
+      (keptClosed ? " The user chose to keep them closed: respect this answer, do not ask again." : ""),
   );
   return EXIT.done;
 }
@@ -348,6 +389,7 @@ export async function update(options: SetupOptions): Promise<number> {
   const report = new Reporter(options.dryRun === true);
   let state = await onFreePort(requireState(), report);
   if (state.pendingUpdate) state = await recoverInterruptedUpdate(state, report, options.waitSeconds);
+  requireClosedFolders(state.vault, closedFolders(state));
   const wanted = packageVersion();
   const vaults = state.vaults.filter((vault) => fs.existsSync(vault.path));
   report.title(`Update ${state.current.version} -> ${wanted}`);
@@ -356,7 +398,7 @@ export async function update(options: SetupOptions): Promise<number> {
       await waitForVault(state.vault, options.waitSeconds, report);
       for (const proof of await prove(state, false, options.waitSeconds)) report.ok(proof);
     }
-    report.result("UP_TO_DATE", `Version ${wanted} is already installed, server and plugins.`);
+    report.result("UP_TO_DATE", `Version ${wanted} is already installed, server and plugins.${closedFoldersLine(closedFolders(state))}`);
     return EXIT.done;
   }
   if (report.dryRun) {
@@ -379,7 +421,7 @@ export async function update(options: SetupOptions): Promise<number> {
 
   const outcome = await change(state, next, worked, options.waitSeconds, report);
   if (outcome === "done") {
-    report.result("UPDATED", `Version ${wanted} is running, server and plugins. AI sessions already open pause for a moment, then keep working; restart them to see new tools. The previous version is kept: "rollback" puts it back.`);
+    report.result("UPDATED", `Version ${wanted} is running, server and plugins. AI sessions already open pause for a moment, then keep working; restart them to see new tools. The previous version is kept: "rollback" puts it back.${closedFoldersLine(closedFolders(state))}`);
     return EXIT.done;
   }
   report.result("ROLLED_BACK", `Version ${state.current.version} is back, server and plugins${worked ? ", and works" : ""}. Tell the user the update did not succeed and show them the reason.`);
@@ -429,6 +471,8 @@ export async function rollback(options: SetupOptions): Promise<number> {
   if (!target || !versionIsUsable(target)) {
     throw new SetupStop("NO_PREVIOUS_VERSION", "No previous version is kept on this computer.", "Tell the user. Nothing was changed.");
   }
+  requireFoldersKept(state, target);
+  requireClosedFolders(state.vault, closedFolders(state));
   report.title(state.pendingUpdate ? `Finish going back to ${target.version}` : `Back from ${state.current.version} to ${target.version}`);
   if (report.dryRun) {
     await report.change("Stop the server, put the previous server and plugins back, reload Obsidian once and check", () => undefined);
@@ -445,7 +489,7 @@ export async function rollback(options: SetupOptions): Promise<number> {
       return EXIT.rolledBack;
     }
   }
-  report.result("ROLLED_BACK", `Version ${target.version} is running again.`);
+  report.result("ROLLED_BACK", `Version ${target.version} is running again.${closedFoldersLine(closedFolders(state))}`);
   return EXIT.done;
 }
 
@@ -488,6 +532,7 @@ export async function uninstall(options: SetupOptions): Promise<number> {
   }
   await report.change(`Stop the server and delete ${installRoot()}`, async () => {
     await stopBackend(state.backendPort);
+    if (keepClosedFolders(state.vaults)) report.note("The names of the closed folders are kept: they stay closed if this command connects the vault again.");
     const replaced = path.join(installRoot(), "bridge-backups");
     if (replacedPlugins && fs.existsSync(replaced)) {
       // The only copy of the plugin files a manual installation had.

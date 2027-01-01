@@ -14,6 +14,8 @@ OBSIDIAN_DENIED_FOLDERS=Journal intime, Clients/Santé
 - Redémarrer le serveur après un changement. Il affiche alors `Protection active: 2 folders closed to AI access.`, et `obsidian_runtime_status` dit la même chose : le nombre, jamais les noms.
 - Donner la même valeur à chaque processus qui sert ce coffre : le serveur HTTP partagé, et chaque proxy stdio placé devant. Voir [Un serveur partagé, plusieurs clients](#un-serveur-partagé-plusieurs-clients).
 
+**Installé avec une phrase** (`npx -y optimike-obsidian-mcp@latest`) ? Ne pas écrire cette variable : utiliser `setup --denied-folders "Journal intime"`, une fois par dossier. La commande vérifie chaque nom, donne la même liste à toutes les applications d’IA et la garde après une mise à jour. Un `OBSIDIAN_DENIED_FOLDERS` trouvé dans les réglages d’une application ne fait qu’ajouter des dossiers, et les applications risquent alors de ne plus s’accorder. Pour rouvrir un dossier : `setup --reopen-folders "Journal intime"`, puis votre clic dans Obsidian. Les noms sont gardés en clair sur cet ordinateur, hors du coffre.
+
 Sans ce réglage, rien ne change. `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` garde son sens : il écarte le bruit des parcours, et ne ferme pas une note à une lecture ou à une écriture directe.
 
 ## Ce que l’IA obtient

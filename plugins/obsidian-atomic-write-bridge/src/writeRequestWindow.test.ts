@@ -54,7 +54,7 @@ function fixture(t: TestContext) {
     notice: (text) => void state.notices.push(text),
     text: (english) => english,
   });
-  const ask = (id = "one", askedAt = Date.now(), place = vault) => fs.writeFileSync(file, writeRequest(id, place, askedAt));
+  const ask = (id = "one", askedAt = Date.now(), place = vault, reopen?: string[]) => fs.writeFileSync(file, writeRequest(id, place, askedAt, undefined, reopen));
   const button = (text: string) => windows.at(-1).contentEl.children.at(-1).children.find((child: any) => child.text === text);
   const settled = () => new Promise((resolve) => setImmediate(resolve));
   const left = () => readWriteRequest(file, vault);
@@ -202,6 +202,41 @@ for (const [moves, says, never] of [
     assert.deepEqual([state.moves, state.allowed], [moves, 0], "nothing is turned off for the person");
   });
 }
+
+test("opening folders again: the window names them, and a click opens these folders only, never writing", async (t) => {
+  for (const [choice, expected] of [["Allow", "allowed"], ["Keep closed", "refused"], ["", "refused"]]) {
+    const { vault, windows, state, requests, ask, button, settled, left } = fixture(t);
+    ask("one", Date.now(), vault, ["Journal intime", "Clients/Santé"]);
+    requests.review();
+    const text = [windows[0].titleEl, ...windows[0].contentEl.children].map((child: any) => child.text).join(" ");
+    assert.match(text, /^Open these folders to your AI again\? .*• Journal intime • Clients\/Santé/u);
+    assert.doesNotMatch(text, /write in this vault/u);
+    if (choice) button(choice).click();
+    else windows[0].close();
+    await settled();
+    assert.deepEqual([state.allowed, left()], [0, { id: "one", answer: expected, reopen: ["Journal intime", "Clients/Santé"] }], choice);
+  }
+});
+
+test("another question closes the old window without answering, and a click answers only the text on screen", async (t) => {
+  const { vault, windows, state, requests, ask, button, settled, left } = fixture(t);
+  ask();
+  requests.review();
+  ask("two", Date.now(), vault, ["Journal intime"]);
+  requests.review();
+  await settled();
+  assert.deepEqual([windows.length, windows[0].isOpen, windows[1].isOpen, left()], [2, false, true, { id: "two", reopen: ["Journal intime"] }]);
+  // The same number, another folder, and the window is not refreshed yet.
+  ask("two", Date.now(), vault, ["Clients"]);
+  button("Allow").click();
+  await settled();
+  assert.deepEqual([state.allowed, state.notices.length, left()], [0, 1, { id: "two", reopen: ["Clients"] }]);
+  ask("three");
+  requests.review();
+  button("Allow").click();
+  await settled();
+  assert.deepEqual([state.allowed, left()], [1, { id: "three", answer: "allowed" }]);
+});
 
 test("a drive that refuses the real path of the vault does not break the list of commands", (t) => {
   const { vault } = fixture(t);

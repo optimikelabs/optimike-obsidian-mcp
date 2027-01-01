@@ -5,6 +5,7 @@
  */
 import path from "node:path";
 import { compileToolProfileNames } from "../mcp-server/toolProfiles.js";
+import { startingClosedFolders } from "./closedFolders.js";
 import { sha256 } from "./files.js";
 import { readLocalRest } from "./localRest.js";
 import { installRoot, serverEntryPath } from "./paths.js";
@@ -31,8 +32,11 @@ export function serverEnvironment(state: InstallState): Record<string, string> {
     );
   }
   const root = installRoot();
+  const closed = startingClosedFolders(state);
   return {
     OBSIDIAN_VAULT: state.vault,
+    // Always set, and as a list: a comma may belong to a name.
+    OBSIDIAN_DENIED_FOLDERS: closed.length > 0 ? JSON.stringify(closed) : "",
     OBSIDIAN_RUNTIME_MODE: "live",
     OBSIDIAN_BASE_URL: `http://127.0.0.1:${rest.port}`,
     OBSIDIAN_API_KEY: rest.key,
@@ -60,7 +64,7 @@ function enter(state: InstallState): void {
   // Logs belong to the running version; a LOGS_DIR meant for another program stops the server.
   delete process.env.LOGS_DIR;
   // Meant for another server too: the relay has no token to give, so each of these only stops this one,
-  // which answers on 127.0.0.1 alone. Other inherited settings stay: some of them close folders.
+  // which answers on 127.0.0.1 alone. Other inherited settings stay.
   for (const name of ANOTHER_SERVER) delete process.env[name];
   Object.assign(process.env, serverEnvironment(state));
   // The server reads a .env file from its working directory: never the user's project.

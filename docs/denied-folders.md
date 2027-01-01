@@ -14,6 +14,8 @@ OBSIDIAN_DENIED_FOLDERS=Diary, Clients/Health
 - Restart the server after a change. It then prints `Protection active: 2 folders closed to AI access.`, and `obsidian_runtime_status` says the same: the number, never the names.
 - Set the same value on every process that serves this vault: the shared HTTP server, and each stdio proxy in front of it. See [One shared server, several clients](#one-shared-server-several-clients).
 
+**Installed with one sentence** (`npx -y optimike-obsidian-mcp@latest`)? Do not write this variable: use `setup --denied-folders "Diary"`, once per folder. The command checks each name, gives the same list to every AI application, and keeps it after an update. `OBSIDIAN_DENIED_FOLDERS` found in the settings of an application only adds folders, and then the applications may no longer agree. To open a folder again: `setup --reopen-folders "Diary"`, then your click in Obsidian. The names are kept in clear on this computer, outside the vault.
+
 Without the setting, nothing changes. `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` keeps its meaning: it keeps noise out of the scans, and it does not close a note to a direct read or write.
 
 ## What an AI gets

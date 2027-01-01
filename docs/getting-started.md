@@ -38,6 +38,8 @@ to write there. You have up to three things to do yourself:
 | Update the server and plugins   | `npx -y optimike-obsidian-mcp@latest update`               |
 | Go back to the previous version | `npx -y optimike-obsidian-mcp@latest rollback`             |
 | Ask to write, or forbid it      | `npx -y optimike-obsidian-mcp@latest setup --writes on` (or `off`) |
+| Close a folder to the AI        | `npx -y optimike-obsidian-mcp@latest setup --denied-folders "Diary"` |
+| Open it again                   | `npx -y optimike-obsidian-mcp@latest setup --reopen-folders "Diary"` |
 | Remove what was installed       | `npx -y optimike-obsidian-mcp@latest uninstall`            |
 
 Good to know:
@@ -52,6 +54,12 @@ Good to know:
 - Writing means creating and editing notes. Only your click in Obsidian
   allows it. Moving keeps its own setting, off at first, in the settings of Optimike Atomic
   Write Bridge. This installation does not delete your notes; [what this protects, and what it does not](../SECURITY.md#installer-and-permission-to-write).
+- Name the folders to close: the tools of this server do not show their notes to the AI and do
+  not write in them. It can still check a title or a link that it guesses, or read these notes
+  through another access to your disk. Repeat `--denied-folders` for each folder. Closing is
+  immediate; only your click in Obsidian opens a folder again. Updates keep them closed.
+  Meanwhile Bases cannot be queried, and search is a little slower (about 1 s instead of
+  0.7 s on 10,000 trial notes). [More about closed folders](denied-folders.md).
 - With several vaults, give the full path of the vault rather than its number.
 - With nvm or another Node.js version manager, run `setup` again before you delete the
   Node.js version used today: the AI applications start the server with it.

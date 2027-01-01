@@ -16,8 +16,10 @@ export type VaultRecord = {
   localRestBefore?: Record<string, unknown>;
   /** Write switches of the plugin before the first change; null means absent. */
   writesBefore?: Record<string, unknown>;
-  /** The question Obsidian is showing, or has just had answered. */
-  writeRequest?: { id: string; askedAt: number };
+  /** The question Obsidian is showing, or has just had answered: to write, or to open these folders again. */
+  writeRequest?: { id: string; askedAt: number; reopen?: string[] };
+  /** Folders closed to the AI, from the root of the vault. Only an answer in Obsidian removes one. */
+  deniedFolders?: string[];
 };
 
 export type ClientRecord = { id: string; file: string; replacedFrom?: string; addedFile?: boolean; addedSection?: boolean };

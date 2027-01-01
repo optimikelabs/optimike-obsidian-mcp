@@ -283,6 +283,11 @@ pour la réponse à sa propre demande. Fermer la fenêtre vaut refus.
 - **Limites de `guarded` que `full` n’a pas :** 100 000 caractères par écriture et 25
   opérations par lot. Les limites propres aux outils restent, dont 5 Mio par note. Une
   installation en `readonly` ou en `guarded` garde ce mode après une mise à jour.
+- **Un dossier fermé ne se rouvre que par un clic.** `--denied-folders` ferme un dossier tout de
+  suite. `--reopen-folders` ne fait que demander : une fenêtre nomme les dossiers, et sa réponse
+  n’autorise rien d’autre, pas même l’écriture. Revenir à une version qui ignore les dossiers
+  fermés est refusé. La liste est gardée en clair hors du coffre ; un programme qui a accès au
+  disque peut la changer.
 - **Des réglages déjà activés ne sont pas une réponse.** Dans un coffre copié, synchronisé
   ou réglé à la main, `--writes on` pose quand même la question, et un refus laisse les
   réglages tels qu’ils étaient et le serveur en `readonly`.

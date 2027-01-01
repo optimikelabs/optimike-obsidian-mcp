@@ -80,6 +80,7 @@ setup/backend.ts
 setup/backendRecord.ts
 setup/cli.ts
 setup/clients.ts
+setup/closedFolders.ts
 setup/consent.ts
 setup/files.ts
 setup/lock.ts

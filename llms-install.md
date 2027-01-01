@@ -62,7 +62,13 @@ Then ask the user, in one message and in their language:
    With a yes, Obsidian asks them to confirm in a window, and the AI can then create and
    edit notes. Moving notes keeps its own setting in Obsidian, off at first. This
    installation does not delete their notes.
-3. **If Obsidian is open, may they quit it** when you say so? It is reopened for them.
+3. **Are there folders the AI must not see?** A diary, health notes, client files. Take the
+   exact names. Tell them what this does, no more: the tools of this server do not show the
+   notes of these folders to the AI and do not write in them. It can still check a title or a
+   link that it guesses, or read these notes through another access to their disk. While a
+   folder is closed, Bases cannot be queried, and search is a little slower (about 1 s
+   instead of 0.7 s on 10,000 trial notes).
+4. **If Obsidian is open, may they quit it** when you say so? It is reopened for them.
 
 Tell them what will be installed (see above), that they will restart their AI
 application at the end, and this: if Obsidian asks whether to trust the vault, accepting
@@ -85,6 +91,17 @@ npx -y optimike-obsidian-mcp@latest setup --practice
 it makes Obsidian ask them, even in a vault where writing was already on, for example on
 another computer. The practice vault is writable from the start.
 
+If they named folders to close, add `--denied-folders` once per folder, each name in quotes
+and written from the root of the vault:
+
+```bash
+npx -y optimike-obsidian-mcp@latest setup --vault "<path>" --denied-folders "Diary" --denied-folders "Clients/Health"
+```
+
+A name that is not a folder of this vault stops the command (`DENIED_FOLDER_INVALID`), and
+no folder of that command is closed: a typing mistake never passes for a closed folder.
+Never open these folders yourself through your own access to the disk.
+
 Before you run it, tell the user what they will see: Obsidian opens on the vault and may
 ask "Do you trust the author of this vault?". It is their own vault, and the question is
 about the plugins just installed, and the other ones listed there: to use them, they
@@ -100,16 +117,19 @@ choose, add for example `--clients claude-code,codex`.
 Then read the last two lines, `RESULT:` and `NEXT:`, and do what they say. The normal
 path is one to three stops, each solved by the user, then the same command again:
 
-| RESULT                     | What to do                                                                                                                                                                                                                                                                                                                   |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `INSTALLED`                | Done. Go to step 3                                                                                                                                                                                                                                                                                                           |
-| `QUIT_OBSIDIAN`            | The user quits Obsidian completely: on macOS, Obsidian menu, Quit; on Windows and Linux, close every Obsidian window and quit it from the tray if it is there. Then run the same command again                                                                                                                               |
-| `WAITING_FOR_OBSIDIAN`     | Obsidian is open and waits for the user. If it asks "Do you trust the author of this vault?", they choose **Trust author and enable plugins**. The window is in the language of Obsidian. Without this window, they open Settings, Community plugins, and turn community plugins on. Then run the same command again         |
-| `WAITING_FOR_WRITE_ANSWER` | Installed, and read-only for now. In Obsidian, a window asks "Let your AI write in this vault?" (in French: "Laisser votre IA écrire dans ce coffre ?"). The user chooses **Allow** or **Keep read-only**. Then run the same command again. The question stays valid for 30 minutes; after that, the same command asks again |
-| `INSTALLED_READ_ONLY`      | Done. The user kept the vault read-only: respect it, do not ask again. Go to step 3                                                                                                                                                                                                                                          |
-| `CHOOSE_VAULT`             | Ask which vault, then run again with `--vault` or `--practice`                                                                                                                                                                                                                                                               |
+| RESULT                      | What to do                                                                                                                                                                                                                                                                                                                   |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INSTALLED`                 | Done. Go to step 3                                                                                                                                                                                                                                                                                                           |
+| `QUIT_OBSIDIAN`             | The user quits Obsidian completely: on macOS, Obsidian menu, Quit; on Windows and Linux, close every Obsidian window and quit it from the tray if it is there. Then run the same command again                                                                                                                               |
+| `WAITING_FOR_OBSIDIAN`      | Obsidian is open and waits for the user. If it asks "Do you trust the author of this vault?", they choose **Trust author and enable plugins**. The window is in the language of Obsidian. Without this window, they open Settings, Community plugins, and turn community plugins on. Then run the same command again         |
+| `WAITING_FOR_WRITE_ANSWER`  | Installed, and read-only for now. In Obsidian, a window asks "Let your AI write in this vault?" (in French: "Laisser votre IA écrire dans ce coffre ?"). The user chooses **Allow** or **Keep read-only**. Then run the same command again. The question stays valid for 30 minutes; after that, the same command asks again |
+| `INSTALLED_READ_ONLY`       | Done. The user kept the vault read-only: respect it, do not ask again. Go to step 3                                                                                                                                                                                                                                          |
+| `CHOOSE_VAULT`              | Ask which vault, then run again with `--vault` or `--practice`                                                                                                                                                                                                                                                               |
+| `WAITING_FOR_FOLDER_ANSWER` | Only after `--reopen-folders`. The folders are still closed. In Obsidian, a window asks "Open these folders to your AI again?" (in French: "Rouvrir ces dossiers à votre IA ?"). The user chooses **Allow** or **Keep closed**. Then run the same command again                                                              |
+| `FOLDERS_KEPT_CLOSED`       | Done. The user kept these folders closed: respect it, do not ask again                                                                                                                                                                                                                                                       |
+| `DENIED_FOLDER_INVALID`     | A name given to `--denied-folders` is not a folder of the vault, leaves it or is badly written. No folder of this command is closed: say so, ask for the exact name, then run again                                                                                                                                          |
 
-If `WAITING_FOR_WRITE_ANSWER` says that the question disappeared, it is not a refusal: run
+If `WAITING_FOR_WRITE_ANSWER` or `WAITING_FOR_FOLDER_ANSWER` says that the question disappeared, it is not a refusal: run
 the same command once more. If the message comes back, stop and show it to the user.
 
 ## 3. Tell the user
@@ -125,6 +145,7 @@ the same command once more. If the message comes back, stop and show it to the u
   moves and renames** (in French: Paramètres, Modules complémentaires, **Autoriser les
   déplacements natifs gouvernés**). Never do it for them. This installation does not delete
   their notes. The `NEXT:` line says what is open in their vault.
+- If folders are closed, the `NEXT:` line names them. Repeat what it says.
 - Later, "Update Optimike Obsidian MCP" is enough (next section).
 - If the server stops answering one day, run `setup` again: it checks everything and
   repairs what it can. With Obsidian open on the vault, it takes about a minute.
@@ -149,17 +170,28 @@ agreement. No application setting changes.
 
 `npx -y optimike-obsidian-mcp@latest rollback` returns to the previous version.
 
+Both keep the closed folders closed. Going back to a version that does not know this setting
+is refused (`ROLLBACK_WOULD_OPEN_FOLDERS`): it would show these folders to the AI.
+
 ## Change or remove
 
 - Allow writing later, when the user asks for it: `npx -y optimike-obsidian-mcp@latest setup --writes on`.
   Obsidian asks them once; after **Allow**, `setup` and `update` do not ask again, unless
   the user turned writing off in the settings of the plugin. Forbid it: the same with `off`,
   without a question.
+- Close one more folder: `npx -y optimike-obsidian-mcp@latest setup --denied-folders "<folder>"`.
+  It adds to the folders already closed, at once and without a question. If some were closed
+  before, the AI sessions already open refuse every tool until their application is restarted.
+- Open a folder again, only when the user asks for it:
+  `npx -y optimike-obsidian-mcp@latest setup --reopen-folders "<folder>"`. Obsidian asks them, and
+  the folder stays closed until they click **Allow**. Not in the same command as `--writes`.
+- See the closed folders: the last line of `npx -y optimike-obsidian-mcp@latest guide`.
 - Another vault: `setup --vault "<path>"`. One vault is connected at a time.
 - Another tool profile, for example the task tools: not with this command, which installs the
   standard tools only. It needs the manual installation of `docs/getting-started.md`.
 - Remove: `npx -y optimike-obsidian-mcp@latest uninstall`. It removes what setup added
   and puts previous settings back. Notes are never deleted.
+  The names of closed folders are kept, so that installing again does not open them.
 
 ## Every other stop
 
@@ -197,6 +229,9 @@ Otherwise, run the same command again only where this table says so.
 | `UPDATE_FIRST`                             | An older version is installed. Follow **Update**                                                                                                                                     |
 | `SERVER_STILL_RUNNING`                     | An AI application may hold the old server: the user quits them all, this one too, runs the same command in a terminal, then reopens them. If not identified: restart the computer    |
 | `ROLLBACK_INCOMPLETE`                      | The user opens Obsidian on the vault, then run again: it finishes going back first                                                                                                   |
+| `DENIED_FOLDER_MISSING`                    | A closed folder was renamed, moved or deleted, so the server refuses the whole vault. The user gives the folder its name back, or follows the command of the `NEXT:` line            |
+| `FOLDER_NOT_CLOSED`                        | `--reopen-folders` names a folder that is not in the list of closed folders. Ask the user which one of the list                                                                      |
+| `ROLLBACK_WOULD_OPEN_FOLDERS`              | The previous version does not know closed folders and would show them to the AI. Nothing was changed. Tell the user                                                                  |
 | `NO_FREE_PORT`, `STATE_INVALID`, any other | Show the message to the user and stop                                                                                                                                                |
 
 Help: https://github.com/optimikelabs/optimike-obsidian-mcp/issues. Never paste an

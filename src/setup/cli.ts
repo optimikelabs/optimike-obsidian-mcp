@@ -15,6 +15,8 @@ const HELP = `Usage: npx -y optimike-obsidian-mcp@latest <command>
                 --practice                   a new practice vault instead
                 --writes on|off              on: Obsidian asks the user
                 --clients claude-code,codex,claude-desktop
+                --denied-folders "<folder>"  close a folder to the AI; repeat it
+                --reopen-folders "<folder>"  open it again: Obsidian asks the user
                 --replace                    replace a server set by hand
                 --wait <seconds>             wait for Obsidian (45)
   update      Update the server and the plugins together
@@ -42,6 +44,7 @@ async function main(): Promise<number> {
   }
   if (command === "guide") {
     console.log(readFileSync(new URL("../../llms-install.md", import.meta.url), "utf8"));
+    console.log(await installedHere());
     return 0;
   }
   const { SetupStop } = await import("./report.js");
@@ -62,6 +65,18 @@ async function main(): Promise<number> {
   }
 }
 
+/** The end of the guide: what an AI should know before it runs a command again. */
+async function installedHere(): Promise<string> {
+  try {
+    const state = (await import("./state.js")).readState();
+    if (!state) return "On this computer: not installed yet by this command.";
+    const { closedFolders, quoted } = await import("./closedFolders.js");
+    return `On this computer: version ${state.current.version} is installed for the vault ${state.vault}. Folders closed to the AI: ${quoted(closedFolders(state)) || "none"}.`;
+  } catch (error) {
+    return `On this computer: ${(error as Error).message}`;
+  }
+}
+
 function parse(args: string[]): SetupOptions | string {
   const options: SetupOptions = { waitSeconds: 45 };
   for (let index = 0; index < args.length; index += 1) {
@@ -73,7 +88,11 @@ function parse(args: string[]): SetupOptions | string {
     else if (name === "--vault") options.vault = value();
     else if (name === "--clients") options.clients = value()?.split(",").map((id) => id.trim()).filter(Boolean);
     else if (name === "--wait") options.waitSeconds = Number(value());
-    else if (name === "--writes") {
+    else if (name === "--denied-folders" || name === "--reopen-folders") {
+      const folder = value();
+      if (!folder?.trim() || folder.startsWith("--")) return `${name} takes the name of one folder, in quotes. Repeat it for each folder.`;
+      (options[name === "--denied-folders" ? "deniedFolders" : "reopenFolders"] ??= []).push(folder);
+    } else if (name === "--writes") {
       const wanted = value();
       if (wanted !== "on" && wanted !== "off") return "--writes takes on or off.";
       options.writes = wanted;
@@ -81,5 +100,6 @@ function parse(args: string[]): SetupOptions | string {
   }
   if (!Number.isFinite(options.waitSeconds) || options.waitSeconds < 0 || options.waitSeconds > 600) return "--wait takes a number of seconds.";
   if (options.vault && options.practice) return "Choose --vault or --practice, not both.";
+  if (options.reopenFolders && options.writes) return "Use --reopen-folders and --writes in two commands: each one has its own question.";
   return options;
 }

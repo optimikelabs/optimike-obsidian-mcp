@@ -6,7 +6,7 @@ import { pluginDirectory } from "./localRest.js";
 import { runCommand } from "./obsidian.js";
 import { EXIT, SetupStop } from "./report.js";
 import type { VaultRecord } from "./state.js";
-import { readWriteRequest, REVIEW_WRITE_REQUEST_COMMAND, WRITE_REQUEST_LIFETIME_MS, writeRequest, writeRequestFile, type WriteAnswer } from "./writeRequest.js";
+import { readWriteRequest, REVIEW_WRITE_REQUEST_COMMAND, sameQuestion, WRITE_REQUEST_LIFETIME_MS, writeRequest, writeRequestFile, type WriteAnswer } from "./writeRequest.js";
 
 export const WRITE_BRIDGE = "obsidian-atomic-write-bridge";
 export const WRITE_SWITCHES = ["allowWrites", "allowNoteCreates"];
@@ -81,30 +81,32 @@ const LOST_AFTER_MS = 1000;
 /**
  * Has the plugin ask the person, and returns what they answered to this very request.
  * A request that disappears is not an answer: it is put back once, then the run stops.
- * Nothing here can turn writing on. The caller saves the answer, then withdraws the request.
+ * Nothing here can turn writing on or open a folder. The caller saves the answer, then withdraws the request.
+ * With `reopen`, the question is about these closed folders; an answer about anything else is not one.
  */
-export async function askInObsidian(record: VaultRecord, seconds: number, save: () => void): Promise<WriteAnswer> {
+export async function askInObsidian(record: VaultRecord, seconds: number, save: () => void, reopen?: string[]): Promise<WriteAnswer> {
   const vault = record.path;
+  if (record.writeRequest && !sameQuestion(record.writeRequest.reopen, reopen)) withdrawWriteRequest(record);
   const file = requestFile(vault);
   const deadline = Date.now() + seconds * 1000;
   const ask = (): void => {
     const asked = record.writeRequest;
-    if (!vaultAllowsWrites(vault)) record.writesBefore ??= switches(vault);
+    if (!reopen && !vaultAllowsWrites(vault)) record.writesBefore ??= switches(vault);
     // The same question put back keeps its identifier: an answer being given stays valid.
     if (!asked || Date.now() - asked.askedAt >= WRITE_REQUEST_LIFETIME_MS) {
       withdrawWriteRequest(record);
-      record.writeRequest = { id: randomUUID(), askedAt: Date.now() };
+      record.writeRequest = { id: randomUUID(), askedAt: Date.now(), ...(reopen && { reopen }) };
     }
     save();
-    writeAtomic(file, writeRequest(record.writeRequest!.id, vault, record.writeRequest!.askedAt));
+    writeAtomic(file, writeRequest(record.writeRequest!.id, vault, record.writeRequest!.askedAt, undefined, reopen));
   };
   let lostAt: number | undefined;
   for (let questions = 0; ; ) {
     const found = readWriteRequest(file, vault);
-    const answer = found && found.id === record.writeRequest?.id ? (found.answer ?? "waiting") : undefined;
+    const answer = found && found.id === record.writeRequest?.id && sameQuestion(found.reopen, reopen) ? (found.answer ?? "waiting") : undefined;
     if (answer === "refused") return answer;
     // Turned off again since that click: the click is void, and only a new one counts.
-    const isVoid = answer === "allowed" && !vaultAllowsWrites(vault);
+    const isVoid = answer === "allowed" && !reopen && !vaultAllowsWrites(vault);
     if (answer === "allowed" && !isVoid) return answer;
     if (answer === "waiting") lostAt = undefined;
     else lostAt ??= Date.now();
@@ -122,18 +124,21 @@ export async function askInObsidian(record: VaultRecord, seconds: number, save: 
     if (Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
+  const [code, now] = reopen
+    ? ["WAITING_FOR_FOLDER_ANSWER", "These folders are still closed to the AI."]
+    : ["WAITING_FOR_WRITE_ANSWER", "The server is installed and can only read."];
   if (lostAt !== undefined) {
     throw new SetupStop(
-      "WAITING_FOR_WRITE_ANSWER",
-      "The server is installed and can only read. The question to the user disappeared from the vault before they answered: this is not a refusal.",
+      code!,
+      `${now} The question to the user disappeared from the vault before they answered: this is not a refusal.`,
       "Tell the user that a sync tool or another program may be removing it. Then run the same command again, once: it asks again. If this message comes back, stop and show it to them.",
       EXIT.needsAction,
     );
   }
   throw new SetupStop(
-    "WAITING_FOR_WRITE_ANSWER",
-    "The server is installed and can only read. Obsidian is asking the user whether the AI may also write in this vault.",
-    'Ask the user to look at Obsidian: a window asks "Let your AI write in this vault?". They choose "Allow" or "Keep read-only" themselves. Then run the same command again. Do not answer in their place.',
+    code!,
+    `${now} Obsidian is asking the user whether the AI may ${reopen ? "see them again" : "also write in this vault"}.`,
+    `Ask the user to look at Obsidian: a window asks "${reopen ? "Open these folders to your AI again?" : "Let your AI write in this vault?"}". They choose "Allow" or "${reopen ? "Keep closed" : "Keep read-only"}" themselves. Then run the same command again. Do not answer in their place.`,
     EXIT.needsAction,
   );
 }

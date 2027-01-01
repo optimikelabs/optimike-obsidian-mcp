@@ -255,7 +255,7 @@ test("a session opened before an update starts the current server, with the sett
   fs.writeFileSync(rest, JSON.stringify({ apiKey: "k", enableInsecureServer: true, insecurePort: 27199 }));
   const mode = inProfile({ ...env, MCP_WRITE_MODE: "guarded" }, `
     const { serverEnvironment } = await import(${JSON.stringify(new URL(`file:///${path.join(root, "dist", "setup", "launch.js").replaceAll("\\", "/").replace(/^\//u, "")}`).href)});
-    return serverEnvironment({ vault: ${JSON.stringify(vault)}, writeMode: "readonly", backendPort: 3199 }).MCP_WRITE_MODE;`);
+    return serverEnvironment({ vault: ${JSON.stringify(vault)}, writeMode: "readonly", backendPort: 3199, vaults: [] }).MCP_WRITE_MODE;`);
   assert.equal(mode, "readonly");
 });
 
