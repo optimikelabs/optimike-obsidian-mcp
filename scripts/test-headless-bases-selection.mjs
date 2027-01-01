@@ -257,6 +257,17 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
     ", refused " + refused + ", accepted discrepancies 0");
 });
 
+// These captures predate the columns of the view in `props`. Each column added since must be one the view shows; the
+// captured values, rows, order and warnings stay as recorded.
+function asCaptured(rows, captured, baseText, view) {
+  const views = parse(baseText).views, order = (view ? views.find(({ name }) => name === view) : views[0]).order ?? [];
+  return rows.map((row, index) => ({ ...row, props: Object.fromEntries(Object.entries(row.props).filter(([key]) => {
+    if (Object.hasOwn(captured[index]?.props ?? {}, key)) return true;
+    assert.ok(order.includes(key), `${key} is neither captured nor a column of the view`);
+    return false;
+  })) }));
+}
+
 test("filesystem answers and refusals match the native Bases query utility corpus", async t => {
   const capture = await fixture("bases-utility-1.15.1");
   const input = buildUtilityCorpus();
@@ -278,7 +289,8 @@ test("filesystem answers and refusals match the native Bases query utility corpu
         assert.fail(probe.id + ": unexpected refusal " + error.details.feature);
       });
       const { evaluate, total, page, rows, warnings } = JSON.parse(JSON.stringify(result));
-      assert.deepEqual({ evaluate, total, page, rows, warnings }, evidence.expected, probe.id);
+      const captured = asCaptured(rows, evidence.expected.rows, input.files[probe.path], probe.request.view);
+      assert.deepEqual({ evaluate, total, page, rows: captured, warnings }, evidence.expected, probe.id);
     }
   }
 });
@@ -358,7 +370,7 @@ test("view limits and file predicates replay the Desktop base:query captures", a
     });
     const result = await query().catch(error => assert.fail(id + ": unexpected refusal " + error.details?.feature));
     const { evaluate, total, page: actualPage, rows: actualRows, warnings } = JSON.parse(JSON.stringify(result));
-    assert.deepEqual({ evaluate, total, page: actualPage, rows: actualRows, warnings }, {
+    assert.deepEqual({ evaluate, total, page: actualPage, rows: asCaptured(actualRows, expected, files[base], request.view), warnings }, {
       evaluate: Boolean(request.evaluate), total: filtered.length, page, rows: expected, warnings: [],
     }, id);
     accepted++;
@@ -571,6 +583,29 @@ test("filesystem row scope matches the native base:query handler", async t => {
       await service.queryBase(base, { view, ...request });
     assert.deepEqual({ evaluate, total, page, rows, warnings }, expected, base);
   }
+});
+
+test("the columns of the view are returned under the names of the Base, for the page only", async t => {
+  const base = (order, extra = "") => `filters: 'file.inFolder("Data")'\n${extra}views:\n  - type: table\n    name: Rows\n    order: [${order}]\n  - type: table\n    name: Other\n    order: [note.Rank]\n`;
+  const root = await vault(t, {
+    "Plain.base": base("file.name, status, note.score, status, note.status, file.mtime"),
+    "Renamed.base": base("status, score", "properties:\n  note.status:\n    displayName: State\n"),
+    "Data/a.md": "---\nstatus: open\nscore: 1\nrank: 9\n---\n",
+    "Data/b.md": "---\nstatus: done\n---\n",
+    // Obsidian and this server may not read this header alike: nothing is guessed.
+    "Data/c.md": "---\nstatus: {a: 1}\n---\n",
+    ...Object.fromEntries(Array.from({ length: 520 }, (_, index) => [`Data/n${index}.md`, "---\nstatus: many\n---\n"])),
+  });
+  const read = async (file, request = {}) => JSON.parse(JSON.stringify(await new HeadlessBaseSelectionService(root).queryBase(file, { limit: 20, ...request })));
+  const plain = await read("Plain.base");
+  assert.equal(plain.total, 523, "a large Base still answers");
+  assert.deepEqual(plain.rows.slice(0, 4).map(({ props }) => props), [
+    { "file.name": "a", status: "open", "note.score": 1 }, { "file.name": "b", status: "done" }, { "file.name": "c" }, { "file.name": "n0", status: "many" }]);
+  assert.deepEqual(plain.warnings, ["Without Obsidian, these columns of the view are not returned: file.mtime.",
+    "Without Obsidian, the columns of the view could not be read in 1 note(s) of this page."]);
+  assert.deepEqual((await read("Plain.base", { view: "Other" })).rows[0].props, { "note.Rank": 9 }, "the columns of the view that was asked, whatever the case of the property");
+  const renamed = await read("Renamed.base", { filter: { "file.path": "Data/a.md" } }).catch(error => error);
+  assert.deepEqual(renamed.rows?.[0].props, { "note.status": "open", score: 1 }, "a column already returned under another name is not repeated");
 });
 
 test("settings exclusions match normalized paths and ambiguous configuration is refused", async t => {

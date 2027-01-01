@@ -4,6 +4,7 @@ import { readdir, realpath } from "node:fs/promises";
 import { config } from "../config/index.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { BaseQueryFilterError, compileBaseQueryFilter } from "./baseQueryFilter.js";
+import { noteColumnValue } from "./baseViewColumns.js";
 import { compileBaseExclusions, readBaseExclusionSettings } from "./headlessBaseExclusions.js";
 import { compileHeadlessBaseSelection, requiresDesktop } from "./headlessBaseSelectionCompiler.js";
 import { establishNativeTieOrder, nativeFileSort, type OrderedRow } from "./headlessBaseOrder.js";
@@ -227,6 +228,7 @@ export class HeadlessBaseSelectionService {
     const rows: OrderedRow[] = [];
     const viewRows: ViewRow[] = [];
     const nativeValues: unknown[][] = [];
+    const fileColumns = selection.viewColumns.filter(column => fileProperties.has(column));
     const addRequestRow = ({ file, viewValues, read }: ViewRow) => {
       if (!filter.matches({ read })) return;
       const sortValues = sort.map(item => read(item.prop));
@@ -235,7 +237,7 @@ export class HeadlessBaseSelectionService {
       }
       rows.push({
         file,
-        props: Object.fromEntries(selection.properties.map(key => [key, read(key)])),
+        props: Object.fromEntries([...selection.properties, ...fileColumns].map(key => [key, read(key)])),
         sortValues,
         viewValues,
       });
@@ -315,6 +317,38 @@ export class HeadlessBaseSelectionService {
     rows.sort(compare);
     if (!capped) establishNativeTieOrder(rows, compare, selection.viewSort, nativeValues, unseenViewRows);
 
+    const page = clampInt(request.page ?? 1, 1, 1_000_000);
+    const limit = clampInt(request.limit ?? selection.storedLimit ?? 20, 20, 500);
+    const pageRows = rows.slice((page - 1) * limit, page * limit);
+    // The columns of the view never decide which rows are returned: they are read for this page only, and one that
+    // cannot be read as Obsidian reads it is left out, and said.
+    const warnings: string[] = [];
+    const noteColumns = selection.viewColumns.flatMap(column => {
+      const key = column.startsWith("file.") ? undefined : resolveBaseNoteProperty(column);
+      return key === undefined ? [] : [[column, key] as const];
+    });
+    const unread = selection.viewColumns.filter(column => !fileProperties.has(column) && !noteColumns.some(([name]) => name === column));
+    if (unread.length) warnings.push(`Without Obsidian, these columns of the view are not returned: ${unread.join(", ")}.`);
+    const diskPaths = new Map(matched.map(entry => [entry.identity, entry.diskPath]));
+    const columnKeys = new Set(noteColumns.map(([, key]) => key.toLowerCase()));
+    let unreadable = 0;
+    for (const row of pageRows) {
+      if (!noteColumns.length) break;
+      const diskPath = diskPaths.get(row.file.path)!;
+      const note = await reader.readNote(diskPath);
+      if (!observed.has(diskPath)) {
+        propertyBytes += note.size;
+        observed.set(diskPath, sha256(note.content));
+      }
+      try {
+        if (propertyBytes > MAX_PROPERTY_BYTES) requiresDesktop("property_scan_limit");
+        const parsed = readMarkdownFrontmatter(note.content);
+        proveBaseNoteProperties(note.content, parsed, () => requiresDesktop("note_frontmatter"), columnKeys);
+        for (const [column] of noteColumns) row.props[column] = noteColumnValue(parsed.frontmatter, column);
+      } catch { unreadable++; }
+    }
+    if (unreadable) warnings.push(`Without Obsidian, the columns of the view could not be read in ${unreadable} note(s) of this page.`);
+
     const after = await reader.readBase(definition.diskPath);
     for (const [diskPath, digest] of observed) {
       const current = await reader.readNote(diskPath);
@@ -337,9 +371,6 @@ export class HeadlessBaseSelectionService {
     }
     if (settings !== await readBaseExclusionSettings(root)) return changed("obsidian_config_changed");
 
-    const page = clampInt(request.page ?? 1, 1, 1_000_000);
-    const limit = clampInt(request.limit ?? selection.storedLimit ?? 20, 20, 500);
-    const start = (page - 1) * limit;
     // The same receipt as the direct reads. Without one, upstreamSync stays "unknown".
     const sync = await readConfiguredHeadlessSync();
     return {
@@ -347,12 +378,12 @@ export class HeadlessBaseSelectionService {
       freshness: "local-disk",
       ...sync,
       upstreamSync: sync?.upstreamSync ?? "unknown",
-      warnings: [],
+      warnings,
       baseSnapshot: { contractVersion: 1, path: baseId, sha256: sha256(before.content),
         bindingFingerprint: sha256("filesystem-selection\0" + root) },
       evaluate: Boolean(request.evaluate),
       total: rows.length, page,
-      rows: rows.slice(start, start + limit).map(({ file, props }) => ({ file, props })),
+      rows: pageRows.map(({ file, props }) => ({ file, props })),
     };
   }
 }

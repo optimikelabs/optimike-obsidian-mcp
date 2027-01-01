@@ -39,6 +39,7 @@ import {
   BaseQueryFilterError,
   compileBaseQueryFilter,
 } from "../../../src/services/baseQueryFilter.js";
+import { addedViewColumns, noteColumnValue } from "../../../src/services/baseViewColumns.js";
 import {
   BASE_ATOMIC_CONTRACT_VERSION,
   BASE_ATOMIC_REST_PREFIX,
@@ -1581,9 +1582,13 @@ export default class BasesBridgePlugin extends Plugin {
   private buildRowProps(
     file: TFile,
     schema: BaseSchemaResponse,
+    viewColumns: readonly string[],
     formulaValues?: Record<string, string | null>,
   ): Record<string, any> {
     const props: Record<string, any> = {};
+    for (const column of viewColumns) {
+      props[column] = column.startsWith("file.") ? this.getValueForRef(file, column, schema) : noteColumnValue(this.getFrontmatter(file), column);
+    }
     for (const p of schema.properties) {
       if (p.kind === "formula") {
         if (formulaValues) props[p.key] = formulaValues[p.key] ?? null;
@@ -1831,10 +1836,14 @@ export default class BasesBridgePlugin extends Plugin {
     const start = (page - 1) * limit;
     const pageRows = candidates.slice(start, start + limit);
     if (evaluate) await fillValues(pageRows);
+    const isFormula = (property: BaseSchemaProperty) => property.kind === "formula";
+    const viewColumns = addedViewColumns((rawViews[viewIndex] as { order?: unknown } | undefined)?.order,
+      schema.properties.filter((property) => !isFormula(property)).map(({ key }) => key),
+      schema.properties.filter(isFormula).map(({ key }) => key));
     const rows: BaseQueryRow[] = pageRows
       .map(({ file, values }) => ({
         file: { path: file.path, name: file.basename },
-        props: this.buildRowProps(file, schema, evaluate ? values : undefined),
+        props: this.buildRowProps(file, schema, viewColumns, evaluate ? values : undefined),
         computed: evaluate && values ? { ...values } : undefined,
       }));
 
