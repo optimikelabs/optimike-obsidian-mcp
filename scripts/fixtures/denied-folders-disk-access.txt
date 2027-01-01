@@ -73,5 +73,22 @@ services/vaultInstructionsRoot.ts
 services/vaultInstructionsSeal.ts
 services/vaultPathIdentity.ts
 services/verifiedLocalVaultInstructions.ts
+# setup/: the installer, run by the person's own command; the server loads only backendRecord.ts from it.
+# It opens no existing note: names at the root of the vault (proof.ts), files under .obsidian, and the
+# notes of a practice vault that it creates in a folder that did not exist.
+setup/backend.ts
+setup/backendRecord.ts
+setup/cli.ts
+setup/clients.ts
+setup/consent.ts
+setup/files.ts
+setup/lock.ts
+setup/obsidian.ts
+setup/paths.ts
+setup/plugins.ts
+setup/proof.ts
+setup/setup.ts
+setup/versions.ts
+setup/writeRequest.ts
 stdio-proxy.ts
 utils/internal/startupFailure.ts
