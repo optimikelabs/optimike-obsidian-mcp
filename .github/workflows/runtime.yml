@@ -141,8 +141,6 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: npm run test:note-links
       - if: env.RUN_SUITE == 'true'
-        run: npm run test:denied-folders
-      - if: env.RUN_SUITE == 'true'
         run: npm run test:format-validation
       - if: env.RUN_SUITE == 'true'
         run: npm run test:native-note-move
@@ -170,8 +168,6 @@ jobs:
         run: node scripts/test-governed-note-doc-contract.mjs
       - if: env.RUN_SUITE == 'true'
         run: npm run test:launchers
-      - if: env.RUN_SUITE == 'true'
-        run: node --test scripts/test-setup.mjs scripts/test-setup-update.mjs
       - if: env.RUN_SUITE == 'true' && runner.os == 'Windows'
         run: npm run test:migrations:windows
       # Last: a journal in the runner's default state directory means a suite above is not isolated.
@@ -534,6 +530,30 @@ jobs:
       - run: node scripts/test-undo-capture.mjs
       - run: node scripts/test-undo.mjs
       - run: node scripts/test-note-move-batch.mjs
+
+  # Closed folders and the installer start many servers too: the closed folders alone were cut at 300 s by
+  # the MCP 2026 matrix runner on Linux (run 53041094773), which therefore delegates them here.
+  closed-folders-and-setup:
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - uses: ./.github/actions/npm-ci
+      - run: npm run test:denied-folders
+      - run: npm run test:setup
 
   packaging:
     needs: changes

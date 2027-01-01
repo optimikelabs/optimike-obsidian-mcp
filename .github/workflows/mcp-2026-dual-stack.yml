@@ -24,7 +24,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # 27 to 45 minutes on Linux, 35 to 38 on Windows, before the files added by 4.2.0.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
