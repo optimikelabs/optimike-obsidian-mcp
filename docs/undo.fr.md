@@ -12,7 +12,7 @@ Cela ne touche ni à l’historique d’Obsidian (Ctrl+Z) ni à la récupératio
 | `obsidian_undo_plan` | Montre ce que ferait l’annulation, étape par étape. N’écrit rien. Prend le `planRef` du changement, ou un `changeRef` de la liste. |
 | `obsidian_undo_apply` | Exécute l’annulation prévisualisée. Si elle s’arrête ou si la réponse se perd, rappeler avec les mêmes arguments : une étape finie n’est jamais refaite. |
 
-L’aperçu donne dans `affectedPaths` tous les fichiers que l’annulation peut écrire, y compris les notes dont Obsidian réparera les liens quand une note retourne à sa place. Les règles du coffre et les dossiers interdits s’appliquent à tous.
+L’aperçu donne dans `affectedPaths` chaque note que l’annulation déplace ou écrit, et chaque fichier qui cite une note qui retourne à sa place, car Obsidian réparera ces liens. Les règles du coffre et les dossiers interdits s’appliquent à tous.
 
 Un aperçu reste valable 24 heures. Chaque étape passe par les mêmes opérations gouvernées qu’une écriture ordinaire, avec les mêmes contrôles et les mêmes reçus.
 
@@ -27,7 +27,7 @@ La liste marque par `thisConnection` les changements faits par la connexion qui 
 | Changement | Son annulation |
 | --- | --- |
 | Modification (`obsidian_text_patch_*`, `obsidian_frontmatter_patch_*`, `obsidian_note_replace_*`, `bases_rows_patch_*`) | L’ancien texte, exactement. |
-| Création (`obsidian_note_create_*`) | La note part à la corbeille choisie dans Obsidian. Les liens vers elle ne mèneront plus nulle part ; l’aperçu donne les notes concernées. |
+| Création (`obsidian_note_create_*`) | La note part à la corbeille choisie dans Obsidian. Les liens vers elle ne mèneront plus nulle part ; l’aperçu donne les notes qui la citent à ce moment-là. Un lien écrit entre l’aperçu et l’annulation ne mènera plus nulle part non plus, sans avoir été annoncé. |
 | Suppression (`obsidian_note_delete_*`) | La note est réécrite à sa place avec son texte exact. Les dates du fichier sont nouvelles, et la copie reste dans la corbeille. |
 | Renommage ou déplacement (`obsidian_note_move_*`) | La note retourne à sa place. Les notes dont Obsidian avait réécrit les liens retrouvent leur ancien texte exact, si personne ne les a changées depuis. Cela comprend les commentaires et les espaces qu’Obsidian retire quand il répare un lien dans les propriétés. Sinon leur texte est gardé, avec les liens réparés par Obsidian, et `linksRepairedOnly` les nomme. |
 | Plusieurs notes déplacées avec un seul plan | Tout le lot avec son `planRef`, ou une seule note avec le `planRef` de son étape. Les dossiers créés par le déplacement restent. Un Canvas qui montre ces notes retrouve ses chemins, mais Obsidian le réécrit ; il figure dans `linksRepairedOnly` quand il n’est pas identique. |

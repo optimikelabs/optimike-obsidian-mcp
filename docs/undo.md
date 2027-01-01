@@ -12,7 +12,7 @@ This does not touch Obsidian's own history (Ctrl+Z) or File Recovery.
 | `obsidian_undo_plan` | Shows what the undo would do, step by step. Writes nothing. Takes the `planRef` of the change, or a `changeRef` from the list. |
 | `obsidian_undo_apply` | Carries out the previewed undo. If it stops or the reply is lost, call it again with the same arguments: finished steps are never repeated. |
 
-The preview lists in `affectedPaths` every file the undo can write, including the notes whose links Obsidian will repair when a note goes back. The rules of your vault and the closed folders apply to all of them.
+The preview lists in `affectedPaths` every note the undo moves or writes, and every file that links to a note that goes back, because Obsidian will repair those links. The rules of your vault and the closed folders apply to all of them.
 
 A preview stays valid for 24 hours. Every step goes through the same governed operations as an ordinary write, with the same checks and the same receipts.
 
@@ -27,7 +27,7 @@ The list marks with `thisConnection` the changes made by the connection that ask
 | Change | Undoing it |
 | --- | --- |
 | Edit (`obsidian_text_patch_*`, `obsidian_frontmatter_patch_*`, `obsidian_note_replace_*`, `bases_rows_patch_*`) | The previous text, exactly. |
-| Creation (`obsidian_note_create_*`) | The note goes to the trash chosen in Obsidian. Links to it will break; the preview lists the notes concerned. |
+| Creation (`obsidian_note_create_*`) | The note goes to the trash chosen in Obsidian. Links to it will break; the preview lists the notes that link to it at that moment. A link written between the preview and the undo breaks too, without having been listed. |
 | Deletion (`obsidian_note_delete_*`) | The note is written again at its path with its exact text. Its file dates are new, and the copy in the trash stays there. |
 | Rename or move (`obsidian_note_move_*`) | The note goes back to its path. The notes whose links Obsidian had rewritten get their exact previous text back, as long as nobody changed them since. This includes the comments and spacing Obsidian drops when it repairs a link in the properties. Otherwise their own text is kept, with the links repaired by Obsidian, and `linksRepairedOnly` names them. |
 | Several notes moved behind one plan | The whole batch with its `planRef`, or one note with the `planRef` of its step. Folders created by the move stay. A Canvas that shows the notes gets its paths back, rewritten by Obsidian; it is listed in `linksRepairedOnly` when it is not identical. |
