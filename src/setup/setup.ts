@@ -430,9 +430,10 @@ export async function update(options: SetupOptions): Promise<number> {
 
   await waitForVault(state.vault, options.waitSeconds, report);
   // A version that already fails must not block the update that repairs it.
-  const worked = await prove(state, false, options.waitSeconds).then(() => true, () => false);
+  const reason = await prove(state, false, options.waitSeconds).then(() => undefined, (error: unknown) => error instanceof Error ? error.message : String(error));
+  const worked = reason === undefined;
   if (worked) report.ok(`Version ${state.current.version} works`);
-  else report.note(`Version ${state.current.version} does not pass its own check; the update may repair it.`);
+  else report.note(`Version ${state.current.version} does not pass its own check: ${reason} The update may repair it.`);
   const next = (await report.change(`Download version ${wanted} and check its fingerprint`, installVersion))!;
 
   const outcome = await change(state, next, worked, options.waitSeconds, report);

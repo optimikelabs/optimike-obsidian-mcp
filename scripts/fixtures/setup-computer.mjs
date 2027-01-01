@@ -30,9 +30,13 @@ const SERVER = `import fs from "node:fs"; import path from "node:path"; import {
 const version = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 if (fs.existsSync(new URL("../broken", import.meta.url))) { console.error("broken on purpose"); process.exit(1); }
 const vault = process.env.OBSIDIAN_VAULT; let content = "";
+// What Obsidian shows, beside the vault: late.json gives the time each note becomes visible, other vault answers instead of this one.
+const beside = (name) => path.join(path.dirname(vault), name), shown = () => fs.existsSync(beside("other vault")) ? beside("other vault") : vault;
+const late = () => fs.existsSync(beside("late.json")) ? JSON.parse(fs.readFileSync(beside("late.json"), "utf8")) : {};
 const tools = {
   obsidian_runtime_status: () => ({ runtime: { packageVersion: version, configuration: { writeMode: process.env.MCP_WRITE_MODE } }, ...(process.env.OBSIDIAN_DENIED_FOLDERS && { deniedFolders: { closedFolderCount: JSON.parse(process.env.OBSIDIAN_DENIED_FOLDERS).length } }) }),
-  obsidian_list_notes: () => ({ notes: fs.readdirSync(vault) }),
+  obsidian_list_notes: () => ({ notes: fs.readdirSync(shown()).filter((name) => !name.startsWith(".") && !(late()[name] > Date.now())) }),
+  obsidian_read_note: (args) => ({ content: fs.readFileSync(path.join(shown(), args.filePath), "utf8") }),
   obsidian_note_create_plan: (args) => ((content = args.content), (tools.target = args.path), { applyAllowed: true, planRef: "p" }),
   obsidian_note_create_apply: () => (fs.writeFileSync(path.join(vault, tools.target), content), { outcome: "committed", postflight: { status: "verified" } }),
 };
@@ -43,6 +47,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
 }).on("close", () => process.exit(0));
 `;
+
+/** No program can choose the time a file reached the disk: with this, Note.md has been there for long. */
+export function noteForLong(home, env) {
+  const hook = path.join(home, "stat.mjs");
+  fs.writeFileSync(hook, 'import fs from "node:fs"; const stat = fs.statSync; fs.statSync = (file, ...more) => { const found = stat(file, ...more); return found && String(file).endsWith("Note.md") ? Object.assign(found, { ctimeMs: 1, birthtimeMs: 1 }) : found; };');
+  env.NODE_OPTIONS = `--import=${pathToFileURL(hook).href}`;
+}
 
 /** Not fs.cpSync: on Windows, Node 22 writes to a misspelled folder when the path holds an accent, then stops without a word. */
 function copy(from, to) {
@@ -86,7 +97,7 @@ function release(home, version, { plugin = "", server = "", real = false } = {})
 /** Obsidian open on one vault: loads plugin files on reload, and shows the write request to a person. */
 async function openObsidian(t, vault) {
   const plugins = path.join(vault, ".obsidian", "plugins");
-  const app = { asked: 0, reloads: 0, answer: undefined, running: {}, away: 0 };
+  const app = { asked: 0, reloads: 0, answer: undefined, running: {}, away: 0, unseen: [] };
   app.load = () => {
     app.running = {};
     for (const id of json(path.join(vault, ".obsidian", "community-plugins.json"))) {
@@ -116,7 +127,7 @@ async function openObsidian(t, vault) {
     if (note !== undefined && request.method === "GET") {
       const file = path.join(vault, note);
       if (!fs.existsSync(file)) return send(404, {});
-      if (fs.statSync(file).isDirectory()) return send(200, { files: fs.readdirSync(file, { withFileTypes: true }).filter(({ name }) => !name.startsWith(".")).map((entry) => entry.name + (entry.isDirectory() ? "/" : "")) });
+      if (fs.statSync(file).isDirectory()) return send(200, { files: fs.readdirSync(file, { withFileTypes: true }).filter(({ name }) => !name.startsWith(".") && !app.unseen.includes(name)).map((entry) => entry.name + (entry.isDirectory() ? "/" : "")) });
       const content = fs.readFileSync(file, "utf8"), { ctimeMs: ctime, mtimeMs: mtime, size } = fs.statSync(file);
       if (/note\+json/u.test(request.headers.accept ?? "")) return send(200, { path: note, content, frontmatter: {}, tags: [], stat: { ctime, mtime, size } });
       return response.writeHead(200, { "content-type": "text/markdown", connection: "close" }).end(content);

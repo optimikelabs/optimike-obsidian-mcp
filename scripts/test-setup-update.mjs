@@ -9,10 +9,48 @@ import net from "node:net";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { computer, FOREIGN, FOREIGN_ANSWER, NAME, OPEN, WRITE } from "./fixtures/setup-computer.mjs";
+import { computer, FOREIGN, FOREIGN_ANSWER, NAME, noteForLong, OPEN, WRITE } from "./fixtures/setup-computer.mjs";
 
 const json = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const listen = (server) => new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
+
+test("notes that have just arrived do not make the vault look like another one, and another vault never passes", async (t) => {
+  const { home, vault, env, publish, run, expect } = await computer(t);
+  const put = (name, text, folder = vault) => { fs.mkdirSync(folder, { recursive: true }); fs.writeFileSync(path.join(folder, name), text); };
+  const late = (seconds, ...names) => put("late.json", JSON.stringify(Object.fromEntries(names.map((name) => [name, Date.now() + seconds * 1000]))), home);
+  const first = publish("1.0.0"), other = path.join(home, "other vault");
+  expect(await run(first, "setup", "--vault", "1"), "INSTALLED", 0);
+  const check = (cli = first) => run(cli, "update");
+
+  noteForLong(home, env);
+  for (const name of ["Arrivée 1.md", "Arrivée 2.md", ".cachée.md"]) put(name, "new\n");
+  late(600, "Arrivée 1.md", "Arrivée 2.md");
+  const some = await check();
+  expect(some, "UP_TO_DATE", 0);
+  assert.match(some.stdout, /it reads the vault Mes notes \(2 note\(s\) that have just arrived are not shown by Obsidian yet\)/u);
+
+  // Same name, other text: a copied vault with the same key.
+  put("Note.md", "theirs\n", other);
+  const twin = await check();
+  expect(twin, "PROOF_FAILED", 1);
+  fs.rmSync(path.join(other, "Note.md"));
+  put("Autre.md", "theirs\n", other);
+  late(0);
+  const wrong = await check(publish("1.1.0"));
+  expect(wrong, "ROLLED_BACK", 5);
+  assert.match(wrong.stdout, /Version 1\.0\.0 does not pass its own check: The server reads another vault: .*Mes notes/u, "the reason is said before the update");
+  fs.rmSync(other, { recursive: true });
+
+  // Nothing but new notes: they are waited for, and the reason is the right one when they do not come.
+  delete env.NODE_OPTIONS;
+  late(1.5, "Note.md", "Arrivée 1.md", "Arrivée 2.md");
+  expect(await check(first), "UP_TO_DATE", 0);
+  late(600, "Note.md", "Arrivée 1.md", "Arrivée 2.md");
+  const none = await check(first);
+  expect(none, "PROOF_FAILED", 1);
+  assert.match(none.stdout, /Obsidian does not show the notes that have just arrived/u);
+  assert.doesNotMatch(none.stdout, /reads another vault/u);
+});
 
 test("consent, update with other plugins, broken versions, rollback and removal", async (t) => {
   const { home, plugins, app, claude, env, publish, run, expect, state, allowed, pluginVersion, vault } = await computer(t);

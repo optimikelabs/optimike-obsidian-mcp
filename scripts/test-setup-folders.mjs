@@ -11,7 +11,7 @@ import path from "node:path";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { computer, NAME, WRITE } from "./fixtures/setup-computer.mjs";
+import { computer, NAME, noteForLong, WRITE } from "./fixtures/setup-computer.mjs";
 
 /** An installation with `Journal intime` and `Clients/Santé` in its vault. */
 async function installed(t, ...args) {
@@ -250,12 +250,23 @@ async function withSessions(t, folders, work) {
       clients.push(client);
       return async (name, args = {}) => { const answer = await client.callTool({ name, arguments: args }); return answer.isError ? answer.content[0].text : ""; };
     };
-    await work({ ...pc, cli, session });
+    await work({ ...pc, env, cli, session });
     // The real servers kept their journals on this computer of the test, and nowhere else.
     assert.ok(fs.readdirSync(path.join(env.LOCALAPPDATA, NAME)).some((name) => name.endsWith(".sqlite")), "journals beside the installation");
     assert.equal(fs.existsSync(path.join(isolatedStateDirectory, NAME)), false, "none where this process keeps its own state");
   } finally { await leave(); }
 }
+
+test("the check of the real server: a note Obsidian does not show yet is said, and does not fail", { timeout: 180_000 }, (t) =>
+  withSessions(t, [], async ({ home, env, vault, app, cli, run, expect }) => {
+    fs.writeFileSync(path.join(vault, NOTE), "---\nclé: é\n---\r\nmine\r\n");
+    fs.writeFileSync(path.join(vault, "Arrivée.md"), "new\n");
+    app.unseen = ["Arrivée.md"];
+    noteForLong(home, env);
+    const checked = await run(cli, "update").finally(() => delete env.NODE_OPTIONS);
+    expect(checked, "UP_TO_DATE", 0);
+    assert.match(checked.stdout, /\(1 note\(s\) that have just arrived are not shown by Obsidian yet\)/u);
+  }));
 
 test("AI sessions already open: a first folder closes under them and they go on; one more makes them ask for a restart", { timeout: 180_000 }, (t) =>
   withSessions(t, [], async ({ cli, run, expect, next, app, session }) => {

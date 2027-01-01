@@ -45,6 +45,47 @@ async function pluginsRun(state: InstallState, seconds: number): Promise<string 
   return expected.length > 0 ? `Obsidian runs the plugins: ${expected.map(({ id, version }) => `${id} ${version}`).join(", ")}` : undefined;
 }
 
+/** Obsidian was seen learning of a new note 2 to 20 seconds late. */
+const ARRIVAL_SECONDS = 25;
+const JUST_ARRIVED_MS = 10 * 60_000;
+
+/**
+ * Compares the vault on disk with the one that answers, by the notes that reached this disk first. Those Obsidian does
+ * not know yet are waited for, then only tolerated beside an older one whose text is the same on both sides.
+ */
+async function readsThisVault(vault: string, seconds: number, call: (name: string, args: Record<string, unknown>) => Promise<Result>): Promise<string> {
+  const start = Date.now();
+  const notes = fs
+    .readdirSync(vault, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".md") && !entry.name.startsWith("."))
+    .flatMap(({ name }) => {
+      const found = fs.statSync(path.join(vault, name), { throwIfNoEntry: false });
+      // Neither date comes with a copied or synchronized file: both say when it reached this disk, or changed there.
+      return found ? [{ name, since: Math.max(found.ctimeMs, found.birthtimeMs) }] : [];
+    })
+    .sort((a, b) => a.since - b.since)
+    .slice(0, 5);
+  let missing: typeof notes;
+  for (;;) {
+    const listing = JSON.stringify(await call("obsidian_list_notes", { dirPath: "/", recursionDepth: 0, responseMode: "tree" })).normalize("NFC");
+    missing = notes.filter(({ name }) => !listing.includes(JSON.stringify(name.normalize("NFC")).slice(1, -1)));
+    if (missing.length === 0) return `it reads the vault ${path.basename(vault)}`;
+    if (Date.now() - start > Math.min(seconds, ARRIVAL_SECONDS) * 1000) break;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  const settled = (note: { since: number }): boolean => start - note.since > JUST_ARRIVED_MS;
+  const unknown = missing.filter(settled).length;
+  if (unknown > 0) throw failed("The server reads another vault:", `it does not list ${unknown} note(s) present in ${vault}.`);
+  const plain = (text: unknown): string => String(text).replace(/^\uFEFF/u, "").replaceAll("\r\n", "\n");
+  for (const { name } of notes.filter(settled)) {
+    if (plain((await call("obsidian_read_note", { filePath: name })).content) !== plain(fs.readFileSync(path.join(vault, name), "utf8"))) {
+      throw failed("The server reads another vault:", `its note "${name}" is not the one of ${vault}.`);
+    }
+    return `it reads the vault ${path.basename(vault)} (${missing.length} note(s) that have just arrived are not shown by Obsidian yet)`;
+  }
+  throw failed("Obsidian does not show the notes that have just arrived:", `${missing.length} note(s) present in ${vault} for less than ten minutes, and no older one to prove that the server reads this vault. Obsidian may need a moment to see them.`);
+}
+
 /**
  * Starts the server through the same launcher as the AI applications and
  * checks what the user will rely on. Without `writeNote`, nothing is written.
@@ -96,15 +137,7 @@ export async function prove(state: InstallState, writeNote: boolean, seconds = 4
     if (closedCount !== expected) throw failed("The closed folders are not applied:", `the server closes ${closedCount} folder(s) instead of ${expected}.`);
     proofs.push(`server ${runtime.packageVersion} answers, write mode ${state.writeMode}${expected > 0 ? `, folders closed to the AI: ${expected}` : ""}`);
 
-    const listing = JSON.stringify(await call("obsidian_list_notes", { dirPath: "/", recursionDepth: 0, limit: 500 }));
-    const onDisk = fs
-      .readdirSync(state.vault, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-      .slice(0, 5)
-      .map((entry) => entry.name.normalize("NFC"));
-    const missing = onDisk.filter((name) => !listing.normalize("NFC").includes(JSON.stringify(name).slice(1, -1)));
-    if (missing.length > 0) throw failed("The server reads another vault:", `it does not list ${missing.length} note(s) present in ${state.vault}.`);
-    proofs.push(`it reads the vault ${path.basename(state.vault)}`);
+    proofs.push(await readsThisVault(state.vault, seconds, call));
 
     if (state.writeMode !== "readonly" && !vaultAllowsWrites(state.vault)) {
       // Their choice, made in the settings of the plugin: neither a failure nor ours to change.
