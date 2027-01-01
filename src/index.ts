@@ -10,10 +10,12 @@ import { disableOnnxRuntimeTelemetry } from "./services/semanticEncoderProfile.j
 
 disableOnnxRuntimeTelemetry();
 import { stopHttpTransport } from "./mcp-server/transports/httpTransport.js";
+import { answersSent, applicationGone } from "./mcp-server/transports/stdioStop.js";
 import { closeShadow, initializeShadow } from "./mcp-server/transports/shadowTransport.js";
 import { initializeAndStartServer } from "./mcp-server/server.js";
 import { requestContextService, retryWithDelay } from "./utils/index.js";
 import { logger, McpLogLevel } from "./utils/internal/logger.js"; // Import logger instance early
+import { runningToolCalls } from "./utils/internal/activeTool.js";
 import { failureCause, reportFatal, StartupFailure } from "./utils/internal/startupFailure.js";
 import { recordBackendProcess } from "./setup/backendRecord.js";
 // Import Services
@@ -109,6 +111,7 @@ const runShutdown = async (signal: string) => {
     // Close the main MCP server (only relevant for stdio)
     if (server) {
       logger.info("Closing main MCP server (stdio)...", shutdownContext);
+      await answersSent(STOP_GRACE_MS, runningToolCalls);
       await server.close();
       logger.info(
         "Main MCP server (stdio) closed successfully",
@@ -534,6 +537,7 @@ const start = async () => {
     // Handle process signals for graceful shutdown
     process.on("SIGTERM", () => shutdown("SIGTERM", 0));
     process.on("SIGINT", () => shutdown("SIGINT", 0));
+    void applicationGone.then(() => shutdown("the end of its application", 0));
 
     // Handle uncaught exceptions
     process.on("uncaughtException", async (error) => {

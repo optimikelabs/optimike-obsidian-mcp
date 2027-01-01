@@ -7,6 +7,7 @@ import { proxyMutationFailure } from "./utils/proxyMutationFailure.js";
 
 import "./config/toolProfileCli.js";
 import { serveDualStdio } from "./mcp-server/transports/dualStdio.js";
+import { answersSent, applicationGone, createStdioTransport, followAnswers } from "./mcp-server/transports/stdioStop.js";
 import { installLegacyToolCatalog } from "./mcp-server/legacyToolCatalog.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -23,10 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import {
-  StdioServerTransport,
-  type StdioServerHandle,
-} from "@modelcontextprotocol/server/stdio";
+import type { StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 import { mcpProtocolMode } from "./mcp-server/protocolMode.js";
 import {
   READER_CONTEXT_HEADER,
@@ -1379,8 +1377,13 @@ function restrictRuntimeStatusResult(result: CallToolResult, exposed: ReadonlySe
   };
 }
 
+let stopping = false;
 async function shutdown(signal: string) {
+  if (stopping) return;
+  stopping = true;
+  setTimeout(() => process.exit(0), 9_000);
   console.error(`[${packageName}] proxy shutdown on ${signal}`);
+  await answersSent(7_000);
   const connections = new Set<BackendConnection>(retiredConnections);
   if (backend) connections.add(backend);
   await Promise.allSettled([
@@ -1842,7 +1845,9 @@ async function start() {
     );
   } else {
     proxyServer = await createProxyServer();
-    await proxyServer.connect(new StdioServerTransport());
+    const transport = createStdioTransport();
+    await proxyServer.connect(transport);
+    followAnswers(transport);
   }
   console.error(
     `[${packageName}] stdio proxy connected with tool profile ${toolProfile}`,
@@ -1851,6 +1856,8 @@ async function start() {
 
 process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
+// The shared server stays: other applications use it.
+void applicationGone.then(() => shutdown("the end of its application"));
 
 start().catch((error: unknown) => {
   if (error instanceof DeniedFoldersSettingError) console.error(error.guidance);
