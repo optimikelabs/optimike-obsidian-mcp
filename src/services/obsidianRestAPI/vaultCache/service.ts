@@ -279,6 +279,11 @@ export class VaultCacheService {
         operation: "startPeriodicRefresh",
       }),
     );
+    // An index kept from an earlier run misses what changed while no server ran. Comparing dates and sizes on the disk
+    // takes about a second for 9,000 notes; through the API it takes one call per note, and waits for the interval.
+    if (this.lastRefreshStartedAt === null && getVaultRoot() && this.pickRefreshSource() === "filesystem") {
+      void this.refreshCache().catch(() => undefined);
+    }
   }
 
   public stopPeriodicRefresh(): void {
@@ -641,7 +646,7 @@ export class VaultCacheService {
           let vaultIdentity: string | undefined;
           try {
             vaultIdentity = this.linkIndexer ? await this.proveLinkIndexVaultIdentity() : undefined;
-            const source = await this.pickRefreshSource();
+            const source = this.pickRefreshSource();
             if (vaultIdentity && source !== "filesystem") throw new Error("link_index_vault_unavailable");
             // Local REST can briefly miss a just-written file before indexing.
             // Preserve the legacy bounded retries; never retry arbitrary failures.
@@ -932,7 +937,7 @@ export class VaultCacheService {
       if (foreignPaths !== undefined) this.isCacheReady = false;
       const startTime = Date.now();
       const vaultIdentity = this.linkIndexer || this.isolatedLinkIndex ? await this.proveLinkIndexVaultIdentity() : undefined;
-      const refreshSource = await this.pickRefreshSource();
+      const refreshSource = this.pickRefreshSource();
       if (vaultIdentity && refreshSource !== "filesystem") throw new Error("link_index_vault_unavailable");
       // A local Operon snapshot needs filesystem bytes even when old REST
       // rows happen to have identical mtimes and sizes.
@@ -1447,7 +1452,7 @@ export class VaultCacheService {
     }
   }
 
-  private async pickRefreshSource(): Promise<CacheRefreshSource> {
+  private pickRefreshSource(): CacheRefreshSource {
     if (config.obsidianCacheSource === "rest") {
       return "rest";
     }
