@@ -250,6 +250,13 @@ const parts = {
     const applied = await server.call("obsidian_text_patch_apply", { planRef: open.planRef, idempotencyKey: open.idempotencyKey });
     assert.equal(applied.isError, false, applied.text);
     assert.match(readFileSync(path.join(vault, OPEN), "utf8"), /x\n$/u, "an open plan still applies");
+    // A task of an open note is still ticked by Obsidian; one of a closed note is refused before anything is asked.
+    writeFileSync(path.join(vault, "Notes/Tâche.md"), "- [ ] Arroser\n", "utf8");
+    const tick = (notePath) => ({ path: notePath, idempotencyKey: `tick-${notePath}`, operations: [{ op: "complete_task", text: "Arroser" }] });
+    const ticked = await server.call("obsidian_text_patch_plan", tick("Notes/Tâche.md"));
+    assert.equal(ticked.isError, false, ticked.text);
+    assert.match(ticked.text, /- \[x\] Arroser/u);
+    assert.equal(reason(await server.call("obsidian_text_patch_plan", tick(DENIED))), "denied_folder");
   }),
 
   /** External files are answered by the stdio proxy itself, in front of a shared server. */

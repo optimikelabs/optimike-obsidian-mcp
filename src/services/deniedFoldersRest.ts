@@ -24,7 +24,7 @@ const NEUTRAL_ROUTES = new Set([
 ]);
 /** One JSON body naming its note, Canvas or Base; the answer is about that file only. */
 const BODY_PATH_ROUTES = new Set([
-  "notes/read", "notes/cas", "notes/prepare-date", "canvas/read", "canvas/cas",
+  "notes/read", "notes/cas", "notes/prepare-date", "tasks/toggle-preview", "canvas/read", "canvas/cas",
   "note-create/preflight", "note-create/apply", "note-create/inspect",
   "canvas-create/preflight", "canvas-create/apply", "canvas-create/inspect",
   "base-create/preflight", "base-create/apply", "base-create/inspect",

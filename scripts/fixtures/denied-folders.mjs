@@ -281,11 +281,12 @@ export async function startObsidian(vault, { secret = true } = {}) {
       return [200, { ok: true, contractVersion: 1, plugin: { id: "obsidian-atomic-write-bridge", version: "0.10.1" }, lifecycle: LIFECYCLE,
         noteInspect: { contractVersion: 1, supported: true }, settlement: { contractVersion: 1, modifiedTimeFrontmatter: { integrations: [], utcOffsetMinutes: 0 } },
         protection: { contractVersion: 1, frontmatterDateProperties: properties },
-        frontmatterFormat: { contractVersion: 1, supported: true }, limits: { markdownOnly: true },
+        frontmatterFormat: { contractVersion: 1, supported: true }, taskToggle: { contractVersion: 1, supported: true }, limits: { markdownOnly: true },
         backend: { kind: "obsidian-vault-process", bindingFingerprint: BINDING, atomicCas: true, writeEnabled: true, canvasAtomicCas: true, canvasWriteEnabled: true },
         noteCreate: { ...grant, restore: true }, baseCreate: grant, canvasCreate: grant, nativeMove: { ...grant, bindingFingerprint: BINDING }, noteDelete: { ...grant, bindingFingerprint: BINDING, trashPreference: "local", persistentBackendReceipts: false, permanentDeletion: false } }];
     }
     if (note === "canvas/read") return atomic(body.path);
+    if (note === "tasks/toggle-preview") return [200, { contractVersion: 1, bindingFingerprint: BINDING, lines: [body.line.replace("[ ]", "[x]")] }];
     if (note === "notes/read") { const [status, value] = atomic(body.path); return [status, status === 200 ? { ...value, dateManagement: { managed: true } } : value]; }
     if (note === "notes/cas" || note === "canvas/cas") return cas(note, body, body.nextContent);
     if (note === "frontmatter/format") return [200, await nativeFormatFixture(BINDING).inspectFrontmatterFormat(body.yaml)];
