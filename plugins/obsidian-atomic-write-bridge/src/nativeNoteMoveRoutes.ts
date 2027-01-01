@@ -2,6 +2,7 @@ import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { parseLinktext, resolveSubpath, TFile, TFolder, type App, type EventRef } from "obsidian";
+import { fileBeingEdited } from "../../shared/openEditors";
 import { MAX_NOTE_BYTES, sha256 } from "./contract.js";
 import { hasFoldedNameCollision, noteNameFoldKey } from "../../../src/services/noteNameRules.js";
 import { canvasReferences } from "./canvasReferences.js";
@@ -102,12 +103,13 @@ export function createNativeNoteMoveRoutes(
    * is reloaded without them, a note keeps its old link. A Canvas someone is looking at may gain a change at any moment.
    */
   function assertSettled(paths: readonly string[]): void {
+    const edited = fileBeingEdited(app, paths);
+    if (edited) throw new NativeMoveBlockedByFile("note_being_edited", edited);
     app.workspace.iterateAllLeaves((leaf) => {
-      const view = leaf.view as unknown as { file?: { path?: string } | null; dirty?: boolean; containerEl?: HTMLElement };
+      const view = leaf.view as unknown as { file?: { path?: string } | null; containerEl?: HTMLElement };
       const open = view?.file?.path;
-      if (!open || !paths.includes(open)) return;
-      const watched = () => isCanvasPath(open) && !!view.containerEl?.isShown?.() && view.containerEl.ownerDocument.hasFocus();
-      if (view.dirty === true || watched()) throw new NativeMoveBlockedByFile("note_being_edited", open);
+      if (!open || !paths.includes(open) || !isCanvasPath(open)) return;
+      if (view.containerEl?.isShown?.() && view.containerEl.ownerDocument.hasFocus()) throw new NativeMoveBlockedByFile("note_being_edited", open);
     });
   }
   async function canvasesUpdated(plan: { sourcePath: string; notes: readonly { path: string }[] }): Promise<void> {

@@ -1,4 +1,5 @@
 import type { LocalRestApiPublicApi } from "obsidian-local-rest-api";
+import { fileBeingEdited, finishEditorSaves, showWrittenContent } from "../../shared/openEditors";
 import { describeRestRoutes } from "../../shared/restOpenApi";
 import { settingsText } from "../../shared/settingsLanguage";
 import { createHash, randomUUID } from "node:crypto";
@@ -717,6 +718,9 @@ function classifyWriteError(error: any): {
   message: string;
   warnings?: string[];
 } {
+  if (isBaseHashConflict(error)) {
+    return { code: "mtime_conflict", message: "The note is being edited in Obsidian. Nothing was written: read it again." };
+  }
   const message = safeStringProperty(error, "message");
   if (
     typeof message === "string" &&
@@ -2049,6 +2053,8 @@ export default class BasesBridgePlugin extends Plugin {
                 this.bindingFingerprint,
               );
               let beforeSha256 = "";
+              let hideWrite: (() => void) | undefined;
+              await finishEditorSaves(this.app, [request.path]);
               const written = await this.app.vault.process(
                 this.baseFile(request.path),
                 (current) => {
@@ -2057,10 +2063,12 @@ export default class BasesBridgePlugin extends Plugin {
                     request.expectedSha256,
                     request.nextYaml,
                   );
+                  if (fileBeingEdited(this.app, [request.path])) throw new BaseHashConflictError(result.beforeSha256);
+                  hideWrite = showWrittenContent(this.app, request.path, current, result.content);
                   beforeSha256 = result.beforeSha256;
                   return result.content;
                 },
-              );
+              ).catch((error) => { hideWrite?.(); throw error; });
               sendJson(res, 200, {
                 ok: true,
                 contractVersion: BASE_ATOMIC_CONTRACT_VERSION,
@@ -2204,6 +2212,7 @@ export default class BasesBridgePlugin extends Plugin {
 
           await this.ensureFoldersFor(path);
           const existing = this.app.vault.getAbstractFileByPath(path);
+          await finishEditorSaves(this.app, [path]);
           if (existing instanceof TFile)
             await this.app.vault.modify(existing, nextYaml);
           else await this.app.vault.create(path, nextYaml);
@@ -2303,6 +2312,7 @@ export default class BasesBridgePlugin extends Plugin {
 
           await this.ensureFoldersFor(path);
           if (existing instanceof TFile) {
+            await finishEditorSaves(this.app, [path]);
             await this.app.vault.modify(existing, yaml);
             const response: BaseCreateResponse = {
               ok: true,
@@ -2378,6 +2388,7 @@ export default class BasesBridgePlugin extends Plugin {
               continue;
             }
 
+            if (!dryRun) await finishEditorSaves(this.app, [filePath]);
             const abstract = this.app.vault.getAbstractFileByPath(filePath);
             if (!(abstract instanceof TFile)) {
               results.push({
@@ -2438,6 +2449,7 @@ export default class BasesBridgePlugin extends Plugin {
                 await (this.app as any).fileManager.processFrontMatter(
                   abstract,
                   (fm: any) => {
+                    if (fileBeingEdited(this.app, [filePath])) throw new BaseHashConflictError("");
                     for (const [k, v] of Object.entries(setObj)) {
                       fm[k] = v;
                     }

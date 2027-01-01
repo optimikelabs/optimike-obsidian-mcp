@@ -2846,6 +2846,22 @@ test("ordinary scheduling rechecks the caller revision after preview before nati
   assert.equal(applyCalls, 0);
 });
 
+test("what someone is typing is saved before Operon writes, and its old save timer stopped", async () => {
+  const steps: string[] = [];
+  const view = { file: { path: "Tasks.md" }, dirty: true, save: async () => { view.dirty = false; steps.push("saved"); }, _pendingSave: { cancel: () => steps.push("timer stopped") } };
+  const app = { workspace: { iterateAllLeaves: (visit: (leaf: unknown) => void) => visit({ view }) } };
+  const adapter = new OperonDeveloperApiRuntimeAdapter({ ...consumer, app } as typeof consumer, {});
+  (adapter as any).mutationApis.set("update", { mutations: {
+    preview: async () => ({ ok: true, plan: { planDigest: "a".repeat(64), recoveryRef: "dvr1_" + "a".repeat(48) } }),
+    apply: async () => { steps.push("written"); throw new Error("stop here"); },
+  } });
+  (adapter as any).hasMutationCapability = () => true;
+  (adapter as any).getExactTask = async () => ({ identity: { operonId: "abc1234" } });
+  (adapter as any).mapMutationInput = async () => ({ capability: "tasks.update", mutationKind: "update", target: {}, spec: {} });
+  await adapter.executeMutation("update", "abc1234", { description: "x" }, false);
+  assert.deepEqual(steps, ["saved", "timer stopped", "written"]);
+});
+
 test("first-use capabilities list task workflows not negotiated yet, opening nothing", () => {
   let accessorCalls = 0;
   const operon = {

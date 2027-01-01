@@ -1,6 +1,7 @@
 import { inspectInstructionsRoot, instructionsRootProof } from "../../../src/services/vaultInstructionsRoot.js";
 import { REVIEW_WRITE_REQUEST_COMMAND, writeRequestFile } from "../../../src/setup/writeRequest.js";
 import type { LocalRestApiPublicApi } from "obsidian-local-rest-api";
+import { fileBeingEdited, finishEditorSaves, showWrittenContent } from "../../shared/openEditors";
 import { describeRestRoutes } from "../../shared/restOpenApi";
 import { settingsText } from "../../shared/settingsLanguage";
 import { createHash, randomUUID } from "node:crypto";
@@ -778,6 +779,8 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
             let beforeSha256 = "";
             let settleEffect: (() => void) | undefined;
             let written: string;
+            let hideWrite: (() => void) | undefined;
+            await finishEditorSaves(this.app, [request.path]);
             try {
               written = await this.app.vault.process(
                 this.file(request.path, "canvas"),
@@ -787,12 +790,17 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
                     request.expectedSha256,
                     request.nextContent,
                   );
+                  if (fileBeingEdited(this.app, [request.path])) throw new HashConflictError(result.beforeSha256);
                   // Effect point: the fence and the CAS decide in the same synchronous callback.
                   settleEffect = this.effectFence.enter(request.fence);
+                  hideWrite = showWrittenContent(this.app, request.path, current, result.content);
                   beforeSha256 = result.beforeSha256;
                   return result.content;
                 },
               );
+            } catch (error) {
+              hideWrite?.();
+              throw error;
             } finally {
               settleEffect?.();
             }
@@ -1014,6 +1022,7 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
         try {
           assertBindingFingerprint(request.bindingFingerprint, this.bindingFingerprint);
           this.templateDateGuard?.ensure();
+          await finishEditorSaves(this.app, [request.path]);
           const prepared = await this.datePreparation(request);
           const content = prepared.content;
           sendJson(res, 200, { ok: true, contractVersion: 1, path: request.path, content,
@@ -1063,6 +1072,7 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
             );
             this.templateDateGuard?.ensure();
             let beforeSha256 = "";
+            await finishEditorSaves(this.app, [request.path]);
             const completionToken = await this.fdmCompletion.beginForPath(request.path);
             let written: string;
             let settleEffect: (() => void) | undefined;
@@ -1074,6 +1084,7 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
                   request.expectedSha256,
                   request.nextContent,
                 );
+                if (fileBeingEdited(this.app, [request.path])) throw new HashConflictError(result.beforeSha256);
                 // Effect point: a revocation handled before this callback refuses the
                 // write; one handled after it observes effect_in_progress/settled.
                 settleEffect = this.effectFence.enter(request.fence);

@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { TFile, type App, type EventRef } from "obsidian";
+import { fileBeingEdited, finishEditorSaves } from "../../shared/openEditors";
 import { MAX_NOTE_BYTES, sha256 } from "./contract.js";
 import {
   NOTE_DELETE_MAX_BACKLINKS, sealNoteDelete,
@@ -124,6 +125,7 @@ export function createNoteDeleteRoutes(
     },
     trash: async (plan: NoteDeletePreflight, fence) => {
       let fresh;
+      await finishEditorSaves(app, [plan.path]);
       try {
         fresh = await observe(plan.path);
         const checked = sealNoteDelete({
@@ -135,6 +137,7 @@ export function createNoteDeleteRoutes(
       const target = file(plan.path);
       if (!host.enabled() || host.trashOption() !== plan.trashOption) throw new NoteDeleteBeforeEffectConflict();
       physical(plan.path);
+      if (fileBeingEdited(app, [plan.path])) throw new NoteDeleteBeforeEffectConflict();
       // Effect point: the fence admits the attempt in the same tick that starts trashFile.
       let settleEffect: (() => void) | undefined;
       try { settleEffect = options.enterEffect?.(fence); }
