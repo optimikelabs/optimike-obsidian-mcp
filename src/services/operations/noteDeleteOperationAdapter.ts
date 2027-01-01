@@ -12,7 +12,7 @@ import {
   ObsidianNoteReplaceConcurrencyError, ObsidianNoteReplaceJournal,
   type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
-import { undoCaptureRefusal, type UndoCapture } from "./undoRecorder.js";
+import { CONTENT_CHANGED, undoCaptureRefusal, type UndoCapture } from "./undoRecorder.js";
 
 const KIND = "obsidian.note.delete";
 const KEY_PREFIX = "optimike:projection:v1:note-delete:";
@@ -151,6 +151,13 @@ export class NoteDeleteOperationAdapter {
     return this.receipt(row);
   }
 
+  /** The Bridge gives one reason for every outdated seal (text, links, trash setting): the note says whether its text is what changed. */
+  private async conflictCause(row: ObsidianNoteReplacePlan): Promise<string> {
+    try { if (preflight(await this.backend.preflight(row.path, true)).sha256 !== row.beforeSha256) return CONTENT_CHANGED; }
+    catch { /* No longer there or not readable: another cause. */ }
+    return "note_delete_precondition_conflict";
+  }
+
   private observation(value: unknown, row: ObsidianNoteReplacePlan): NoteDeleteObservation {
     const result = Observation.safeParse(value);
     if (!result.success) bad("delete_observation_invalid");
@@ -200,7 +207,8 @@ export class NoteDeleteOperationAdapter {
         path: plan.path, bindingFingerprint: row.bindingFingerprint, preconditionDigest: row.requestDigest,
         ...(fenceEpoch ? { fence: { contractVersion: 1 as const, epoch: fenceEpoch, attemptId } } : {}) }), row);
       row = this.journal.transition(row.operationId, ["applying"], observed.outcome,
-        observed.outcome === "committed" ? undefined : "note_delete_not_committed", attemptId);
+        observed.outcome === "committed" ? undefined
+          : observed.outcome === "conflict" ? await this.conflictCause(row) : "note_delete_not_committed", attemptId);
     } catch {
       try { row = this.journal.transition(row.operationId, ["applying"], "outcome_unknown", "note_delete_reply_unavailable", attemptId); }
       catch (error) {
@@ -227,7 +235,7 @@ export class NoteDeleteOperationAdapter {
       } else if (observed.outcome === "conflict" && ["applying", "outcome_unknown"].includes(row.status)) {
         // The identity-checked backend receipt proves rejection before dispatch.
         row = this.journal.transition(row.operationId, ["applying", "outcome_unknown"],
-          "conflict", "note_delete_precondition_conflict", row.executionOwner?.attemptId);
+          "conflict", await this.conflictCause(row), row.executionOwner?.attemptId);
       }
     } catch {
       row = this.require(reference);

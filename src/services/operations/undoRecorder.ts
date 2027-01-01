@@ -22,8 +22,13 @@ const RETRY_DELAY_MS = 100;
 export const UNDO_CAPTURE_FAILED = "undo_capture_failed" as const;
 const CAPTURE_MESSAGE = "The previous text could not be kept for undo, so nothing was written. Check whether another program holds the undo file, then plan again with a new idempotencyKey. Setting MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0 switches undo off.";
 
-/** The refusal shown in the receipt of a write stopped because its previous text could not be kept. */
+/** Stored by every governed write that stops because its file is no longer the one that was previewed. */
+export const CONTENT_CHANGED = "content_changed_since_plan" as const;
+const CONTENT_CHANGED_MESSAGE = "The file changed since the preview, or someone is writing in it right now. Nothing was written. Read it again, then make a new preview with a new idempotencyKey.";
+
+/** The refusal shown in the receipt of a write stopped just before its effect: the file changed, or its previous text could not be kept. */
 export function undoCaptureRefusal(plan: Pick<ObsidianNoteReplacePlan, "status" | "failure">) {
+  if (plan.status === "conflict" && plan.failure === CONTENT_CHANGED) return { refusal: { reasonCode: CONTENT_CHANGED, message: CONTENT_CHANGED_MESSAGE, mutationMayHaveApplied: false as const } };
   if (plan.status !== "rejected") return {};
   if (plan.failure === UNDO_CAPTURE_FAILED) return { refusal: { reasonCode: UNDO_CAPTURE_FAILED, message: CAPTURE_MESSAGE, mutationMayHaveApplied: false as const } };
   if (plan.failure === "disk_full") return { refusal: { reasonCode: "disk_full" as const, message: DISK_FULL_MESSAGES.disk_full, mutationMayHaveApplied: false as const } };
@@ -186,7 +191,7 @@ export class UndoCapture {
             const expected = sealed[at + index];
             // What is kept must be exactly what the sealed operation is about to replace.
             if (note.path !== expected.path || !sealsText(expected.sha256, note.content))
-              return { outcome: "conflict", reason: "note_changed_before_effect" };
+              return { outcome: "conflict", reason: CONTENT_CHANGED };
             images.push({ path: note.path, text: note.content, role: note.path === row.path ? "self" : "neighbour" });
           }
         }

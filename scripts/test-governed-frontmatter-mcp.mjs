@@ -644,6 +644,7 @@ try {
     },
   );
   assert.equal(stableConflict.payload.outcome, "conflict");
+  assert.equal(stableConflict.payload.refusal?.reasonCode, "content_changed_since_plan");
   assert.equal(fake.content, driftedContent);
 
   fake.reset();

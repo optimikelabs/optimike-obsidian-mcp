@@ -172,7 +172,7 @@ try {
     for (const changed of ["N.md", "V.md"]) {
       const text = notes[changed];
       notes[changed] = "écrit entre-temps";
-      assert.deepEqual(await before(), { outcome: "conflict", reason: "note_changed_before_effect" }, changed);
+      assert.deepEqual(await before(), { outcome: "conflict", reason: "content_changed_since_plan" }, changed);
       notes[changed] = text;
     }
     assert.deepEqual(prepared, [["scellé", "[[N]]"]], "a text that is not the sealed one is never kept");

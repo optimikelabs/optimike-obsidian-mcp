@@ -340,6 +340,7 @@ try {
     f.backend.replace = async () => { throw markAtomicWritePreDispatchError(new McpError(BaseErrorCode.CONFLICT, "Trusted wrapper refused before dispatch.")); };
     const r = await f.adapter.apply(p.planRef, "test", "deferred");
     assert.equal(r.outcome, "conflict");
+    assert.equal(r.refusal, undefined, "a conflict with another cause keeps its own explanation");
     assert.equal(r.postflight.checkAfter, undefined);
     assert.equal(f.backend.replaceCalls, 0);
   }
@@ -360,7 +361,9 @@ try {
     assert.equal(r.phase, "applying");
     f.restart();
     f.advance(37250);
-    assert.equal((await f.adapter.status(p.planRef)).outcome, "conflict");
+    const settled = await f.adapter.status(p.planRef);
+    assert.equal(settled.outcome, "conflict");
+    assert.equal(settled.refusal?.reasonCode, "content_changed_since_plan");
     assert.ok(f.backend.content.endsWith("concurrent edit\n"));
     assert.equal(f.backend.replaceCalls, 1);
   }

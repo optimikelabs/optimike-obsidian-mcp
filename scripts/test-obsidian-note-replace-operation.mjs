@@ -496,6 +496,9 @@ try {
     const result = await adapter.apply(planned.planRef, "strict-base-cas-conflict");
     assert.equal(result.outcome, "conflict");
     assert.equal(backend.replaceCalls, 1);
+    assert.deepEqual(result.refusal, { reasonCode: "content_changed_since_plan", mutationMayHaveApplied: false,
+      message: "The file changed since the preview, or someone is writing in it right now. Nothing was written. Read it again, then make a new preview with a new idempotencyKey." });
+    assert.deepEqual((await adapter.status(planned.planRef)).refusal, result.refusal, "the status says the same");
     assert.equal(backend.content, "concurrent edit", "the effect-point CAS protects an edit that arrives after apply preflight");
   }
 
@@ -608,6 +611,7 @@ try {
     });
     const result = await adapter.apply(planned.planRef, "binding-conflict");
     assert.equal(result.outcome, "conflict");
+    assert.equal(result.refusal, undefined, "another vault answered: reading the note again would not help");
     assert.equal(backend.content, "before");
     assert.equal(backend.replaceCalls, 1);
   }

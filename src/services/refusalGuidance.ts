@@ -98,7 +98,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
   reread_state: [
     "vault_instructions_unread", "vault_instructions_changed_since_plan", "vault_instructions_plan_unsealed",
     "apply_confirmation_target_changed",
-    "literal_not_found", "task_not_found", "frontmatter_key_missing", "frontmatter_format_changed", "note_replace_base_changed",
+    "content_changed_since_plan", "literal_not_found", "task_not_found", "frontmatter_key_missing", "frontmatter_format_changed", "note_replace_base_changed",
     "note_source_proof_invalid", "atomic_write_status_not_sealed", "date_preparation_not_started",
     "proposal_authority_mismatch", "proposal_base_changed",
     "create_preflight_identity_mismatch", "note_create_target_exists", "file_create_target_exists",

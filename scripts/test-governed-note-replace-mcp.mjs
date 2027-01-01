@@ -1607,6 +1607,7 @@ try {
     idempotencyKey: "stale-target",
   });
   assertTerminal(stale.payload, "conflict");
+  assert.equal(stale.payload.refusal?.reasonCode, "content_changed_since_plan");
   assert.equal(fake.successfulWrites, staleWrites);
   assert.equal(fake.content, editB, "apply preserves an edit made after planning");
 
@@ -1620,6 +1621,7 @@ try {
   const noDispatchCas = fake.casRequests;
   const noDispatchResult = await call(session, "obsidian_note_replace_apply", { planRef: noDispatchPlan.payload.planRef, idempotencyKey: "pre-dispatch-conflict-with-date-window", completionMode: "deferred" });
   assertTerminal(noDispatchResult.payload, "conflict");
+  assert.equal(noDispatchResult.payload.refusal?.reasonCode, "content_changed_since_plan");
   assert.equal(noDispatchResult.payload.postflight.checkAfter, undefined);
   assert.equal(fake.casRequests, noDispatchCas);
   assert.ok(fake.content.includes("concurrent edit"));

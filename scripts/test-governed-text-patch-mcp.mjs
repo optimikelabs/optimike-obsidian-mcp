@@ -36,6 +36,7 @@ const { registerGovernedTextPatchTools } = await import(
   async () =>
     import("../dist/mcp-server/tools/governedTextPatchTools/registration.js"),
 );
+const { CONTENT_CHANGED, undoCaptureRefusal } = await import("../dist/services/operations/undoRecorder.js");
 const { GovernedTextPatchRuntime } = await import(
   "../src/services/textPatchProjectionRuntime.ts"
 ).catch(async () => import("../dist/services/textPatchProjectionRuntime.js"));
@@ -307,6 +308,7 @@ class FakeGovernedNoteReplaceRuntime {
         bindingFingerprint: plan.bindingFingerprint,
       },
       target: { kind: "vault-markdown-note", logicalRef: plan.path },
+      ...undoCaptureRefusal({ status: plan.status, failure: CONTENT_CHANGED }),
       beforeProof: { kind: "sha256", digest: plan.beforeSha256 },
       ...(plan.status === "committed"
         ? { afterProof: { kind: "sha256", digest: plan.afterSha256 } }
@@ -813,6 +815,7 @@ try {
     idempotencyKey: "stale",
   });
   assert.equal(stale.payload.outcome, "conflict");
+  assert.equal(stale.payload.refusal?.reasonCode, "content_changed_since_plan");
   assert.equal(fake.successfulWrites, 0);
 
   fake.reset();
@@ -1023,6 +1026,7 @@ try {
   const concurrentCombinedContent = fake.content;
   const staleResult = await call(first, "obsidian_text_patch_apply", { planRef: staleCombined.payload.planRef, idempotencyKey: "combined-stale", responseMode: "compact" });
   assert.equal(staleResult.payload.outcome, "conflict");
+  assert.match(staleResult.payload.refusal?.message ?? "", /new preview with a new idempotencyKey/u, "the compact answer guides too");
   assert.equal(fake.content, concurrentCombinedContent);
   assert.equal(fake.successfulWrites, 0);
   // Opt-in apply confirmation (MCP_APPLY_CONFIRMATION=elicit, dual only).
