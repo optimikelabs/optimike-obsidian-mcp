@@ -87,7 +87,8 @@ test("a server set by hand is replaced whole: one server left, its closed folder
     assert.deepEqual(Object.keys(servers()).sort(), ["autre", "optimike-obsidian"]);
     assert.deepEqual(state().vaults[0].deniedFolders, ["Journal intime"], "a folder closed by hand stays closed");
     assert.match(next(replaced), /Closed to the AI: "Journal intime"/u);
-    assert.doesNotMatch(next(replaced), /set by hand/u);
+    assert.doesNotMatch(next(replaced), /set by hand stays/u);
+    assert.match(next(replaced), /must be restarted once .*Until that restart, a session open with a server set by hand keeps it, and its rights/u);
     expect(await run(cli, "setup"), "INSTALLED", 0);
     expect(await run(cli, "uninstall"), "UNINSTALLED", 0);
     assert.deepEqual(servers(), before);

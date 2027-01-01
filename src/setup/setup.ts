@@ -173,7 +173,7 @@ export async function setup(options: SetupOptions): Promise<number> {
     throw new SetupStop("UPDATE_FIRST", `Version ${state.current.version} is installed and this command is version ${packageVersion()}.`, `Run the update command first: npx -y optimike-obsidian-mcp@latest update. If the user went back to ${state.current.version} on purpose, use optimike-obsidian-mcp@${state.current.version} instead of @latest in this command.`, EXIT.needsAnswer);
   }
   // Before the first change: a configuration we must not touch stops everything, not half of it.
-  for (const target of clients) planClient(target, serverCommand(), options.replace === true);
+  for (const target of clients) planClient(target, serverCommand(), chosen.path, options.replace === true);
 
   const sameVault = state !== undefined && obsidian.samePath(state.vault, chosen.path);
   const vaults = state?.vaults ?? [];
@@ -266,7 +266,7 @@ export async function setup(options: SetupOptions): Promise<number> {
     if (changed) await stopBackend(next.backendPort);
   }
   for (const target of clients) {
-    await connectClient(target, server, records, options.replace === true, report, save);
+    await connectClient(target, server, chosen.path, records, options.replace === true, report, save);
     save();
   }
   const others = otherServers(options.dryRun && options.replace ? [] : detectClients(), chosen.path);
@@ -317,13 +317,14 @@ export async function setup(options: SetupOptions): Promise<number> {
   }
   for (const proof of await prove(next, true, options.waitSeconds)) report.ok(proof);
   // An open application may have saved its settings over ours meanwhile: check, and write again if needed.
-  for (const target of clients) await connectClient(target, server, records, false, report);
+  for (const target of clients) await connectClient(target, server, chosen.path, records, false, report);
   pruneVersions([next.current, ...(next.previous ? [next.previous] : [])]);
   report.result(
     keptClosed ? "FOLDERS_KEPT_CLOSED" : refused ? "INSTALLED_READ_ONLY" : "INSTALLED",
     (next.restartNeeded
       ? "Tell the user to restart their AI applications now, this one included: the list of closed folders changed, and the sessions already open refuse every tool of this server until then. "
       : `Tell the user: ${clients.map((target) => CLIENT_NAMES[target.id]).join(" and ") || "the AI application"} must be restarted once to see the server "${SERVER_NAME}". `) +
+      "Until that restart, a session open with a server set by hand keeps it, and its rights. " +
       (refused
         ? "Writing was not allowed in Obsidian: the AI can read this vault and cannot change it. Respect this answer: do not ask again, and do not turn writing on another way."
         : next.writeMode === "readonly"
