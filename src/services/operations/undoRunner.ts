@@ -5,7 +5,7 @@ import { runTrace } from "./changeTrace.js";
 import { operationDigest } from "./contract.js";
 import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
 import { diskFullRefusal } from "./diskFull.js";
-import { asksFor, headerLinkFollowed, linkPath, linkSpellingPairs, maskedLinksSha256, spellsPath, type LinkPair } from "./linkForms.js";
+import { asksFor, endsLike, headerLinkFollowed, headerNames, linkPath, linkSpellingPairs, maskedLinksSha256, spellsPath, type LinkPair } from "./linkForms.js";
 import {
   RUN_PREFIXES, UNDO_CONTRACT_VERSION, type RunKind, type RunState, type RunView, type Step, type StepRunner, type StepState,
 } from "./undoContract.js";
@@ -303,7 +303,7 @@ export class UndoRunner implements StepRunner {
       if (path === step.from || announced.has(path)) continue;
       // A step taken back on its own put its note there again; any other note at this path is a newcomer.
       const back = moves.find((move) => move.done && move.from === path);
-      if (!back || await this.sealMove(path) !== back.maskedSha256) return path;
+      if (!back || !sameSeal(await this.sealMove(path), back.maskedSha256)) return path;
     }
     return undefined;
   }
@@ -346,7 +346,7 @@ export class UndoRunner implements StepRunner {
     }
     if (step.type === "move") {
       const [source, target] = await Promise.all([this.engine.read(step.from), this.engine.read(step.to)]);
-      const same = async (note: { content: string } | undefined) => !!note && this.masked(note.content, await this.keys()) === step.maskedSha256;
+      const same = async (note: { content: string } | undefined) => !!note && sameSeal(this.masked(note.content, await this.keys()), step.maskedSha256);
       if (source) return !target || await same(source) ? false : "elsewhere";
       return await same(target) || "elsewhere";
     }
@@ -360,10 +360,13 @@ export class UndoRunner implements StepRunner {
   private changeKeys(operationId: string): string[] { return this.store().getChange(operationId)?.dateKeys ?? []; }
   private async keys(): Promise<string[]> { return this.engine.dateKeys(await this.engine.status()); }
   private masked(content: string, keys: readonly string[]): string { return maskedLinksSha256(withoutDates(content, keys)); }
-  /** The seal of a move step: what the note says, its links and the dates of a plugin apart. */
+  /** The seal of a move step: what the note says, its links and the dates of a plugin apart. Then the same once Obsidian has
+   * written the header again: an earlier move of the group does it to repair a link there. */
   async sealMove(path: string): Promise<string | undefined> {
     const note = await this.engine.read(path);
-    return note && this.masked(note.content, await this.keys());
+    if (!note) return undefined;
+    const keys = await this.keys();
+    return [note.content, ...await this.rewrittenForms(note.content)].map((text) => this.masked(text, keys)).join(" ");
   }
 
   /** What Obsidian shows of the links once repaired, as the status of the move reports it. */
@@ -383,7 +386,7 @@ export class UndoRunner implements StepRunner {
     if (step.type === "move") {
       const now = await this.sealMove(step.from);
       if (now === undefined) return { state: "refused", reasonCode: "undo_note_missing" };
-      if (now !== step.maskedSha256) return { state: "refused", reasonCode: "undo_note_changed" };
+      if (!sameSeal(now, step.maskedSha256)) return { state: "refused", reasonCode: "undo_note_changed" };
       return { operation: this.engine.move(step.from, step.to) };
     }
     const change = this.store().getChange(step.operationId);
@@ -426,7 +429,7 @@ export class UndoRunner implements StepRunner {
     let pairs = linkSpellingPairs(withoutDates(kept, dateKeys), current);
     if (!pairs) for (const form of await this.rewrittenForms(kept)) {
       pairs = linkSpellingPairs(withoutDates(form, dateKeys), current);
-      if (pairs && !headerLinkFollowed(form, now, path, moves)) return false;
+      if (pairs && !headerLinkFollowed(form, now, path, moves) && !await this.nameFollowed(form, path, moves)) return false;
       if (pairs) break;
     }
     if (!pairs) return false;
@@ -445,6 +448,14 @@ export class UndoRunner implements StepRunner {
       moves.some((step) => asksFor(pair.kept, step.from, path) && leadsTo(pair.now, step.to));
     return pairs.every((pair) => sameHomonym(pair) || ledNowhere(pair) || moved.some((note) => leadsTo(pair.kept, note) && leadsTo(pair.now, note)));
   }
+  /**
+   * True when the header holds the name alone of a note that came back from another name. The link could not stay as it was
+   * meanwhile, so Obsidian wrote this header. Only Obsidian can say which note a name leads to.
+   */
+  private async nameFollowed(kept: string, path: string, moves: readonly { from: string; to: string }[]): Promise<boolean> {
+    const names = headerNames(kept), leads = names.length ? await this.engine.resolveLinks(path, names).catch(() => undefined) : undefined;
+    return !!leads && moves.some((step) => names.some((name, index) => leads[index] === step.to && !endsLike(name, step.from)));
+  }
   /** A kept header that is not valid YAML is never written again by Obsidian. */
   private async rewrittenForms(kept: string): Promise<string[]> {
     try { return await this.engine.rewrittenForms(kept); } catch (error) {
@@ -453,6 +464,9 @@ export class UndoRunner implements StepRunner {
     }
   }
 }
+
+/** The note as it is now is one of the forms the seal allows. */
+export const sameSeal = (now: string | undefined, seal: string) => now !== undefined && seal.split(" ").includes(now.split(" ")[0]);
 
 const bareName = (path: string) => path.slice(path.lastIndexOf("/") + 1).toLowerCase();
 

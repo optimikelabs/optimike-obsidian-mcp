@@ -585,6 +585,34 @@ sections["move-header"] = async () => {
   t.vault.notes.set("B/Loin.md", t.vault.notes.get("B/Loin.md").replace(" # gardé", ""));
   assert.deepEqual((await t.undo(removed.planRef)).linksRepairedOnly, ["B/Loin.md"]);
   assert.doesNotMatch(t.vault.notes.get("B/Loin.md"), /gardé/u);
+  // The name alone: a note renamed had it rewritten, so the comment comes back. In the same folder, or from another one.
+  for (const [to, link] of [["A/Neuve.md", "Idée"], ["Archives/Neuve.md", "idée"]]) {
+    start(loose(link));
+    const before = t.vault.bytes(), renamed = await go(to);
+    assert.match(t.vault.notes.get("B/Loin.md"), /\[\[Neuve\]\]/u);
+    assert.doesNotMatch(t.vault.notes.get("B/Loin.md"), /gardé/u);
+    if (link === "Idée") {
+      const back = await t.undo(renamed.planRef);
+      assert.deepEqual([t.vault.bytes(), back.exactNotes, back.linksRepairedOnly], [before, 2, []], to);
+    } else {
+      // What the person changed since stays, and the answer names the note.
+      t.vault.notes.set("B/Loin.md", t.vault.notes.get("B/Loin.md").replace("- b", "- c"));
+      assert.deepEqual((await t.undo(renamed.planRef)).linksRepairedOnly, ["B/Loin.md"]);
+      assert.match(t.vault.notes.get("B/Loin.md"), /\[\[Idée\]\]"\ntags:\n *- a\n *- c\n/u);
+    }
+  }
+  // Only the folder changed, and the name never did: a comment the person removed does not come back.
+  const named = (comment) => `---\nprojet: "[[Idée]]"${comment}\n---\nvoir [[Idée]]\n`;
+  start(named(" # gardé"));
+  const folder = await go("Archives/Idée.md");
+  assert.equal(t.vault.notes.get("B/Loin.md"), named(" # gardé"), "Obsidian had nothing to write");
+  t.vault.notes.set("B/Loin.md", named(""));
+  assert.deepEqual((await t.undo(folder.planRef)).linksRepairedOnly, ["B/Loin.md"]);
+  assert.equal(t.vault.notes.get("B/Loin.md"), named(""));
+  // A Bridge that cannot say where a name leads: nothing is sure, the text of the note stays.
+  start(loose("Idée"));
+  t.vault.oldBridge = true;
+  assert.deepEqual((await t.undo((await go("A/Neuve.md")).planRef)).linksRepairedOnly, ["B/Loin.md"]);
   await t.end();
 };
 

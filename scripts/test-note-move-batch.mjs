@@ -1,5 +1,5 @@
 // Several notes moved behind one plan, on a disposable vault: `node scripts/test-note-move-batch.mjs [section...]`.
-// Sections: together-shortest, together-absolute, together-relative, stopped, cut-server-before-1 to -4, cut-server-after-1 to -4, cut-obsidian, order, refused, dates, links, changed, added, same-name, long-path, unfinished, taken-back, disk-full, damaged, edited-after-cut, said-twice. Each starts its own server.
+// Sections: together-shortest, together-absolute, together-relative, stopped, cut-server-before-1 to -4, cut-server-after-1 to -4, cut-obsidian, order, refused, dates, links, changed, added, same-name, header-moved, long-path, unfinished, taken-back, disk-full, damaged, edited-after-cut, said-twice. Each starts its own server.
 import { damage } from "./test-support/damaged-database.mjs";
 import { isolatedStateDirectory } from "./test-support/isolated-state.mjs";
 import { startServer, UndoVault } from "./test-support/undo-vault.mjs";
@@ -519,6 +519,42 @@ sections["same-name"] = async () => {
   assert.match(off.error.details.items[0].hint, /Automatically update internal links/u);
   const alone = await t.server.write("obsidian_note_move", { sourcePath: "a.md", destinationPath: "X/N.md" });
   assert.equal(alone.outcome, "committed");
+  await t.end();
+};
+sections["header-moved"] = async () => {
+  const t = await setup("header-moved");
+  // A note of the batch cites another one in properties that Obsidian writes again to repair the link: not a change by someone.
+  const citing = (link) => `---\n# gardé\nk:   "[[${link}]]"\nn: 007\n---\n[[${link}]]\n`;
+  const lines = (pairs) => pairs.map(([sourcePath, destinationPath]) => ({ sourcePath, destinationPath }));
+  const a = ["a.md", "K.md"], d = ["D.md", "L/D.md"], taken = ["a.md", "N.md"];
+  for (const [label, link, pairs] of [["the cited note first", "a", [a, d]], ["the citing note first", "a", [d, a]],
+    ["a name no note has yet, taken last", "N", [d, taken]], ["and taken first", "N", [taken, d]]]) {
+    t.reset({ "a.md": "a\n", "D.md": citing(link) });
+    const before = t.vault.bytes(), plan = await t.planned(lines(pairs)), view = await t.apply(plan);
+    assert.deepEqual([view.state, t.vault.notes.has("D.md")], ["done", false], `${label}: ${JSON.stringify(view.steps)}`);
+    const back = await t.undo(plan.planRef);
+    assert.deepEqual([back.linksRepairedOnly, t.vault.bytes()], [[], before], label);
+  }
+  // Someone writes in that note between the two moves, in its text or in its properties: the batch and its undo stop there.
+  for (const [was, is] of [["\n---\n[[", "\n---\nune phrase [["], ["n: 7", "n: 8"], ["n: 7", "n: 7\nm: 1"]]) {
+    const write = (note) => { const text = t.vault.notes.get(note), next = text.replace(was, is); assert.notEqual(next, text); t.vault.notes.set(note, next); };
+    const between = (note) => { let done = false; t.vault.after = (route) => { if (route === "/native-note-move/apply" && !done) { done = true; write(note); } }; };
+    t.reset({ "a.md": "a\n", "D.md": citing("a") });
+    const plan = await t.planned(lines([a, d]));
+    between("D.md");
+    const view = await t.apply(plan);
+    assert.deepEqual([view.state, states(view), view.steps[1].reasonCode], ["stopped", ["done", "refused"], "move_note_changed"], is);
+    assert.ok(t.vault.notes.get("D.md").includes(is));
+    // The undo moves `N.md` back first, then the note that waited for that name.
+    t.reset({ "a.md": "a\n", "D.md": citing("N") });
+    const other = await t.planned(lines([d, taken]));
+    assert.equal((await t.apply(other)).state, "done");
+    const key = randomUUID(), { planRef } = await t.server.call("obsidian_undo_plan", { changeRef: other.planRef, idempotencyKey: key });
+    between("L/D.md");
+    const undone = await t.server.call("obsidian_undo_apply", { planRef, idempotencyKey: key });
+    assert.deepEqual([undone.state, undone.steps.slice(0, 2).map((step) => step.state), undone.steps[1].reasonCode], ["stopped", ["done", "refused"], "undo_note_changed"], is);
+    assert.ok(t.vault.notes.get("L/D.md").includes(is));
+  }
   await t.end();
 };
 sections["long-path"] = async () => {

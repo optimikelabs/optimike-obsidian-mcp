@@ -246,7 +246,7 @@ export class UndoService {
       if (taken && !held) refuse("undo_path_taken", { path: to });
       const kept = this.store.imageText(change.operationId, to);
       if (kept === undefined) warnings.push({ code: "links_repaired_not_exact" });
-      else if (maskedLinksSha256(withoutDates(kept, change.dateKeys)) !== await this.runner.sealMove(from)) warnings.push({ code: "content_changed_since_move", paths: [from] });
+      else if (maskedLinksSha256(withoutDates(kept, change.dateKeys)) !== maskedSha256!.split(" ")[0]) warnings.push({ code: "content_changed_since_move", paths: [from] });
       created.push(...await this.engine.createdFolders(change.changeRef!));
       const affects = await this.checkMove(from, to, held, names);
       steps.push({ type: "move", from, to, maskedSha256: maskedSha256!, affects });

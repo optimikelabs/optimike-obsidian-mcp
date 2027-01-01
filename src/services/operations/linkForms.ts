@@ -50,18 +50,21 @@ export function spellsPath(target: string, note: string, source: string): boolea
 
 const bare = (note: string) => `/${note.normalize("NFC").toLowerCase().replace(/\.md$/u, "")}`;
 /** True when the path of the note ends like the link: alone to do so, it is the note the link leads to. */
-const endsLike = (target: string, note: string) => bare(note).endsWith(bare(linkPath(target).replace(/^\/+/u, "")));
+export const endsLike = (target: string, note: string) => bare(note).endsWith(bare(linkPath(target).replace(/^\/+/u, "")));
 /** True when a link that leads nowhere would lead to a note at this path. */
 export const asksFor = (target: string, note: string, source: string) => endsLike(target, note) || spellsPath(target, note, source);
+
+const headerTargets = (text: string) => { const header = frontmatterEnvelope(text); return header ? split(text.slice(0, header.end)).targets : []; };
+/** The links of the header that are a name alone, without a folder. */
+export const headerNames = (text: string) => [...new Set(headerTargets(text).map(linkPath))].filter((name) => name && !name.includes("/"));
 
 /**
  * True when Obsidian had to write the header of the note at `source` again while a linked note was away: a link there is
  * spelled otherwise since, or spells the very path the note had left. The two texts differ only by their links.
  */
 export function headerLinkFollowed(kept: string, now: string, source: string, moves: readonly { from: string; to: string }[]): boolean {
-  const targets = (text: string) => { const header = frontmatterEnvelope(text); return header ? split(text.slice(0, header.end)).targets : []; };
-  const current = targets(now);
+  const current = headerTargets(now);
   // A note that moved along may keep its relative links: only a full path is certain there.
   const from = moves.some(({ to }) => to === source) ? "" : source;
-  return targets(kept).some((target, index) => target !== current[index] || moves.some((move) => spellsPath(target, move.to, from) && !endsLike(target, move.from)));
+  return headerTargets(kept).some((target, index) => target !== current[index] || moves.some((move) => spellsPath(target, move.to, from) && !endsLike(target, move.from)));
 }
