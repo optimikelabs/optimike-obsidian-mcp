@@ -460,6 +460,15 @@ const backend = createServer(async (request, response) => {
     }
     return;
   }
+  if (args.failedAfterRun) {
+    // The write ran, then the server failed to deliver its result.
+    json(response, args.failedAfterRun, {
+      jsonrpc: "2.0",
+      error: { code: args.failedAfterRun === 400 ? -32602 : -32603, message: "PRIVATE_BACKEND_MESSAGE" },
+      id: message.id,
+    });
+    return;
+  }
   if (args.governedLoss) {
     state.governedLossRequests = (state.governedLossRequests ?? 0) + 1;
     response.destroy(Object.assign(new Error("PRIVATE_BACKEND_MESSAGE"), { code: "ECONNRESET" }));
@@ -1054,6 +1063,21 @@ try {
     assert.equal(error.details.nextAction, "obsidian_text_patch_status", scenario);
     assert.equal(state.governedAdmission[scenario].length, 1, `${scenario}: never sent again`);
   }
+
+  // A direct write has no plan to check: a server failure must not read as a
+  // refusal, which would invite the caller to send it again.
+  for (const status of [200, 499, 500, 504]) {
+    await assert.rejects(
+      client.callTool({ name: "mutation_probe", arguments: { failedAfterRun: status } }),
+      (error) => /backend_outcome_unknown/u.test(String(error)) && !/rejected|PRIVATE/u.test(String(error)),
+      `${status}: the write may have run`,
+    );
+  }
+  await assert.rejects(
+    client.callTool({ name: "mutation_probe", arguments: { failedAfterRun: 400 } }),
+    /MCP backend rejected the request \(status=400\)/u,
+    "a refusal is still reported as one",
+  );
 
   // A server that dies after it opened the reply stream: the caller learns it
   // at once, not at the 60 s request timeout, and a write is never sent again.

@@ -49,6 +49,7 @@ import { APPLY_CONFIRMATION_INPUT_KEY } from "./services/applyConfirmation.js";
 import {
   Client,
   ProtocolError,
+  ProtocolErrorCode,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import {
@@ -801,18 +802,21 @@ function backendOutcomeUnknownAfterRetryError(): Error {
 }
 
 /**
- * Only an answer can reject a call. Without one (timeout, closed connection),
- * a call that is not proven read-only may have run.
+ * Only a refusal can reject a call. A lost answer, a server failure (HTTP 5xx,
+ * 499, internal error) or an unreadable answer can all follow a write that ran.
  */
 function backendCallError(failure: unknown, originalError: unknown): Error {
-  const answered =
-    originalError instanceof SdkHttpError ||
-    originalError instanceof ProtocolError;
+  const refused =
+    originalError instanceof SdkHttpError
+      ? originalError.status < 499 ||
+        parseHttpAdmissionError(originalError) !== undefined
+      : originalError instanceof ProtocolError &&
+        originalError.code !== ProtocolErrorCode.InternalError;
   return failure instanceof BackendOperationError &&
     !failure.networkReplayAuthorized &&
-    !answered
+    !refused
     ? new Error(
-        "MCP backend_outcome_unknown: no answer came back for a non-read-only call that may have run; the proxy did not replay it.",
+        "MCP backend_outcome_unknown: a non-read-only call may have run and nothing proves that it was refused; the proxy did not replay it.",
       )
     : backendApplicationError(originalError);
 }
