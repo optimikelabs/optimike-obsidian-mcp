@@ -117,8 +117,8 @@ for (const name of requiredDocs) {
 }
 const qualifiedBridgeVersions = {
   "obsidian-atomic-write-bridge": "0.12.0",
-  "obsidian-bases-bridge": "1.3.4",
-  "obsidian-operon-bridge": "0.9.10",
+  "obsidian-bases-bridge": "1.3.5",
+  "obsidian-operon-bridge": "0.9.11",
 };
 for (const bridge of Object.keys(qualifiedBridgeVersions)) {
   const dir = `plugins/${bridge}`;

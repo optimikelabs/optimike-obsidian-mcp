@@ -174,7 +174,7 @@ export class UndoVault {
 
   baseRoute(route, body) {
     const common = { ok: true, contractVersion: 1, bindingFingerprint: this.binding };
-    if (route === "/status") return { ...common, plugin: { id: "obsidian-bases-bridge", version: "1.3.4" },
+    if (route === "/status") return { ...common, plugin: { id: "obsidian-bases-bridge", version: "1.3.5" },
       backend: { kind: "obsidian-vault-process-base", bindingFingerprint: this.binding, atomicCas: true, writeEnabled: this.allow.base === true },
       limits: { baseOnly: true, sourcePreservingCompilerRequired: true }, migration: { legacyConfigWritesEnabled: false } };
     const yaml = this.bases.get(body?.path);
