@@ -20,7 +20,7 @@ Without the setting, nothing changes. `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` keeps it
 
 - **Answers without the closed notes**: search, lists, links, tasks and the state of the server give none of their text, titles, paths, tags or properties, and do not count them. The exceptions are in [What the setting does not protect](#what-the-setting-does-not-protect). Bases cannot be queried while a folder is closed: see [What stops working](#what-stops-working-while-a-folder-is-closed).
 - **A clear refusal** when it asks for the folder itself: `reasonCode: "denied_folder"`. The answer is the same for a note that exists and for one that does not. It does confirm that some folder is closed.
-- **No write inside**, and no move into or out of the folder. A plan prepared before the folder was closed can no longer be read, applied or recovered, and the changes made in the folder can no longer be [undone](undo.md#with-a-folder-closed-to-the-ai).
+- **No write inside**, and no move into or out of the folder. A plan prepared before the folder was closed can no longer be read, applied or recovered, and the changes made in the folder can no longer be [undone](undo.md#with-a-folder-closed-to-the-ai). Undo then answers only that the change cannot be undone here (`undo_not_recorded`): giving the real reason would reveal that it touched a closed folder.
 
 Letter case, Unicode forms, `..`, backslashes, trailing dots, symbolic links and junctions do not open the folder. On Linux, folders whose names differ only by case are closed together.
 
