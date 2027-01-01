@@ -75,7 +75,10 @@ Bon à savoir :
   supprimer la version utilisée aujourd’hui : les applications d’IA démarrent le serveur
   avec elle.
 - Une installation faite à la main, comme ci-dessous, n’est pas remplacée en
-  silence : la commande s’arrête et demande.
+  silence : la commande s’arrête et demande. Le remplacement garde les réglages des plugins
+  dans Obsidian et les dossiers qu’elle ferme, et commence en lecture seule. La commande nomme
+  un serveur posé à la main qu’elle laisse en place, par exemple dans le `.mcp.json` d’un
+  projet : celui-là garde ses propres droits.
 
 La suite de cette page décrit la même installation à la main, depuis les sources.
 

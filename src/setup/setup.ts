@@ -3,8 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { chooseBackendPort, portTakenByAnother, SERVER_STILL_RUNNING, stopBackend } from "./backend.js";
-import { CLIENT_NAMES, connectClient, detectClients, disconnectClient, planClient, type ClientTarget } from "./clients.js";
-import { closedFolders, closedFoldersLine, foldersToClose, foldersToOpen, keepClosedFolders, keptClosedFolders, openSessionsRefuse, quoted, requireClosedFolders, requireFoldersKept, withoutFolders } from "./closedFolders.js";
+import { CLIENT_NAMES, connectClient, detectClients, disconnectClient, foldersClosedByHand, otherServers, planClient, type ClientTarget } from "./clients.js";
+import { closedFolders, closedFoldersLine, foldersOfReplaced, foldersToClose, foldersToOpen, keepClosedFolders, keptClosedFolders, openSessionsRefuse, quoted, requireClosedFolders, requireFoldersKept, withoutFolders } from "./closedFolders.js";
 import { askInObsidian, vaultAllowsWrites, whatIsOpen, withdrawWriteRequest, WRITE_BRIDGE, writeBridgeSettings } from "./consent.js";
 import { editFile, readIfPresent, setJson, writeAtomic } from "./files.js";
 import { LOCAL_REST_ID, localRestSettingsFile, pluginDirectory } from "./localRest.js";
@@ -181,7 +181,8 @@ export async function setup(options: SetupOptions): Promise<number> {
   // A vault unknown to this installation may come from one that was removed.
   const before = record ? (record.deniedFolders ?? []) : keptClosedFolders(chosen.path);
   const opening = foldersToOpen(options.reopenFolders ?? [], before);
-  const closing = foldersToClose(chosen.path, options.deniedFolders ?? [], before);
+  const byHand = options.replace ? foldersOfReplaced(chosen.path, foldersClosedByHand(clients, chosen.path)) : [];
+  const closing = foldersToClose(chosen.path, [...(options.deniedFolders ?? []), ...byHand], before);
   const closed = [...before, ...closing];
   requireClosedFolders(chosen.path, withoutFolders(closed, opening));
   // Before everything else: what follows may stop and wait for the person.
@@ -268,6 +269,8 @@ export async function setup(options: SetupOptions): Promise<number> {
     await connectClient(target, server, records, options.replace === true, report, save);
     save();
   }
+  const others = otherServers(options.dryRun && options.replace ? [] : detectClients(), chosen.path);
+  for (const other of others) report.note(`A server set by hand stays: ${other}`);
   if (clients.length === 0) report.note(`No known AI application. Any MCP application can start: ${JSON.stringify(server)}`);
 
   if (report.dryRun || !next) {
@@ -327,6 +330,7 @@ export async function setup(options: SetupOptions): Promise<number> {
         ? "The AI can read this vault and cannot change it. If the user wants note edits and creation later: npx -y optimike-obsidian-mcp@latest setup --writes on. Obsidian then asks them."
         : whatIsOpen(chosen.path, next.writeMode)) +
       closedFoldersLine(closedFolders(next)) +
+      (others.length > 0 ? ` A server set by hand stays beside this one: ${others.join("; ")}. It keeps its own rights: the closed folders, the read-only mode and the updates of this command do not apply to it. Ask the user whether they want to remove it.` : "") +
       (keptClosed ? " The user chose to keep them closed: respect this answer, do not ask again." : ""),
   );
   if (next.restartNeeded) {

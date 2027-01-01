@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { editFile, parseJsonObject, readIfPresent, setJson } from "./files.js";
 import { backupsDirectory, claudeCodeConfig, claudeDesktopDirectories, codexDirectory, launcherPath, onPath, SERVER_NAME } from "./paths.js";
+import { samePath } from "./obsidian.js";
 import { SetupStop, type Reporter } from "./report.js";
 import type { ClientRecord } from "./state.js";
 
@@ -33,8 +34,11 @@ const END = `# <<< ${SERVER_NAME}`;
 const escaped = (text: string): string => text.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 const MANAGED = new RegExp(`\\r?\\n?${escaped(START)}[\\s\\S]*?${escaped(END)}(?:\\r?\\n)?`, "u");
 
+/** The names the documentation gave to a server set by hand: Getting started, then the README. */
+const MANUAL_NAMES = [SERVER_NAME, `${SERVER_NAME}-mcp-stdio`];
+
 /**
- * Every TOML spelling of our key, and the name the README gave until 4.1.0.
+ * Every TOML spelling of our key, and the name of the README.
  * A second definition of one table would stop Codex from starting.
  */
 const CODEX_ENTRY = new RegExp(`(?:^|[\\s.\\["'{,])${SERVER_NAME}(?:-mcp-stdio)?["']?\\s*[=.\\]]`, "u");
@@ -76,12 +80,60 @@ function existingEntry(file: string): SetupStop {
   return new SetupStop(
     "EXISTING_ENTRY",
     `${file} already has a server named ${SERVER_NAME} (or ${SERVER_NAME}-mcp-stdio) that this installer did not write. It was left untouched.`,
-    "Tell the user it probably comes from a manual installation. For a JSON file, with their agreement, run the same command with --replace: the old entry is kept and uninstall puts it back. For Codex, ask them to remove that block first.",
+    "Tell the user it probably comes from a manual installation. For a JSON file, with their agreement, run the same command with --replace: the old entry is kept and uninstall puts it back. For Codex, ask them to remove that block first; if it sets OBSIDIAN_DENIED_FOLDERS, give the same folders with --denied-folders. The settings of the plugins in Obsidian stay as they are.",
     2,
   );
 }
 
 const isOurs = (entry: unknown): boolean => JSON.stringify(entry ?? "").includes(JSON.stringify(launcherPath()).slice(1, -1));
+
+type Servers = Record<string, { env?: Record<string, unknown> } | undefined>;
+const serversOf = (holder: unknown): Servers => ((holder as { mcpServers?: Servers } | undefined)?.mcpServers ?? {});
+const setByHand = (servers: Servers): string[] => MANUAL_NAMES.filter((name) => servers[name] !== undefined && !isOurs(servers[name]));
+const forVault = (entry: Servers[string], vault: string): boolean => typeof entry?.env?.OBSIDIAN_VAULT !== "string" || samePath(entry.env.OBSIDIAN_VAULT, vault);
+
+/** Replacing a server must not open the folders it closes: what each entry to replace says of this vault. */
+export function foldersClosedByHand(targets: readonly ClientTarget[], vault: string): string[] {
+  return targets.filter(({ id }) => id !== "codex").flatMap(({ file }) => {
+    const servers = serversOf(parseJsonObject(readIfPresent(file)?.toString("utf8") ?? "", file));
+    return setByHand(servers).filter((name) => forVault(servers[name], vault)).map((name) => String(servers[name]?.env?.OBSIDIAN_DENIED_FOLDERS ?? "")).filter((value) => value.trim());
+  });
+}
+
+const RUNS_OUR_SERVER = /stdio-proxy\.js|optimike-obsidian-mcp[^"'\n]*index\.js/u;
+
+/** Servers set by hand for this vault that this command leaves: another name, or a project of Claude Code, whose own entry wins there. */
+export function otherServers(targets: readonly ClientTarget[], vault: string): string[] {
+  const found: string[] = [];
+  const read = (file: string): Record<string, unknown> => {
+    try {
+      return parseJsonObject(readIfPresent(file)?.toString("utf8") ?? "", file);
+    } catch {
+      return {}; // Only looked at: not ours to judge.
+    }
+  };
+  const look = (holder: unknown, where: string): void => {
+    for (const [name, entry] of Object.entries(serversOf(holder))) {
+      if (isOurs(entry) || !forVault(entry, vault)) continue;
+      if (MANUAL_NAMES.includes(name) || RUNS_OUR_SERVER.test(JSON.stringify(entry))) found.push(`"${name}" in ${where}`);
+    }
+  };
+  for (const { id, file } of targets) {
+    if (id === "codex") {
+      const text = removeCodexBlock(readIfPresent(file)?.toString("utf8") ?? "").replaceAll(/^\s*#.*$/gmu, "");
+      if (RUNS_OUR_SERVER.test(text)) found.push(file);
+      continue;
+    }
+    const settings = read(file);
+    look(settings, file);
+    if (id !== "claude-code") continue;
+    for (const [directory, project] of Object.entries((settings.projects ?? {}) as Record<string, unknown>)) {
+      look(project, `${file}, project ${directory}`);
+      look(read(path.join(directory, ".mcp.json")), path.join(directory, ".mcp.json"));
+    }
+  }
+  return found;
+}
 
 type ClientEdit = { text: string; edit: (current: string) => string; foreign: boolean };
 
@@ -93,16 +145,14 @@ export function planClient(target: ClientTarget, server: ServerCommand, replace:
   if (target.id === "codex") {
     edit = (current) => addCodexBlock(current, target.file, server);
   } else {
-    const servers = parseJsonObject(text, target.file).mcpServers as Record<string, unknown> | undefined;
-    const entry = servers?.[SERVER_NAME];
-    foreign = entry !== undefined && !isOurs(entry);
+    foreign = setByHand(serversOf(parseJsonObject(text, target.file))).length > 0;
     if (foreign && !replace) throw existingEntry(target.file);
     const value = target.id === "claude-code" ? { type: "stdio", ...server } : server;
-    edit = (current) =>
-      JSON.stringify((parseJsonObject(current, target.file).mcpServers as Record<string, unknown> | undefined)?.[SERVER_NAME]) ===
-      JSON.stringify(value)
-        ? current
-        : setJson(current, target.file, ["mcpServers", SERVER_NAME], value);
+    edit = (current) => {
+      const servers = serversOf(parseJsonObject(current, target.file));
+      const next = JSON.stringify(servers[SERVER_NAME]) === JSON.stringify(value) ? current : setJson(current, target.file, ["mcpServers", SERVER_NAME], value);
+      return setByHand(servers).filter((name) => name !== SERVER_NAME).reduce((left, name) => setJson(left, target.file, ["mcpServers", name], undefined), next);
+    };
   }
   edit(text);
   return { text, edit, foreign };
@@ -149,15 +199,16 @@ export function disconnectClient(record: ClientRecord): boolean {
     return removeWhenEmpty(editFile(record.file, backupsDirectory(), removeCodexBlock).changed);
   }
   const old = record.replacedFrom ? readIfPresent(record.replacedFrom)?.toString("utf8") : undefined;
-  const previous = old
-    ? (parseJsonObject(old, record.replacedFrom!).mcpServers as Record<string, unknown> | undefined)?.[SERVER_NAME]
-    : undefined;
+  const replaced = old ? serversOf(parseJsonObject(old, record.replacedFrom!)) : {};
+  const previous = isOurs(replaced[SERVER_NAME]) ? undefined : replaced[SERVER_NAME];
+  const others = setByHand(replaced).filter((name) => name !== SERVER_NAME);
   const { changed } = editFile(record.file, backupsDirectory(), (text) => {
-    const servers = parseJsonObject(text, record.file).mcpServers as Record<string, unknown> | undefined;
+    const servers = serversOf(parseJsonObject(text, record.file));
     // An entry the user has rewritten since is theirs.
-    if (!servers || !isOurs(servers[SERVER_NAME])) return text;
+    if (!isOurs(servers[SERVER_NAME])) return text;
     const alone = record.addedSection && previous === undefined && Object.keys(servers).length === 1;
-    return setJson(text, record.file, alone ? ["mcpServers"] : ["mcpServers", SERVER_NAME], previous);
+    const without = setJson(text, record.file, alone ? ["mcpServers"] : ["mcpServers", SERVER_NAME], previous);
+    return others.filter((name) => servers[name] === undefined).reduce((next, name) => setJson(next, record.file, ["mcpServers", name], replaced[name]), without);
   });
   return removeWhenEmpty(changed);
 }

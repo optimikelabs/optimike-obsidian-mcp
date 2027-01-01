@@ -68,6 +68,48 @@ test("closing at the first installation, then one more; the names are checked, s
   assert.ok(env.LOCALAPPDATA);
 });
 
+test("a server set by hand is replaced whole: one server left, its closed folders kept, and it comes back on removal", async (t) => {
+  const { vault, claude, home, state, run, expect, publish, next } = await installed(t, "--dry-run");
+  const project = path.join(home, "Projet");
+  fs.mkdirSync(project);
+  const byHand = (env = {}) => ({ command: "node", args: ["C:/outils/optimike-obsidian-mcp/dist/stdio-proxy.js"], env: { OBSIDIAN_VAULT: vault, MCP_WRITE_MODE: "full", ...env } });
+  const closing = byHand({ OBSIDIAN_DENIED_FOLDERS: "journal intime" });
+  const servers = () => JSON.parse(fs.readFileSync(claude, "utf8")).mcpServers;
+  const cli = publish("1.0.1");
+  // The name of Getting started, the name of the README, and both.
+  for (const names of [["optimike-obsidian"], ["optimike-obsidian-mcp-stdio"], ["optimike-obsidian", "optimike-obsidian-mcp-stdio"]]) {
+    const before = { autre: { command: "x" }, ...Object.fromEntries(names.map((name) => [name, closing])) };
+    fs.writeFileSync(claude, JSON.stringify({ mcpServers: before }));
+    expect(await run(cli, "setup", "--vault", "1"), "EXISTING_ENTRY", 2);
+    assert.deepEqual(servers(), before, "nothing changes without an answer");
+    const replaced = await run(cli, "setup", "--vault", "1", "--replace");
+    expect(replaced, "INSTALLED", 0);
+    assert.deepEqual(Object.keys(servers()).sort(), ["autre", "optimike-obsidian"]);
+    assert.deepEqual(state().vaults[0].deniedFolders, ["Journal intime"], "a folder closed by hand stays closed");
+    assert.match(next(replaced), /Closed to the AI: "Journal intime"/u);
+    assert.doesNotMatch(next(replaced), /set by hand/u);
+    expect(await run(cli, "setup"), "INSTALLED", 0);
+    expect(await run(cli, "uninstall"), "UNINSTALLED", 0);
+    assert.deepEqual(servers(), before);
+  }
+
+  // A list that cannot be understood stops the run: it must not open what the person believes closed.
+  fs.writeFileSync(claude, JSON.stringify({ mcpServers: { "optimike-obsidian": byHand({ OBSIDIAN_DENIED_FOLDERS: "Journal intme" }) } }));
+  expect(await run(cli, "setup", "--vault", "1", "--replace"), "DENIED_FOLDER_INVALID", 2);
+  assert.equal(servers()["optimike-obsidian"].env.MCP_WRITE_MODE, "full");
+
+  // What stays is said, with its place: another name, a project of Claude Code, the file of a project. Not the server of another vault.
+  fs.writeFileSync(path.join(project, ".mcp.json"), JSON.stringify({ mcpServers: { "optimike-obsidian": byHand() } }));
+  fs.writeFileSync(claude, JSON.stringify({
+    mcpServers: { notes: byHand(), ailleurs: byHand({ OBSIDIAN_VAULT: home }) },
+    projects: { [project]: { mcpServers: { "optimike-obsidian-mcp-stdio": byHand() } } },
+  }));
+  const beside = next(await run(cli, "setup", "--vault", "1"));
+  assert.match(beside, /set by hand stays beside this one: "notes" in .*"optimike-obsidian-mcp-stdio" in .*, project .*"optimike-obsidian" in .*\.mcp\.json\. It keeps its own rights/u);
+  assert.doesNotMatch(beside, /ailleurs/u);
+  assert.ok(servers().notes, "and it is left alone");
+});
+
 test("opening again needs an answer to this question in Obsidian, and nothing else counts", async (t) => {
   const { cli, run, expect, closed, app, state, given, allowed, next } = await installed(t, "--denied-folders", "Journal intime", "--denied-folders", "Clients/Santé");
   const reopen = (...names) => run(cli, "setup", ...names.flatMap((name) => ["--reopen-folders", name]));

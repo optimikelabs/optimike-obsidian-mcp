@@ -65,7 +65,9 @@ Good to know:
 - With nvm or another Node.js version manager, run `setup` again before you delete the
   Node.js version used today: the AI applications start the server with it.
 - An installation made by hand, as below, is not taken over silently: the command
-  stops and asks.
+  stops and asks. Replacing it keeps the settings of the plugins in Obsidian and the folders
+  it closes, and starts read-only. The command names a server set by hand that it leaves in place,
+  for example in the `.mcp.json` of a project: that one keeps its own rights.
 
 The rest of this page is the same installation by hand, from source.
 
