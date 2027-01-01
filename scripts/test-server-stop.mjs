@@ -1,6 +1,8 @@
 // SIGTERM while clients are connected: the shared HTTP server must answer its
 // running calls, close its journals and exit within the 10 seconds of
-// `docker stop`. DIST=<directory> runs the same tests on another build.
+// `docker stop`. A stdio process, direct or relay, must do the same when the
+// application that started it goes away. DIST=<directory> runs the same tests
+// on another build.
 import { isolatedStateDirectory, isolatedStateEnv } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -8,10 +10,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { envelope } from "./fixtures/mcp-2026/runtime.mjs";
 import { nativeFormatFixture } from "./fixtures/native-frontmatter-format.mjs";
 
 const DIST = path.resolve(process.env.DIST ?? "dist");
@@ -100,8 +103,33 @@ async function withServer(mode, use) {
       },
     };
   };
+  /** The application's side of a stdio process: `answers` by request id, and the three ways to go away. */
+  const application = (entry, settings = {}) => {
+    const child = spawn(process.execPath, [path.join(DIST, entry)], { stdio: "pipe", env: { ...env, SystemRoot: process.env.SystemRoot ?? "", MCP_TRANSPORT_TYPE: "stdio", MCP_TOOL_PROFILE: "full", MCP_PROXY_REQUIRE_EXISTING_BACKEND: "true", ...settings } });
+    const exited = new Promise((done) => child.once("exit", (code) => done({ code, at: Date.now() }))), answers = new Map();
+    cleanups.push(async () => { if (child.exitCode === null) child.kill("SIGKILL"); await exited; });
+    let text = "", next = 0;
+    child.stdin.on("error", () => undefined);
+    child.stderr.resume();
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      const lines = (text += chunk).split("\n");
+      text = lines.pop();
+      for (const line of lines) { const message = JSON.parse(line); if ("result" in message || "error" in message) answers.set(message.id, message); }
+    });
+    return { answers, closeInput: () => child.stdin.end(), breakOutput: () => child.stdout.destroy(), kill: () => child.kill("SIGKILL"),
+      // What the system does to the three pipes of a killed application.
+      vanish: ({ logsKept = false } = {}) => { for (const pipe of [child.stdin, child.stdout, ...(logsKept ? [] : [child.stderr])]) pipe.destroy(); },
+      send: (...requests) => { child.stdin.write(requests.map(([method, params = {}]) => JSON.stringify(
+        mode === "dual" ? envelope(method, params, ++next) : { jsonrpc: "2.0", id: ++next, method, params })).join("\n") + "\n"); },
+      async left(since) {
+        const end = await Promise.race([exited, wait(since + DOCKER_STOP_MS - Date.now())]);
+        assert.ok(end, `${entry} is still running ${DOCKER_STOP_MS} ms after its application left`);
+        assert.equal(end.code, 0, `${entry} stopped on an error`);
+        return end.at - since;
+      } };
+  };
   try {
-    return await use({ obsidian, start,
+    return await use({ root, obsidian, start, application, journalClosed: () => assert.deepEqual(fs.readdirSync(root).filter((name) => /-(?:wal|shm)$/u.test(name)), [], "the journal is closed"),
       http: () => connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`))),
       relay: () => connect(new StdioClientTransport({ command: process.execPath, args: [path.join(DIST, "stdio-proxy.js")], stderr: "ignore",
         env: { ...env, MCP_TRANSPORT_TYPE: "stdio", MCP_PROXY_REQUIRE_EXISTING_BACKEND: "true" } })) });
@@ -176,3 +204,99 @@ test("a write longer than the limit is cut, never reported as done or as not don
   await until(async () => (await status()).outcome === "committed", "the status finds the write", 45_000);
   assert.equal(site.obsidian.content(), AFTER);
 }));
+
+// --- The application goes away -----------------------------------------------------------------------------------------
+const opening = (mode) => mode === "dual" ? ["server/discover"] : ["initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "pipe", version: "1" } }];
+const tool = (name, args = {}) => ["tools/call", { name, arguments: args }];
+const body = (message) => JSON.parse(message.result.content[0].text);
+
+/** One sealed plan, made by a process that is killed: how a process leaves is not proved here. */
+async function sealedPlan(site, entry, mode) {
+  const first = site.application(entry);
+  first.send(opening(mode), tool("obsidian_note_replace_plan", { path: NOTE, nextContent: AFTER, idempotencyKey: "stop" }));
+  await until(() => first.answers.size === 2, "the plan is answered", 60_000);
+  assert.equal(body(first.answers.get(2)).phase, "planned", JSON.stringify(first.answers.get(2)));
+  first.kill();
+  return body(first.answers.get(2)).planRef;
+}
+const apply = (planRef) => tool("obsidian_note_replace_apply", { planRef, idempotencyKey: "stop" });
+const statusOf = async (site, entry, mode, planRef) => {
+  const next = site.application(entry);
+  next.send(opening(mode), tool("obsidian_note_replace_status", { planRef }));
+  await until(() => next.answers.has(2), "the status is answered", 60_000);
+  return { ...body(next.answers.get(2)), next };
+};
+
+describe("the application goes away", { concurrency: 2 }, () => {
+for (const entry of ["index.js", "stdio-proxy.js"]) for (const mode of ["legacy", "dual"]) {
+  const relay = entry === "stdio-proxy.js", local = { timeout: 120_000 };
+  const ready = async (site) => { if (relay) await site.start(); return sealedPlan(site, entry, mode); };
+  const sharedServerStays = async (site) => { if (relay) assert.equal((await (await site.http())("obsidian_runtime_status")).isError, false, "the shared server still answers"); else site.journalClosed(); };
+
+  test(`every request of a closed input is answered before the exit (${entry}, ${mode})`, local, () => withServer(mode, async (site) => {
+    const planRef = await ready(site), app = site.application(entry);
+    // A subscription has no answer of its own: it must not hold the exit.
+    app.send(opening(mode), ["tools/list"], tool("obsidian_runtime_status"), apply(planRef), ...(mode === "dual" ? [["subscriptions/listen", { notifications: {} }]] : []));
+    app.closeInput();
+    await until(() => site.obsidian.arrived === 1, "the write reaches Obsidian", 60_000);
+    await wait(1_500);
+    site.obsidian.release();
+    const elapsed = await app.left(Date.now());
+    assert.deepEqual([1, 2, 3, 4].filter((id) => !app.answers.get(id)?.result), [], "every request has its answer");
+    assert.equal(body(app.answers.get(4)).outcome, "committed");
+    assert.ok(elapsed < 3_000, `nothing was running any more, yet the exit took ${elapsed} ms`);
+    await sharedServerStays(site);
+  }));
+
+  test(`a killed application leaves no process, and its write is finished (${entry}, ${mode})`, local, () => withServer(mode, async (site) => {
+    const planRef = await ready(site), app = site.application(entry);
+    app.send(opening(mode), apply(planRef));
+    await until(() => site.obsidian.arrived === 1, "the write reaches Obsidian", 60_000);
+    const since = Date.now();
+    app.vanish();
+    await wait(1_000);
+    site.obsidian.release();
+    console.log(`killed application (${entry}, ${mode}): ${await app.left(since)} ms`);
+    // Nothing to answer, its log in a file, and an index to refresh as in a real installation: only the closed input
+    // tells this one.
+    const idle = site.application(entry, { OBSIDIAN_ENABLE_CACHE: "true", OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(site.root, "index", "cache.sqlite") });
+    idle.send(opening(mode));
+    await until(() => idle.answers.has(1), "the session opens", 60_000);
+    const idleSince = Date.now();
+    idle.vanish({ logsKept: true });
+    console.log(`killed application, idle (${entry}, ${mode}): ${await idle.left(idleSince)} ms`);
+    await sharedServerStays(site);
+    const { outcome } = await statusOf(site, entry, mode, planRef);
+    assert.deepEqual([outcome, site.obsidian.writes], ["committed", 1]);
+  }));
+
+  test(`a broken output stops the process once, without an error (${entry}, ${mode})`, local, () => withServer(mode, async (site) => {
+    const planRef = await ready(site), app = site.application(entry);
+    app.send(opening(mode), apply(planRef));
+    await until(() => site.obsidian.arrived === 1, "the write reaches Obsidian", 60_000);
+    app.breakOutput();
+    const since = Date.now();
+    app.send(["tools/list"], ["tools/list"], ["tools/list"]);
+    await wait(1_000);
+    site.obsidian.release();
+    console.log(`broken output (${entry}, ${mode}): ${await app.left(since)} ms`);
+    await sharedServerStays(site);
+    const { outcome } = await statusOf(site, entry, mode, planRef);
+    assert.deepEqual([outcome, site.obsidian.writes], ["committed", 1]);
+  }));
+}
+
+test("an application that leaves during an endless write: cut, never reported as done or as not done", { timeout: 120_000 }, () => withServer("legacy", async (site) => {
+  const planRef = await sealedPlan(site, "index.js", "legacy"), app = site.application("index.js");
+  app.send(opening("legacy"), apply(planRef));
+  await until(() => site.obsidian.arrived === 1, "the write reaches Obsidian", 60_000);
+  const since = Date.now();
+  app.closeInput();
+  console.log(`application gone (write without an end): ${await app.left(since)} ms`);
+  const pending = await statusOf(site, "index.js", "legacy", planRef);
+  assert.ok(!["committed", "not_applied", "rejected"].includes(pending.outcome) && pending.phase !== "planned", JSON.stringify(pending.outcome));
+  site.obsidian.release();
+  await until(() => site.obsidian.writes === 1, "Obsidian finishes the write");
+  await until(async () => { const { outcome, next } = await statusOf(site, "index.js", "legacy", planRef); next.closeInput(); return outcome === "committed"; }, "the status finds the write", 60_000);
+}));
+});

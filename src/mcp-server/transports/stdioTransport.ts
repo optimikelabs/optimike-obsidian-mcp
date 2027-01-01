@@ -17,7 +17,7 @@
  * @see {@link https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2025-03-26/basic/authorization.mdx | MCP Authorization Specification}
  * @module src/mcp-server/transports/stdioTransport
  */
-import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import { createStdioTransport, followAnswers } from "./stdioStop.js";
 import { installShadowTransport } from "./shadowTransport.js";
 import { McpServer } from "@modelcontextprotocol/server";
 import { ErrorHandler, logger, RequestContext } from "../../utils/index.js";
@@ -55,7 +55,7 @@ export async function connectStdioTransport(
 
   try {
     logger.debug("Creating StdioServerTransport instance...", operationContext);
-    const transport = new StdioServerTransport();
+    const transport = createStdioTransport();
     installShadowTransport(transport);
 
     logger.debug(
@@ -63,6 +63,7 @@ export async function connectStdioTransport(
       operationContext,
     );
     await server.connect(transport);
+    followAnswers(transport);
 
     logger.info(
       "MCP Server connected and listening via stdio transport.",
