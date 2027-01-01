@@ -547,7 +547,14 @@ export async function uninstall(options: SetupOptions): Promise<number> {
     });
   }
   await report.change(`Stop the server and delete ${installRoot()}`, async () => {
-    await stopBackend(state.backendPort);
+    // Read by the AI sessions still open: none may start the server again while it stops.
+    writeState({ ...state, uninstalling: true });
+    try {
+      await stopBackend(state.backendPort);
+    } catch (error) {
+      writeState(state);
+      throw error;
+    }
     if (keepClosedFolders(state.vaults)) report.note("The names of the closed folders are kept: they stay closed if this command connects the vault again.");
     const replaced = path.join(installRoot(), "bridge-backups");
     if (replacedPlugins && fs.existsSync(replaced)) {

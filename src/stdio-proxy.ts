@@ -97,6 +97,7 @@ import { refusalForListedTools } from "./mcp-server/refusalToolNames.js";
 import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessPublicationSession } from "./services/operations/headlessMarkdownPlanPolicy.js";
 import { config, profileExternalMoveJournalPath } from "./config/index.js";
 import { ensureLocalBackendRunning } from "./runtime/localBackend.js";
+import { installationGone, InstallationGoneError } from "./setup/backendRecord.js";
 import { deniedFolders, DeniedFoldersSettingError } from "./services/deniedFolders.js";
 import { publicMcpToolErrorPayload } from "./utils/internal/errorHandler.js";
 import { DENIED_FOLDERS_STATEMENT_PATH, DeniedFoldersPeer } from "./services/deniedFoldersPeer.js";
@@ -975,6 +976,10 @@ async function createBackendConnection(): Promise<BackendConnection> {
     startupTimeoutMs: Number(process.env.MCP_PROXY_START_TIMEOUT_MS || "20000"),
     spawnIfUnavailable:
       process.env.MCP_PROXY_REQUIRE_EXISTING_BACKEND?.toLowerCase() !== "true",
+    assertExpected: () => {
+      const gone = installationGone(port);
+      if (gone) throw new InstallationGoneError(gone);
+    },
   });
 
   if (process.env.MCP_AUTH_MODE && !backendBearerToken) {
@@ -1205,7 +1210,7 @@ async function withBackendRetry<T>(
       if (failureKind === "network" && !networkReplayAuthorized) {
         throw backendOutcomeUnknownError(retryError);
       }
-      throw backendUnreachableError();
+      throw retryError instanceof InstallationGoneError ? retryError : backendUnreachableError();
     }
 
     options.signal?.throwIfAborted();
@@ -1861,6 +1866,7 @@ void applicationGone.then(() => shutdown("the end of its application"));
 
 start().catch((error: unknown) => {
   if (error instanceof DeniedFoldersSettingError) console.error(error.guidance);
+  if (error instanceof InstallationGoneError) console.error(error.message);
   console.error(`[${packageName}] stdio proxy failed to start.`);
   process.exit(1);
 });

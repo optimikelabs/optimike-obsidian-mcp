@@ -85,6 +85,52 @@ test("stopping a server that an AI application is using: never called stopped wh
   assert.notEqual(pid(), old);
 });
 
+for (const during of [true, false]) test(`a request sent ${during ? "while the installer removes the server" : "after the removal"}: the AI is told within seconds, and no server comes back`, { timeout: 60_000 }, async (t) => {
+  const { ai, launcher, env } = await installed(t, "readonly");
+  const { backendPort } = JSON.parse(fs.readFileSync(path.join(path.dirname(launcher), "install.json"), "utf8"));
+  const ask = async () => {
+    const from = Date.now();
+    const said = await ai.callTool({ name: "obsidian_runtime_status", arguments: {} }, undefined, { timeout: 8_000 }).then(() => "answered", (error) => error.message);
+    return { said, ms: Date.now() - from };
+  };
+  // Like a server that finishes what it was asked before it leaves: 3 seconds between the closed port and the end of the removal.
+  const removal = new Promise((resolve, reject) => execFile(process.execPath, ["--input-type=module", "-e", `
+    const kill = process.kill.bind(process); let until = 0;
+    process.kill = (pid, signal) => { if (signal === "SIGTERM") { until = Date.now() + 3000; return kill(pid, signal); } return Date.now() < until ? true : kill(pid, signal); };
+    await (await import(${module("setup/setup.js")})).uninstall({ waitSeconds: 0 });`], { env, encoding: "utf8" }, (error, stdout) => error ? reject(error) : resolve(stdout)));
+  let removed = false;
+  void removal.finally(() => { removed = true; }).catch(() => undefined);
+  const answers = [], started = new Set();
+  t.after(() => { for (const id of started) try { process.kill(id); } catch { /* gone */ } });
+  while (during && !removed) {
+    answers.push(await ask());
+    try { started.add(JSON.parse(fs.readFileSync(path.join(path.dirname(launcher), "backend.json"), "utf8")).pid); } catch { /* none running */ }
+  }
+  assert.match(await removal, /RESULT: UNINSTALLED/u);
+  answers.push(await ask());
+  t.diagnostic(JSON.stringify(answers.slice(-4)));
+  const told = answers.filter(({ said }) => said !== "answered");
+  assert.ok(told.length >= (during ? 2 : 1) && answers.at(-1).said !== "answered", "no answer from a removed server");
+  for (const { said, ms } of told) {
+    assert.match(said, /was uninstalled from this computer.*not run.*restart this AI application/u);
+    assert.ok(ms < 5_000, `${ms} ms`);
+  }
+  assert.equal(await fetch(`http://127.0.0.1:${backendPort}/healthz`).then(() => "a server is back", () => "nothing"), "nothing");
+});
+
+test("a removal that has begun: a server still starting leaves by itself, and a removal given up lets the AI go on", { timeout: 60_000 }, async (t) => {
+  const { ai, launcher, env } = await installed(t, "readonly");
+  const install = path.dirname(launcher), file = path.join(install, "install.json"), state = fs.readFileSync(file, "utf8");
+  const pid = JSON.parse(fs.readFileSync(path.join(install, "backend.json"), "utf8")).pid;
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(state), uninstalling: true }));
+  process.kill(pid);
+  const late = await new Promise((resolve) => execFile(process.execPath, [path.join(install, "server.mjs")], { env: { ...env, MCP_TRANSPORT_TYPE: "http" }, timeout: 30_000 }, (error) => resolve(error ? error.signal ?? error.code : 0)));
+  assert.equal(late, 0);
+  await assert.rejects(ai.callTool({ name: "obsidian_runtime_status", arguments: {} }), /was uninstalled from this computer/u);
+  fs.writeFileSync(file, state);
+  assert.equal((await ai.callTool({ name: "obsidian_runtime_status", arguments: {} })).isError ?? false, false);
+});
+
 const WITHOUT_SWITCH = ["obsidian_delete_note", "obsidian_update_note", "obsidian_search_replace", "obsidian_manage_frontmatter", "obsidian_manage_tags", "bases_create", "bases_upsert_config", "bases_upsert_rows", "asset_import_apply"];
 const HOSTILE = { MCP_TOOL_PROFILE: "full", MCP_TOOL_ALLOWLIST: "obsidian_delete_note,obsidian_update_note", MCP_WRITE_MODE: "full" };
 

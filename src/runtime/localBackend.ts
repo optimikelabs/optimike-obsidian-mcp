@@ -14,6 +14,8 @@ export type LocalBackendOptions = {
   healthcheckTimeoutMs?: number;
   pollIntervalMs?: number;
   spawnIfUnavailable?: boolean;
+  /** Asked before a start and while waiting for one: throws when no server may come any more. */
+  assertExpected?: () => void;
 };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -96,8 +98,10 @@ async function waitForHealthy(
   deadlineMs: number,
   healthcheckTimeoutMs: number,
   pollIntervalMs: number,
+  assertExpected: () => void,
 ): Promise<void> {
   while (Date.now() < deadlineMs) {
+    assertExpected();
     const health = await checkHealth(url, healthcheckTimeoutMs);
     if (health.ok) return;
     await sleep(pollIntervalMs);
@@ -117,6 +121,7 @@ export async function ensureLocalBackendRunning({
   healthcheckTimeoutMs = 1000,
   pollIntervalMs = 400,
   spawnIfUnavailable = true,
+  assertExpected = () => undefined,
 }: LocalBackendOptions): Promise<void> {
   const lockPath = path.join(
     os.tmpdir(),
@@ -125,6 +130,7 @@ export async function ensureLocalBackendRunning({
   );
   const deadlineMs = Date.now() + startupTimeoutMs;
 
+  assertExpected();
   const initialHealth = await checkHealth(url, healthcheckTimeoutMs);
   if (initialHealth.ok) return;
   if (!spawnIfUnavailable) {
@@ -134,12 +140,14 @@ export async function ensureLocalBackendRunning({
   }
 
   while (Date.now() < deadlineMs) {
+    assertExpected();
     const releaseLock = await acquireLock(lockPath, startupTimeoutMs * 2);
 
     if (releaseLock) {
       try {
         const preSpawnHealth = await checkHealth(url, healthcheckTimeoutMs);
         if (!preSpawnHealth.ok) {
+          assertExpected();
           const child = spawn(command, args, {
             cwd,
             env,
@@ -154,6 +162,7 @@ export async function ensureLocalBackendRunning({
           deadlineMs,
           healthcheckTimeoutMs,
           pollIntervalMs,
+          assertExpected,
         );
         return;
       } finally {

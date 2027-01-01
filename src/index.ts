@@ -17,7 +17,7 @@ import { requestContextService, retryWithDelay } from "./utils/index.js";
 import { logger, McpLogLevel } from "./utils/internal/logger.js"; // Import logger instance early
 import { runningToolCalls } from "./utils/internal/activeTool.js";
 import { failureCause, reportFatal, StartupFailure } from "./utils/internal/startupFailure.js";
-import { recordBackendProcess } from "./setup/backendRecord.js";
+import { installationGone, recordBackendProcess } from "./setup/backendRecord.js";
 // Import Services
 import { deniedFolders } from "./services/deniedFolders.js";
 import { ObsidianRestApiService } from "./services/obsidianRestAPI/index.js";
@@ -445,6 +445,8 @@ const start = async () => {
     } else if (transportType === "http" && serverOrHttpInstance) {
       // The instance is of ServerType (http.Server or https.Server)
       httpServerInstance = serverOrHttpInstance as ServerType; // Store ServerType for http transport
+      // Was starting, with no port to show yet, when `uninstall` stopped the server.
+      if (installationGone() === "removed") process.exit(0);
       recordBackendProcess(process.env.MCP_BACKEND_PID_FILE);
       logger.debug(
         "Stored http.Server instance for http transport.",

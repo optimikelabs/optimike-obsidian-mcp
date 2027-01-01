@@ -39,6 +39,8 @@ export type InstallState = {
   restartNeeded?: true;
   /** Present only while an update is in flight; a crash leaves it behind. */
   pendingUpdate?: { from: InstalledVersion; worked: boolean };
+  /** Written just before the server is stopped for good: see `installationGone`. */
+  uninstalling?: true;
 };
 
 export const statePath = (): string => path.join(installRoot(), "install.json");
@@ -47,7 +49,8 @@ export function readState(): InstallState | undefined {
   const bytes = readIfPresent(statePath());
   if (!bytes) return undefined;
   try {
-    const state = JSON.parse(bytes.toString("utf8")) as InstallState;
+    // A removal cut in the middle: the next command decides again.
+    const { uninstalling: _cut, ...state } = JSON.parse(bytes.toString("utf8")) as InstallState;
     if (state.schemaVersion === 1 && state.current?.directory && state.vault) return state;
   } catch {
     // Reported below.

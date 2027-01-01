@@ -9,7 +9,7 @@ import { startingClosedFolders } from "./closedFolders.js";
 import { sha256 } from "./files.js";
 import { readLocalRest } from "./localRest.js";
 import { installRoot, serverEntryPath } from "./paths.js";
-import type { InstallState } from "./state.js";
+import { statePath, type InstallState } from "./state.js";
 
 export const backendPidFile = (): string => path.join(installRoot(), "backend.json");
 
@@ -50,6 +50,7 @@ export function serverEnvironment(state: InstallState): Record<string, string> {
     MCP_PROXY_START_TIMEOUT_MS: "120000",
     MCP_BACKEND_ENTRY: serverEntryPath(),
     MCP_BACKEND_PID_FILE: backendPidFile(),
+    MCP_INSTALL_STATE_FILE: statePath(),
     // Every AI application of this user shares one quota; 100 per 15 minutes stops a normal session.
     MCP_HTTP_IDENTITY_RATE_LIMIT_MAX: "1000",
   };

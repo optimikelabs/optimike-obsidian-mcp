@@ -282,6 +282,38 @@ test("AI sessions already open: a first folder closes under them and they go on;
     assert.doesNotMatch(next(await run(cli, "setup")), RESTART, "said once");
   }));
 
+test("AI sessions already open: asked without a pause during an update and a rollback, they wait and are answered, and never speak of a removal", { timeout: 180_000 }, (t) =>
+  withSessions(t, [], async ({ cli, run, expect, publish, session }) => {
+    const open = await session(), newer = publish("1.2.0", { real: true });
+    const refused = [];
+    let asked = 0, busy = true;
+    const asking = (async () => { for (; busy; asked += 1) await open("obsidian_runtime_status").catch((error) => refused.push(error.message)); })();
+    try {
+      expect(await run(newer, "update"), "UPDATED", 0);
+      expect(await run(cli, "rollback"), "ROLLED_BACK", 0);
+    } finally { busy = false; await asking; }
+    t.diagnostic(`${asked} requests, ${refused.length} refused`);
+    assert.deepEqual(refused, []);
+  }));
+
+test("AI sessions already open: after a removal they say so, and after a new installation they go on, or say to restart when the port changed", { timeout: 180_000 }, (t) =>
+  withSessions(t, [], async ({ cli, run, expect, state, session }) => {
+    const again = async () => {
+      const open = await session(), { backendPort } = state();
+      assert.deepEqual(await reads(open), [NOTE, DIARY, HEALTH]);
+      expect(await run(cli, "uninstall"), "UNINSTALLED", 0);
+      await assert.rejects(open("obsidian_runtime_status"), /was uninstalled from this computer.*restart this AI application/u);
+      expect(await run(cli, "setup", "--vault", "1"), "INSTALLED", 0);
+      const moved = state().backendPort !== backendPort;
+      if (moved) await assert.rejects(open("obsidian_runtime_status"), /moved to another port.*restart this AI application/u);
+      else assert.deepEqual(await reads(open), [NOTE, DIARY, HEALTH], "without a restart");
+      return moved;
+    };
+    // The port of this test is not one the installer chooses; its own comes back the second time, unless another program takes it meanwhile.
+    assert.equal(await again(), true);
+    t.diagnostic(`second installation: ${await again() ? "another port" : "same port"}`);
+  }));
+
 test("AI sessions already open: opening a folder again makes them ask for a restart, a refusal changes nothing for them", { timeout: 180_000 }, (t) =>
   withSessions(t, ["--denied-folders", "Journal intime", "--denied-folders", "Clients/Santé"], async ({ cli, run, expect, next, app, session }) => {
     const open = await session();
