@@ -148,6 +148,8 @@ packaging, and `test:tool-routing` (the scorer's clean-checkout rebuild).
 `.github/workflows/runtime.yml` runs broad cross-platform checks on PRs;
 `mcp-2026-dual-stack.yml` adds its path-selected matrix and gateway gate, and
 `p6-tool-routing-evaluation.yml` owns the authoritative routing scorer run.
+`macos.yml` runs the installer, closed folders, undo, moves and stdio suites on macOS;
+it is not a required check.
 Pull request CI skips all jobs for draft PRs and runs when the PR is marked ready
 for review and on subsequent pushes while it stays ready, subject to the existing
 filters.
