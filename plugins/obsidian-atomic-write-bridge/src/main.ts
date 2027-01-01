@@ -1,12 +1,16 @@
 import { inspectInstructionsRoot, instructionsRootProof } from "../../../src/services/vaultInstructionsRoot.js";
+import { REVIEW_WRITE_REQUEST_COMMAND, writeRequestFile } from "../../../src/setup/writeRequest.js";
 import type { LocalRestApiPublicApi } from "obsidian-local-rest-api";
 import { describeRestRoutes } from "../../shared/restOpenApi";
 import { settingsText } from "../../shared/settingsLanguage";
 import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
 import {
   parseLinktext,
   parseYaml,
   stringifyYaml,
+  Modal,
+  Notice,
   Plugin,
   PluginSettingTab,
   getLanguage,
@@ -43,6 +47,7 @@ import { createNoteCreateRoutes } from "./noteCreateRoutes.js";
 import { createVaultFileCreateRoutes } from "./vaultFileCreateRoutes.js";
 import { createNativeNoteMoveRoutes } from "./nativeNoteMoveRoutes.js";
 import { createNoteDeleteRoutes } from "./noteDeleteRoutes.js";
+import { createWriteRequestWindow } from "./writeRequestWindow.js";
 import { inspectFrontmatterFormat, InvalidFrontmatter } from "./frontmatterFormat.js";
 import { parseTaskToggleRequest, TASK_TOGGLE_CONTRACT_VERSION, toggleTaskLine } from "./taskToggle.js";
 import {
@@ -431,7 +436,43 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
     });
     // Themes and snippets define callout types; rebuild the catalog when CSS changes.
     this.registerEvent(this.app.workspace.on("css-change", () => this.noteInspector.invalidateCallouts()));
+    this.watchWriteRequests(basePath);
     void this.registerRestExtension();
+  }
+
+  /** The installer never turns writing on: it leaves a request, and the person answers here. */
+  private watchWriteRequests(basePath: string): void {
+    const directory = join(basePath, this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`);
+    const requests = createWriteRequestWindow({
+      get file() { return join(directory, writeRequestFile(basePath)); },
+      vault: basePath,
+      allowed: () => this.allowWrites && this.allowNoteCreates,
+      movesOpen: () => this.allowNativeMoves,
+      allow: async () => {
+        const before = [this.allowWrites, this.allowNoteCreates] as const;
+        this.allowWrites = this.allowNoteCreates = true;
+        try {
+          await this.saveSettings();
+        } catch (error) {
+          [this.allowWrites, this.allowNoteCreates] = before;
+          throw error;
+        }
+      },
+      window: () => new Modal(this.app),
+      notice: (message) => void new Notice(message, 10_000),
+      text: settingsText(getLanguage),
+    });
+    this.register(() => requests.dispose());
+    this.addCommand({
+      id: REVIEW_WRITE_REQUEST_COMMAND,
+      name: settingsText(getLanguage)("Answer a pending write request", "Répondre à une demande d’écriture en attente"),
+      checkCallback: (checking) => {
+        const pending = requests.pending();
+        if (pending && !checking) requests.review();
+        return pending;
+      },
+    });
+    this.app.workspace.onLayoutReady(() => requests.review());
   }
 
   async saveSettings(): Promise<void> {

@@ -1019,7 +1019,12 @@ function parseArguments(argv) {
   const options = { mode, confirmObsidianClosed: false };
   for (let index = 0; index < rest.length; index += 1) {
     const token = rest[index];
-    if (token === "--confirm-obsidian-closed") {
+    // The setup command may also run while Obsidian is open: it reloads the
+    // window right after, and never touches data.json here.
+    if (
+      token === "--confirm-obsidian-closed" ||
+      token === "--confirm-obsidian-closed-or-reloaded"
+    ) {
       options.confirmObsidianClosed = true;
       continue;
     }

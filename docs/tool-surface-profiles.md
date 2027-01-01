@@ -131,6 +131,10 @@ A session is bound to both verified identity and tool profile. A `sessionId` cre
 
 The profile context is request-scoped only while that session's `McpServer` instance is created; several profiles can coexist on one shared backend without process-global profile mutation.
 
+## Installed by `setup`
+
+A server installed with `npx -y optimike-obsidian-mcp@latest setup` offers the `standard` tools only, whatever the address or the environment. To use another profile, [install it by hand](getting-started.md).
+
 ## Restricting exposure to qualified tools
 
 Set `MCP_TOOL_ALLOWLIST` to a comma-separated list of exact tool names. For

@@ -1,4 +1,4 @@
-import { open, mkdir, rm } from "node:fs/promises";
+import { open, mkdir, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -39,6 +39,18 @@ async function checkHealth(
   }
 }
 
+/** False only when the lock names a process that is gone. Older locks are empty: their age decides. */
+async function ownerMayBeAlive(lockPath: string): Promise<boolean> {
+  const pid = Number(await readFile(lockPath, "utf8"));
+  if (!Number.isSafeInteger(pid) || pid <= 1) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error: unknown) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
 async function acquireLock(
   lockPath: string,
   staleAfterMs: number,
@@ -47,6 +59,8 @@ async function acquireLock(
 
   try {
     const handle = await open(lockPath, "wx");
+    // An application closed during startup must not make the next one wait.
+    await handle.writeFile(String(process.pid)).catch(() => undefined);
     return async () => {
       await handle.close().catch(() => undefined);
       await rm(lockPath, { force: true }).catch(() => undefined);
@@ -62,10 +76,11 @@ async function acquireLock(
   }
 
   try {
-    const stats = await import("node:fs/promises").then(({ stat }) =>
-      stat(lockPath),
-    );
-    if (Date.now() - stats.mtimeMs > staleAfterMs) {
+    const stats = await stat(lockPath);
+    if (
+      Date.now() - stats.mtimeMs > staleAfterMs ||
+      !(await ownerMayBeAlive(lockPath))
+    ) {
       await rm(lockPath, { force: true }).catch(() => undefined);
       return acquireLock(lockPath, staleAfterMs);
     }

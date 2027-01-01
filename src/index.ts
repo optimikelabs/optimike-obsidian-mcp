@@ -15,6 +15,7 @@ import { initializeAndStartServer } from "./mcp-server/server.js";
 import { requestContextService, retryWithDelay } from "./utils/index.js";
 import { logger, McpLogLevel } from "./utils/internal/logger.js"; // Import logger instance early
 import { failureCause, reportFatal, StartupFailure } from "./utils/internal/startupFailure.js";
+import { recordBackendProcess } from "./setup/backendRecord.js";
 // Import Services
 import { deniedFolders } from "./services/deniedFolders.js";
 import { ObsidianRestApiService } from "./services/obsidianRestAPI/index.js";
@@ -441,6 +442,7 @@ const start = async () => {
     } else if (transportType === "http" && serverOrHttpInstance) {
       // The instance is of ServerType (http.Server or https.Server)
       httpServerInstance = serverOrHttpInstance as ServerType; // Store ServerType for http transport
+      recordBackendProcess(process.env.MCP_BACKEND_PID_FILE);
       logger.debug(
         "Stored http.Server instance for http transport.",
         startupContext,

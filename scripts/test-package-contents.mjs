@@ -24,6 +24,10 @@ const files = new Set(
 const requiredFiles = [
   "docs/asset-import.md",
   "docs/asset-import.fr.md",
+  "llms-install.md",
+  "dist/setup/cli.js",
+  "dist/setup/launch.js",
+  "scripts/install-bridge-bundle.mjs",
   "dist/services/assets/assetWorker.js",
   "dist/services/assets/windowsAssetFiles.js",
   "dist/mcp-server/tools/assetImportTools/registration.js",

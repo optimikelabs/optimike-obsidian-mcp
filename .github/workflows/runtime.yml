@@ -170,6 +170,8 @@ jobs:
         run: node scripts/test-governed-note-doc-contract.mjs
       - if: env.RUN_SUITE == 'true'
         run: npm run test:launchers
+      - if: env.RUN_SUITE == 'true'
+        run: node --test scripts/test-setup.mjs scripts/test-setup-update.mjs
       - if: env.RUN_SUITE == 'true' && runner.os == 'Windows'
         run: npm run test:migrations:windows
       # Last: a journal in the runner's default state directory means a suite above is not isolated.

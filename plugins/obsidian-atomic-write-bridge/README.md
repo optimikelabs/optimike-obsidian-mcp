@@ -118,6 +118,20 @@ Copy `build/main.js` and `build/manifest.json` to:
 
 Enable Local REST API first, then enable Optimike Atomic Write Bridge.
 
+## Write requests from the installer
+
+`optimike-obsidian-mcp setup --writes on` leaves `write-request-<computer>.json` in this
+plugin's folder, one name per computer and vault. The plugin then asks the person in a
+window, even when the two switches are already on. **Allow** turns on `allowWrites` and
+`allowNoteCreates`, never `allowNativeMoves`: when the person had already turned it on,
+the window names it and says what the click makes possible.
+**Keep read-only**, or closing the window, changes no setting. The
+plugin then writes `"answer": "allowed"` or `"refused"` in the same file, after the
+settings are saved, and the installer removes the file once it has read the answer. If the
+answer cannot be saved, the person sees a notice and the installer can ask again. A
+request that is damaged or older than 30 minutes is removed without a question; the
+requests of other computers are left alone.
+
 ## Version 0.11.1 — creations whose folder is gone
 
 The `inspect` routes for created notes, Bases and Canvases answer

@@ -121,6 +121,10 @@ Une session est liée à son identité vérifiée et à son profil. Un `sessionI
 
 Le contexte de profil est limité à la requête pendant la création du `McpServer` de la session ; plusieurs profils peuvent coexister sur un même backend sans mutation d’un profil global de processus.
 
+## Installé par `setup`
+
+Un serveur installé avec `npx -y optimike-obsidian-mcp@latest setup` n’offre que les outils `standard`, quels que soient l’adresse et l’environnement. Pour un autre profil, [installez-le à la main](getting-started.fr.md).
+
 ## Limiter l’exposition aux outils qualifiés
 
 Définissez `MCP_TOOL_ALLOWLIST` avec les noms exacts des outils, séparés par des
