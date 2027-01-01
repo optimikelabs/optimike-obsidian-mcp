@@ -153,6 +153,12 @@ try {
   for (const [family, args] of [writes.text, writes.move, writes.create]) assert.equal((await server.write(family, args)).outcome, "committed");
   assert.equal(read(server.undoFile, "SELECT (SELECT count(*) FROM changes) + (SELECT count(*) FROM images) AS n")[0].n, 0);
   assert.equal(holds(), false, "the erased bytes are gone from the file");
+  // Without undo, nothing reads the note before the move is sent: the refusal of Obsidian is explained all the same.
+  reset();
+  const [family, args] = writes.move, key = randomUUID(), planned = await server.call(`${family}_plan`, { ...args, idempotencyKey: key });
+  vault.set(args.sourcePath, `${vault.notes.get(args.sourcePath)}by hand\n`);
+  const conflict = await server.call(`${family}_apply`, { planRef: planned.planRef, idempotencyKey: key });
+  assert.deepEqual([conflict.outcome, conflict.refusal?.reasonCode, vault.notes.has(args.sourcePath)], ["conflict", "content_changed_since_plan", true], JSON.stringify(conflict));
   assert.match((await server.call("obsidian_runtime_status", {})).previousTexts, /^No previous text is kept/u);
   assert.equal(server.stderr().includes("Undo:"), false);
   assert.equal((await server.client.listTools()).tools.some((tool) => tool.name.startsWith("obsidian_undo")), false);

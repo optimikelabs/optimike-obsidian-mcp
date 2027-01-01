@@ -13,7 +13,7 @@ import {
   type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
 import { effectFenceEpoch } from "./obsidianNoteReplaceOperationAdapter.js";
-import { undoCaptureRefusal, type UndoCapture } from "./undoRecorder.js";
+import { CONTENT_CHANGED, undoCaptureRefusal, type UndoCapture } from "./undoRecorder.js";
 
 const KIND = "obsidian.note.move";
 const BEING_EDITED = "native_move_note_being_edited";
@@ -159,6 +159,15 @@ export class NativeNoteMoveOperationAdapter {
           observed.observedGraphDigest !== plan.expectedGraphDigest))) bad("native_move_observation_identity_mismatch");
     return observed;
   }
+  /** The Bridge gives one reason for every outdated seal (texts, links, folders): the notes say whether a text is what changed. */
+  private async conflictCause(row: ObsidianNoteReplacePlan, observed: NativeMoveObservation): Promise<string> {
+    if (observed.reason === "note_being_edited") return BEING_EDITED;
+    try {
+      const sealed = this.sealed(row), now = preflight(await this.backend.preflight(sealed.sourcePath, sealed.destinationPath));
+      if (sealed.notes.some(({ path, sha256 }) => now.notes.some((note) => note.path === path && note.sha256 !== sha256))) return CONTENT_CHANGED;
+    } catch { /* No longer there, or the destination is taken: another cause. */ }
+    return "native_move_precondition_conflict";
+  }
   async apply(reference: string, idempotencyKey: string) {
     let row = this.require(reference, idempotencyKey);
     if (row.status !== "planned") return this.status(reference);
@@ -195,7 +204,8 @@ export class NativeNoteMoveOperationAdapter {
         preconditionDigest: row.requestDigest,
         ...(fenceEpoch ? { fence: { contractVersion: 1 as const, epoch: fenceEpoch, attemptId } } : {}) }), row);
       row = this.journal.transition(row.operationId, ["applying"], observed.outcome,
-        observed.outcome === "committed" ? undefined : observed.reason === "note_being_edited" ? BEING_EDITED : "native_move_not_committed", attemptId);
+        observed.outcome === "committed" ? undefined
+          : observed.outcome === "conflict" ? await this.conflictCause(row, observed) : "native_move_not_committed", attemptId);
     } catch {
       try { row = this.journal.transition(row.operationId, ["applying"], "outcome_unknown", "native_move_reply_unavailable", attemptId); }
       catch (error) {
@@ -222,7 +232,7 @@ export class NativeNoteMoveOperationAdapter {
         // The identity-checked backend receipt proves rejection before dispatch.
         // This is status reconciliation, not a second execution or recovery attempt.
         row = this.journal.transition(row.operationId, ["applying", "outcome_unknown"],
-          "conflict", "native_move_precondition_conflict", row.executionOwner?.attemptId);
+          "conflict", await this.conflictCause(row, observed), row.executionOwner?.attemptId);
       }
     } catch {
       row = this.require(reference);

@@ -114,6 +114,27 @@ try {
     assert.equal(f.journal.get(p.operationId).status, "conflict");
     assert.equal(attempts, 1); f.journal.close(); assertions++;
   }
+  // The Bridge gives one reason for every outdated seal: only a changed text asks to read the note again.
+  const sealed = (notes) => sealNativeMove({ sourcePath: "A.md", destinationPath: "B.md", updateLinks: true, bindingFingerprint: "a".repeat(64),
+    notes: notes.map(([path, text]) => ({ path, sha256: nativeDigest(text), references: [], backlinks: [], unresolved: [] })) });
+  for (const [cause, now, expected, reason = "precondition_failed_replan_required"] of [
+    ["text", async () => sealed([["A.md", "typed since"]]), "content_changed_since_plan"],
+    ["citing", async () => sealed([["A.md", "source"], ["Citing.md", "new"]]), undefined],
+    ["same", async () => sealed([["A.md", "source"]]), undefined],
+    ["gone", async () => { throw new Error("note_not_found"); }, undefined],
+    ["typing", async () => sealed([["A.md", "typed since"]]), "move_note_being_edited", "note_being_edited"],
+  ]) for (const learnt of ["apply", "status"]) {
+    const f = setup(`conflict-${cause}-${learnt}`), p = await f.adapter.plan(request);
+    f.backend.preflight = now;
+    f.backend.status = async (operationId, preconditionDigest) => ({ contractVersion: 1, operationId, preconditionDigest, bindingFingerprint: f.plan.bindingFingerprint,
+      outcome: "conflict", reason, graphPostflight: "indeterminate", scope: "sealed_neighborhood_only", replayAllowed: false });
+    f.backend.apply = async (sent) => { if (learnt === "status") throw new Error("connection reset"); return f.backend.status(sent.operationId, sent.preconditionDigest); };
+    await f.adapter.apply(p.planRef, request.idempotencyKey);
+    const refused = await f.adapter.status(p.planRef);
+    assert.equal(refused.outcome, "conflict", cause);
+    assert.equal(refused.refusal?.reasonCode, expected, `${cause}, learnt by ${learnt}`);
+    f.journal.close(); assertions++;
+  }
   for (const defect of ["identity", "graph", "shape", "binding", "sourceHash"]) {
     const f = setup("invalid" + defect);
     const p = await f.adapter.plan(request);
