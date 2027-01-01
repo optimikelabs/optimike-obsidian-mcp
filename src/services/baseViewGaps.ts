@@ -24,6 +24,14 @@ function missingGroups({ groupBy }: View, rows: Rows): string | undefined {
     key ? `the group of a row is its "${key}".` : "they do not carry the group."}`;
 }
 
+/** The Bridge returns seven file columns and drops the others. A note column may be absent because every note lacks it. */
+export function missingFileColumns(view: View | undefined, rows: Rows): string | undefined {
+  const order = Array.isArray(view?.order) ? view.order : [];
+  const missing = [...new Set(order)].filter((name): name is string => typeof name === "string" && name.startsWith("file.") &&
+    name !== "file.file" && rows.every(({ props }) => props[name] === undefined));
+  return rows.length && missing.length ? `Obsidian shows this view with columns that are not returned here: ${missing.join(", ")}.` : undefined;
+}
+
 export function baseViewGaps(view: View | undefined, rows: Rows): string[] {
   if (!view || !rows.length) return [];
   return [missingGroups(view, rows)].filter((gap): gap is string => gap !== undefined);

@@ -9,7 +9,7 @@ import {
   BASE_QUERY_FILTER_VERSION,
   compileBaseQueryFilter,
 } from "../../../services/baseQueryFilter.js";
-import { baseViewGaps, queriedView, VIEW_GAPS_UNKNOWN } from "../../../services/baseViewGaps.js";
+import { baseViewGaps, missingFileColumns, queriedView, VIEW_GAPS_UNKNOWN } from "../../../services/baseViewGaps.js";
 import type { HeadlessBaseSelectionService } from "../../../services/headlessBaseSelectionService.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import {
@@ -85,7 +85,8 @@ async function bridgeViewGaps(obsidianService: ObsidianRestApiService, params: B
   try {
     const { yaml, json } = await obsidianService.getBaseConfig(params.base_id, context);
     if (baseSnapshot && baseSnapshot.sha256 !== createHash("sha256").update(yaml, "utf8").digest("hex")) return [VIEW_GAPS_UNKNOWN];
-    return baseViewGaps(queriedView(json, params.view), rows);
+    const view = queriedView(json, params.view), columns = missingFileColumns(view, rows);
+    return [...baseViewGaps(view, rows), ...(columns ? [columns] : [])];
   } catch {
     return [VIEW_GAPS_UNKNOWN];
   }

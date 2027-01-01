@@ -89,17 +89,20 @@ const viewsBase = [
   { type: "table", name: "Plain", order: ["file.name", "note.status"] },
   { type: "table", name: "Group shown", order: ["file.name", "status"], groupBy: { property: "note.status", direction: "DESC" } },
   { type: "table", name: "Group hidden", order: ["file.name"], groupBy: { property: "note.status", direction: "ASC" } },
+  { type: "table", name: "File columns", order: ["file", "file.name", "file.size", "file.tags", "file.links", "note.absent"] },
 ];
 const viewsYaml = JSON.stringify({ views: viewsBase });
 const viewRows = {
   Plain: [viewRow("A", { "file.name": "A", "note.status": "open" }), viewRow("B", { "file.name": "B" })],
   "Group shown": [viewRow("A", { "file.name": "A", status: "open" }), viewRow("B", { "file.name": "B" })],
   "Group hidden": [viewRow("A", { "file.name": "A" }), viewRow("B", { "file.name": "B" })],
+  "File columns": [viewRow("A", { "file.name": "A", "file.size": 12 }), viewRow("B", { "file.name": "B", "file.size": 0 })],
 };
 const viewWarnings = {
   Plain: [],
   "Group shown": ['Obsidian shows this view in groups, by note.status (DESC). These rows are not grouped; the group of a row is its "status".'],
   "Group hidden": ["Obsidian shows this view in groups, by note.status (ASC). These rows are not grouped; they do not carry the group."],
+  "File columns": ["Obsidian shows this view with columns that are not returned here: file.tags, file.links."],
 };
 const server = http.createServer((req, res) => {
   void (async () => {
