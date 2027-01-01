@@ -162,14 +162,13 @@ try {
 
   // P1: a note hard to keep: BOM or not, CRLF, decomposed accents, unknown and oddly written frontmatter, trailing
   // spaces, no final line break.
-  // The frontmatter patch refuses a top-level comment or a key with a space (existing rule): only the body keeps those.
-  const crlf = shape => ("---\nlabel: old\n" + (shape === "text" ? "# a comment kept\nUnknown Key: 1\n" : "")
+  const crlf = ("---\nlabel: old\n# a comment kept\nUnknown Key: 1\n\"quoted\": 1\n"
     + "unknown_key:   'odd  spacing'\nnested:\n    # a comment kept\n    - {a: 1,   b: [x,y]}\nplace: e\u0301te\u0301\n---\n\nPre\u0301ce\u0301dent  \n\tTarget line.\nAfter: caf\u0065\u0301 and café\nNo final break").replaceAll("\n", "\r\n");
   for (const shape of Object.keys(SHAPES)) {
     await check(`P1-${shape} commits with one exchange, every byte outside the change kept, both versions restorable; a second apply changes nothing`, async id => {
       const root = await newRoot(id);
       await using(root, {}, async instance => {
-        for (const [label, before] of [["crlf", crlf(shape)], ["bom", "\uFEFF" + crlf(shape)], ["mixed", noteOf("mixed", "crlf\r\nlf\n\n\n")]]) {
+        for (const [label, before] of [["crlf", crlf], ["bom", "\uFEFF" + crlf], ["mixed", noteOf("mixed", "crlf\r\nlf\n\n\n")]]) {
           const relative = `Allowed/${id}-${label}.md`, after = SHAPES[shape].edit(before);
           const { p, act } = await planned(instance, shape, relative, before);
           assert.equal(p.applyAllowed, true, JSON.stringify(p));
@@ -435,32 +434,56 @@ try {
     });
   });
 
-  // No date is due at the seal (the note was just saved), one is at the application, and the note holds a property the
-  // date lines cannot be edited around: a refusal with a final answer, never an unknown outcome to retry for ever.
-  await check("P14 a note that cannot be dated when its patch or replacement applies is refused without effect, once", async id => {
+  /** A note of Dated/ with these properties, planned while no date is due (it was just saved), applied once one is. */
+  const datedLater = async (id, cases, judge) => {
     const clock = controlledClock(id);
     await using(await newRoot(id), { families: "note-replace," + PATCHES, ...clock.env }, async instance => {
-      for (const [label, line] of [["space", "Unknown Key: 1"], ["quoted", '"quoted": 1']]) for (const tool of ["obsidian_text_patch", "obsidian_note_replace"]) {
+      for (const [label, header, ...more] of cases) for (const tool of ["obsidian_text_patch", "obsidian_note_replace"]) {
         await clock.set(0);
         const relative = `Dated/${id}-${label}-${tool}.md`, saved = new Date(Date.now() - 10_000).toISOString().slice(0, 19);
-        const before = `---\n${line}\ncreated_at: 2026-01-01T00:00:00\nupdated_at: ${saved}\n---\nTarget line.\n`;
+        const before = `---\n${header(saved)}\n---\nTarget line.\n`, key = `${id}-${label}-${tool}`;
         await writeFile(path.join(vault, relative), before);
         await freshReceipt();
-        const key = `${id}-${label}-${tool}`;
         const p = await call(instance, tool + "_plan", { path: relative, idempotencyKey: key,
           ...(tool === "obsidian_text_patch" ? { operations: [bodyOperation] } : { nextContent: editBody(before) }) });
-        assert.ok(p.planRef, JSON.stringify(p));
+        assert.ok(p.planRef, `${label} ${tool} ${JSON.stringify(p)}`);
         await clock.set(60_000);
-        for (const role of ["apply", "apply", "status", "recover"]) {
-          const answer = await call(instance, `${tool}_${role}`, { planRef: p.planRef, ...(role === "status" ? {} : { idempotencyKey: key }) });
-          assert.deepEqual([answer.outcome, reasonOf(answer), answer.refusal?.mutationMayHaveApplied, answer.applyAllowed],
-            ["conflict", "headless_markdown_seal_dates", false, false], `${label} ${tool} ${role} ${JSON.stringify(answer)}`);
-        }
-        sameBytes(await note(relative), before, label + " " + tool);
-        assert.equal(exchangesAt(relative), 0);
+        await judge({ label: `${label} ${tool}`, relative, before, saved, more,
+          act: role => call(instance, `${tool}_${role}`, { planRef: p.planRef, ...(role === "status" ? {} : { idempotencyKey: key }) }) });
       }
     });
-  });
+  };
+  const withDates = lines => saved => `${lines}\ncreated_at: 2026-01-01T00:00:00\nupdated_at: ${saved}`;
+
+  // The date lines cannot be edited around these properties: a refusal with a final answer, never an unknown outcome to
+  // retry for ever.
+  await check("P14 a note that cannot be dated when its patch or replacement applies is refused without effect, once", id => datedLater(id, [
+    ["tag", withDates("Tagged: !!str 1")], ["twins", withDates("Key: 1\nkey: 2")], ["merge", withDates("base: &b {a: 1}\nother:\n  <<: *b")],
+    ["flow", withDates("list: [1,\n2]")],
+    // The date itself under a quoted key: it could be written, but not proven to be the only line changed.
+    ["quoted-date", saved => `created_at: 2026-01-01T00:00:00\n"updated_at": ${saved}`, "headless_markdown_seal_seal"],
+  ], async ({ label, relative, before, more: [reason = "headless_markdown_seal_dates"], act }) => {
+    for (const role of ["apply", "apply", "status", "recover"]) {
+      const answer = await act(role);
+      assert.deepEqual([answer.outcome, reasonOf(answer), answer.refusal?.mutationMayHaveApplied, answer.applyAllowed],
+        ["conflict", reason, false, false], `${label} ${role} ${JSON.stringify(answer)}`);
+    }
+    sameBytes(await note(relative), before, label);
+    assert.equal(exchangesAt(relative), 0);
+  }));
+
+  await check("P15 next to a key with a space, in quotes or after a comment, only the change asked for and the date line change", id => datedLater(id, [
+    ["space", withDates("Unknown Key: 1")], ["quoted", withDates('"quoted": 1')], ["single", withDates("'quoted':   'a  b'")], ["anchor", withDates("a: &x [1,  2]\nb: *x")],
+    ["comments", saved => withDates("# first\nUnknown Key: 1 # one")(saved) + " # kept\n\n# last"],
+  ], async ({ label, relative, before, saved, act }) => {
+    const start = Math.floor(Date.now() / 1000) * 1000 + 60_000, answer = await act("apply");
+    assert.deepEqual([answer.outcome, answer.dateRewrite?.rewrittenFields, answer.dateRewrite?.unchangedOtherwise], ["committed", ["updated_at"], true], `${label} ${JSON.stringify(answer)}`);
+    const text = (await note(relative)).toString("utf8"), stamped = /^updated_at: (\S+)/mu.exec(text)?.[1], at = Date.parse(stamped + "Z");
+    assert.ok(at >= start && at <= Date.now() + 60_000, `${label}: ${stamped}`);
+    sameBytes(Buffer.from(text), once(editBody(before), "updated_at: " + saved, "updated_at: " + stamped), label);
+    for (const role of ["apply", "status"]) assert.equal((await act(role)).outcome, "committed", `${label} ${role}`);
+    assert.equal(exchangesAt(relative), 1, label);
+  }));
 
   await check("P12 a patch planned by a version that could not publish it says so before any apply, and the same change planned again applies", async id => {
     const root = await newRoot(id);
