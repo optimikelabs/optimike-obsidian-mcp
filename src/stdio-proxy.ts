@@ -806,16 +806,22 @@ function backendOutcomeUnknownAfterRetryError(): Error {
   );
 }
 
+/** The backend refused the request before running it: nothing changed. */
+class BackendNotAdmittedError extends Error {
+  readonly code = HTTP_ADMISSION_ERROR_CODE;
+
+  constructor(readonly data: HttpAdmissionError) {
+    super(httpAdmissionMessage(data.admission));
+  }
+}
+
 function backendApplicationError(error: unknown): Error {
   const admission = parseHttpAdmissionError(error);
   if (admission) {
     // The server transport adds a JSON-RPC envelope around thrown errors. Keep
     // this local error message catalogued so clients receive it once, then
     // construct their normal SDK McpError from the structured response.
-    return Object.assign(new Error(httpAdmissionMessage(admission.admission)), {
-      code: HTTP_ADMISSION_ERROR_CODE,
-      data: admission,
-    });
+    return new BackendNotAdmittedError(admission);
   }
   const rawCode =
     error instanceof SdkHttpError
@@ -1759,6 +1765,9 @@ async function start() {
           : result;
       } catch (error) {
         if (error instanceof BackendToolNotExposedError) return hiddenToolResult();
+        // Proof that a governed write never ran. A call whose reply was lost is
+        // never sent again, so this refusal cannot follow a write that ran.
+        if (error instanceof BackendNotAdmittedError) throw error;
         // Do not imply that a lost response means a failed write, and never
         // copy arbitrary input or backend error text into the public result.
         const uncertain = proxyMutationFailure(request.params.name, request.params.arguments);
