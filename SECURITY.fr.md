@@ -278,8 +278,9 @@ pour la réponse à sa propre demande. Fermer la fenêtre vaut refus.
   par le plugin lui-même : `allowWrites` pour modifier, `allowNoteCreates` pour créer,
   `allowNativeMoves` pour déplacer ou renommer. Le clic active les deux premiers, jamais le
   troisième. Si la personne l’avait déjà activé, la fenêtre le dit, et dit ce que le clic
-  permet alors. Aucun outil de ce profil ne supprime les notes de la personne, quel que
-  soit le réglage `allowNoteDeletes`.
+  permet alors. Aucun outil de ce profil ne supprime les notes de la personne.
+  Annuler une création met à la corbeille la note que l’IA vient de créer, si
+  `allowNoteDeletes` est activé.
 - **Limites de `guarded` que `full` n’a pas :** 100 000 caractères par écriture et 25
   opérations par lot. Les limites propres aux outils restent, dont 5 Mio par note. Une
   installation en `readonly` ou en `guarded` garde ce mode après une mise à jour.

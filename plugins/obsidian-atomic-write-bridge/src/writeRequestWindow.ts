@@ -16,6 +16,10 @@ type Host = {
   text: (english: string, french: string) => string;
 };
 
+/** The installed server has no other use for that switch. */
+const UNDO_EN = "Undoing a creation moves the note your AI just created to the trash, if “Allow note deletion” is on.";
+const UNDO_FR = "Annuler une création met à la corbeille la note que votre IA vient de créer, si « Autoriser les suppressions gouvernées de notes » est activé.";
+
 /**
  * Shows a pending `setup --writes on` or `--reopen-folders` to the person, and leaves their
  * answer in place of the request. Only a click on "Allow" turns writing on, or opens a folder.
@@ -116,11 +120,11 @@ export function createWriteRequestWindow(host: Host) {
   function askToWrite(modal: Modal, t: Host["text"]): void {
     modal.titleEl.setText(t("Let your AI write in this vault?", "Laisser votre IA écrire dans ce coffre ?"));
     modal.contentEl.createEl("p", { text: host.movesOpen() ? t(
-      "If you allow it, your AI can change, create and move notes in this vault: “Allow note moves and renames” is already on in the settings of Optimike Atomic Write Bridge. This installation does not delete your notes.",
-      "Si vous l’autorisez, votre IA pourra modifier, créer et déplacer des notes dans ce coffre : « Autoriser les déplacements natifs gouvernés » est déjà activé dans les réglages d’Optimike Atomic Write Bridge. Cette installation ne supprime pas vos notes.",
+      "If you allow it, your AI can change, create and move notes in this vault: “Allow note moves and renames” is already on in the settings of Optimike Atomic Write Bridge. This installation does not delete your notes. " + UNDO_EN,
+      "Si vous l’autorisez, votre IA pourra modifier, créer et déplacer des notes dans ce coffre : « Autoriser les déplacements natifs gouvernés » est déjà activé dans les réglages d’Optimike Atomic Write Bridge. Cette installation ne supprime pas vos notes. " + UNDO_FR,
     ) : t(
-      "If you allow it, your AI can change and create notes in this vault. This does not allow it to move notes, and this installation does not delete your notes.",
-      "Si vous l’autorisez, votre IA pourra modifier et créer des notes dans ce coffre. Cela ne lui permet pas de déplacer des notes, et cette installation ne supprime pas vos notes.",
+      "If you allow it, your AI can change and create notes in this vault. This does not allow it to move notes, and this installation does not delete your notes. " + UNDO_EN,
+      "Si vous l’autorisez, votre IA pourra modifier et créer des notes dans ce coffre. Cela ne lui permet pas de déplacer des notes, et cette installation ne supprime pas vos notes. " + UNDO_FR,
     ) });
     if (host.allowed()) modal.contentEl.createEl("p", { text: t(
       "The write settings of this vault are already on, but this installation is still read-only. If you keep it that way, nothing changes.",

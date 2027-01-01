@@ -59,8 +59,10 @@ Bon à savoir :
   redémarrez-la pour voir les nouveaux outils.
 - Écrire veut dire créer et modifier des notes. Seul votre clic dans
   Obsidian l’autorise. Déplacer garde son propre réglage, coupé au départ, dans ceux
-  d’Optimike Atomic Write Bridge. Cette installation ne supprime pas vos notes ;
-  [ce que cela protège, et ce que cela ne protège pas](../SECURITY.fr.md#installateur-et-autorisation-décrire).
+  d’Optimike Atomic Write Bridge. Cette installation ne supprime pas vos notes. Annuler une
+  création met à la corbeille la note que l’IA vient de créer, si **Autoriser les suppressions
+  gouvernées de notes** est activé.
+  [Ce que cela protège, et ce que cela ne protège pas](../SECURITY.fr.md#installateur-et-autorisation-décrire).
 - Nommez les dossiers à fermer : les outils de ce serveur n’en montrent pas les notes à l’IA
   et n’y écrivent pas. Elle peut encore vérifier un titre ou un lien qu’elle devine, ou lire
   ces notes par un autre accès à votre disque. Répétez `--denied-folders` pour chaque dossier.

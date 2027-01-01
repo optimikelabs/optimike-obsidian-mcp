@@ -185,10 +185,10 @@ test("with the write settings already on, the person is asked all the same, and 
 });
 
 for (const [moves, says, never] of [
-  [false, /can change and create notes in this vault\. This does not allow it to move notes, and this installation does not delete your notes\./u, /already on/u],
-  [true, /can change, create and move notes .*“Allow note moves and renames” is already on.*\. This installation does not delete your notes\./u, /does not allow/u],
+  [false, /can change and create notes in this vault\. This does not allow it to move notes, and this installation does not delete your notes\. Undoing a creation moves the note your AI just created to the trash, if “Allow note deletion” is on\./u, /already on/u],
+  [true, /can change, create and move notes .*“Allow note moves and renames” is already on.*\. This installation does not delete your notes\. Undoing a creation moves the note your AI just created to the trash, if “Allow note deletion” is on\./u, /does not allow/u],
 ] as const) {
-  test(`the window says what one click makes possible, and that nothing is deleted: moves already ${moves ? "on" : "off"}`, async (t) => {
+  test(`the window says what one click makes possible, and what reaches the trash: moves already ${moves ? "on" : "off"}`, async (t) => {
     const { windows, state, requests, ask, button, settled } = fixture(t);
     state.moves = moves;
     ask();
@@ -196,7 +196,6 @@ for (const [moves, says, never] of [
     const text = windows[0].contentEl.children.map((child: any) => child.text).join(" ");
     assert.match(text, says);
     assert.doesNotMatch(text, never);
-    assert.doesNotMatch(text, /Allow note deletion/u);
     button("Keep read-only").click();
     await settled();
     assert.deepEqual([state.moves, state.allowed], [moves, 0], "nothing is turned off for the person");

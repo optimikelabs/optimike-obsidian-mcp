@@ -53,7 +53,8 @@ Good to know:
   for a moment, then works with the new server; restart it to see new tools.
 - Writing means creating and editing notes. Only your click in Obsidian
   allows it. Moving keeps its own setting, off at first, in the settings of Optimike Atomic
-  Write Bridge. This installation does not delete your notes; [what this protects, and what it does not](../SECURITY.md#installer-and-permission-to-write).
+  Write Bridge. This installation does not delete your notes. Undoing a creation moves the note
+  the AI just created to the trash, if **Allow note deletion** is on. [What this protects, and what it does not](../SECURITY.md#installer-and-permission-to-write).
 - Name the folders to close: the tools of this server do not show their notes to the AI and do
   not write in them. It can still check a title or a link that it guesses, or read these notes
   through another access to your disk. Repeat `--denied-folders` for each folder. Closing is

@@ -61,7 +61,8 @@ Then ask the user, in one message and in their language:
 2. **Do they want the AI to write in this vault?** Without a clear yes, it only reads.
    With a yes, Obsidian asks them to confirm in a window, and the AI can then create and
    edit notes. Moving notes keeps its own setting in Obsidian, off at first. This
-   installation does not delete their notes.
+   installation does not delete their notes; undoing a creation moves the note the AI just
+   created to the trash, if **Allow note deletion** is on in Obsidian.
 3. **Are there folders the AI must not see?** A diary, health notes, client files. Take the
    exact names. Tell them what this does, no more: the tools of this server do not show the
    notes of these folders to the AI and do not write in them. It can still check a title or a
@@ -144,7 +145,8 @@ the same command once more. If the message comes back, stop and show it to the u
   it in Obsidian: Settings, Community plugins, Optimike Atomic Write Bridge, **Allow note
   moves and renames** (in French: Paramètres, Modules complémentaires, **Autoriser les
   déplacements natifs gouvernés**). Never do it for them. This installation does not delete
-  their notes. The `NEXT:` line says what is open in their vault.
+  their notes; undoing a creation moves the note the AI just created to the trash, if
+  **Allow note deletion** is on. The `NEXT:` line says what is open in their vault.
 - If folders are closed, the `NEXT:` line names them. Repeat what it says.
 - Later, "Update Optimike Obsidian MCP" is enough (next section).
 - If the server stops answering one day, run `setup` again: it checks everything and

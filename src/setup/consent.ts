@@ -11,7 +11,7 @@ import { readWriteRequest, REVIEW_WRITE_REQUEST_COMMAND, sameQuestion, WRITE_REQ
 export const WRITE_BRIDGE = "obsidian-atomic-write-bridge";
 export const WRITE_SWITCHES = ["allowWrites", "allowNoteCreates"];
 export const writeBridgeSettings = (vault: string): string => path.join(pluginDirectory(vault, WRITE_BRIDGE), "data.json");
-/** What each switch opens, with the words of the settings screen. Not deletion: no installed tool offers it. */
+/** What each switch opens, with the words of the settings screen. Not deletion: only undoing a creation uses it. */
 const CHANGES = [
   { key: "allowWrites", verb: "edit", noun: "editing", english: "Allow note edits", french: "Autoriser les écritures atomiques" },
   { key: "allowNoteCreates", verb: "create", noun: "creating", english: "Allow note creation", french: "Autoriser la création exclusive de notes" },
@@ -58,7 +58,7 @@ export function whatIsOpen(vault: string, writeMode: "guarded" | "full"): string
   return `The AI can now ${list(open.map(({ verb }) => verb))} notes in this vault.` +
     (closed.length === 0 ? "" : ` Still closed: ${list(closed.map(({ noun }) => noun))} notes. Only the user opens this, in Obsidian: Settings → Community plugins → Optimike Atomic Write Bridge → ${names("english")} (in French: Paramètres → Modules complémentaires → Optimike Atomic Write Bridge → ${names("french")}).`) +
     (byServer.length === 0 ? "" : " This installation does not let the AI move notes. If the user wants to decide this in Obsidian: npx -y optimike-obsidian-mcp@latest setup --writes on. Obsidian then asks them again.") +
-    " This installation does not delete the user's notes.";
+    " This installation does not delete the user's notes. Undoing a creation moves the note the AI just created to the trash, if \"Allow note deletion\" is on.";
 }
 
 /** Removes our request, also under the name it had before this computer was renamed; those of other computers stay. */

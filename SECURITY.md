@@ -270,8 +270,8 @@ Closing the window is a refusal.
   plugin, checked by the plugin itself: `allowWrites` to edit, `allowNoteCreates` to
   create, `allowNativeMoves` to move or rename. The click turns on the first two, never the
   third. If the person had turned it on before, the window says so, and says what the click
-  then makes possible. No tool of this profile deletes the person's notes, whatever the
-  setting `allowNoteDeletes` says.
+  then makes possible. No tool of this profile deletes the person's notes. Undoing a
+  creation moves the note the AI just created to the trash, if `allowNoteDeletes` is on.
 - **Limits of `guarded` that `full` does not have:** 100,000 characters per write and 25
   operations per batch. The limits of the tools themselves stay, 5 MiB per note among them.
   An installation in `readonly` or `guarded` stays in that mode after an update.

@@ -233,7 +233,7 @@ test("consent, update with other plugins, broken versions, rollback and removal"
       assert.equal(state().writeMode, "full");
       return /^NEXT: .*$/mu.exec(outcome.stdout)[0];
     };
-    // Deletion has no tool here: its setting must neither be advertised nor change the line.
+    // Only undoing a creation uses the deletion setting: it is named there, and nothing asks to turn it on.
     for (const allowNoteDeletes of [false, true]) {
       const closed = await last({ allowNoteDeletes });
       assert.match(closed, /can now edit and create notes in this vault\. Still closed: moving notes\. Only the user opens this/u);
@@ -241,8 +241,9 @@ test("consent, update with other plugins, broken versions, rollback and removal"
       const open = await last({ allowNoteDeletes, allowNativeMoves: true });
       assert.doesNotMatch(open, /Still closed|Allow note moves/u);
       for (const line of [closed, open]) {
-        assert.match(line, /This installation does not delete the user's notes\.$/u);
-        assert.doesNotMatch(line, /Allow note deletion|suppressions/u);
+        assert.match(line, /This installation does not delete the user's notes\. Undoing a creation moves the note the AI just created to the trash, if "Allow note deletion" is on\.$/u);
+        assert.equal(line.split("Allow note deletion").length, 2);
+        assert.doesNotMatch(line, /suppressions/u);
       }
     }
     app.answer = undefined;
