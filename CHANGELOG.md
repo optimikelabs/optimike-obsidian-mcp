@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [4.2.0] - 2027-01-02
+## [4.2.0] - 2027-01-03
 
 Update the MCP server and the Atomic Write Bridge (0.12.0). Undoing a deletion, a move into a missing folder, moving a note placed in a Canvas and ticking a task need the new Bridge; an older one says so instead of failing. Bases Bridge 1.3.4 and Operon Bridge 0.9.10 are unchanged. See the [English](docs/releases/4.2.0.md) and [French](docs/releases/4.2.0.fr.md) release notes.
 
