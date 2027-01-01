@@ -1,4 +1,5 @@
 import { config } from "../../config/index.js";
+import { isWriteSwitchRefusalCode } from "../writeSwitchRefusals.js";
 import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
 import { maskedLinksSha256 } from "./linkForms.js";
 import { MOVE_BATCH_PREFIX, RUN_PREFIXES, UNDO_CONTRACT_VERSION, UNDO_PREFIX, type RunView, type Step, type UndoReasonCode } from "./undoContract.js";
@@ -300,7 +301,7 @@ export class UndoService {
   private bridgeRefusal(error: unknown, grant: Grant): never {
     const reason = reasonOf(error);
     if (isServerModeRefusal(reason)) refusePermission("server");
-    if (reason === "move_bridge_grant_disabled" || reason === "delete_bridge_grant_disabled" || reason === "note_delete_disabled") refusePermission(grant);
+    if (isWriteSwitchRefusalCode(reason) || reason === "note_delete_disabled") refusePermission(grant);
     throw error;
   }
 }

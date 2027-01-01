@@ -192,7 +192,7 @@ sections.edit = async () => {
   await t.end();
 };
 
-// --- The default profile offers no write that undo does not cover: "undo that" never meets a dead end there -------------
+// --- In the default profile, the settings of a Base are the only write undo does not cover: "undo that" says so there -------------
 sections.standard = async () => {
   const t = await setup("standard", { MCP_TOOL_PROFILE: "standard" });
   const { tools } = await t.server.client.listTools();
@@ -201,7 +201,17 @@ sections.standard = async () => {
   const writes = tools.map(({ name }) => [name, vaultInstructionsToolRole(name)]).filter(([name, role]) => role && !name.startsWith("obsidian_undo_"));
   assert.deepEqual(writes.filter(([, role]) => role.kind === "direct"), []);
   assert.deepEqual(writes.filter(([name, role]) => role.kind === "apply" && name.endsWith("_apply")).map(([name]) => name).sort(),
-    ["frontmatter_patch", "note_create", "note_move", "note_replace", "text_patch"].map((family) => `obsidian_${family}_apply`));
+    ["bases_config_patch_apply", ...["frontmatter_patch", "note_create", "note_move", "note_replace", "text_patch"].map((family) => `obsidian_${family}_apply`)]);
+  // The change of a Base comes first in the list, and is never passed over for an older one.
+  t.reset({ "Note.md": "ancien\n" });
+  t.vault.allow.base = true;
+  t.vault.bases.set("Livres.base", "views:\n  - type: table\n    name: Tous\n");
+  await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") });
+  const base = await t.server.write("bases_config_patch", { path: "Livres.base", operations: [{ op: "set_view_key", view: "Tous", key: "limit", value: 5 }] });
+  assert.equal(base.outcome, "committed", JSON.stringify(base));
+  const mixed = await t.server.call("obsidian_undo_status", {});
+  assert.deepEqual([mixed.changes[0].tool, mixed.changes[0].undo], ["bases_config_patch", { state: "unavailable", reasonCode: "undo_not_recorded" }], JSON.stringify(mixed));
+  assert.notEqual(mixed.nextAction, "obsidian_undo_plan", JSON.stringify(mixed));
   // A tag added to a note, then "undo that" without any reference.
   for (const text of ["---\ntags:\n  - projet   # à garder\nstatut: actif\n---\ncorps\n", "---\r\nstatut: actif\r\n---\r\nsans étiquette"]) {
     t.reset({ "Note.md": text });

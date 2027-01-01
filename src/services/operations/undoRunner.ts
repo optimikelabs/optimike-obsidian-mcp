@@ -54,7 +54,7 @@ const REASONS: Readonly<Record<string, string>> = {
   move_destination_not_free: "undo_path_taken", note_create_target_exists: "undo_path_taken", create_target_exists: "undo_path_taken",
   note_name_case_collision: "undo_path_taken", note_not_found: "undo_note_missing", delete_note_not_found: "undo_note_missing",
   move_bridge_grant_disabled: "undo_permission_missing", note_delete_disabled: "undo_permission_missing", delete_bridge_grant_disabled: "undo_permission_missing",
-  note_create_disabled: "undo_permission_missing", write_mode_readonly: "undo_permission_missing", write_requires_full_mode: "undo_permission_missing",
+  note_writes_disabled: "undo_permission_missing", note_create_disabled: "undo_permission_missing", write_mode_readonly: "undo_permission_missing", write_requires_full_mode: "undo_permission_missing",
 };
 /** A reason that is not in the public catalogue is not told, as in any other answer. */
 function publicReason(reason: string | undefined): string {
