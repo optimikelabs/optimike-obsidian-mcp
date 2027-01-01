@@ -56,6 +56,7 @@ function inProfile(env, body) {
     const paths = await import(${url("paths.js")}); const backend = await import(${url("backend.js")});
     const { Reporter } = await import(${url("report.js")}); const fs = await import("node:fs"); const path = await import("node:path");
     const report = new Reporter(false); console.log = () => {};
+    const vault = ${JSON.stringify(path.join(env.HOME, "Mes notes"))};
     const server = { command: "node", args: [paths.launcherPath()] };
     const out = await (async () => { ${body} })().catch((error) => ({ stop: error.code ?? error.message }));
     process.stdout.write(JSON.stringify(out ?? null));`;
@@ -81,10 +82,10 @@ test("connecting then disconnecting gives every configuration back byte for byte
   const before = [fs.readFileSync(claude, "utf8"), fs.readFileSync(codex, "utf8")];
   const connected = inProfile(env, `
     const records = [];
-    for (const target of clients.detectClients()) await clients.connectClient(target, server, records, false, report);
+    for (const target of clients.detectClients()) await clients.connectClient(target, server, vault, records, false, report);
     const once = records.map((record) => fs.readFileSync(record.file, "utf8"));
     const lost = [];
-    for (const target of clients.detectClients()) await clients.connectClient(target, server, lost, false, report);
+    for (const target of clients.detectClients()) await clients.connectClient(target, server, vault, lost, false, report);
     const twice = records.map((record) => fs.readFileSync(record.file, "utf8"));
     for (const record of lost) clients.disconnectClient(record);
     return { once, twice };`);
@@ -107,7 +108,7 @@ test("a configuration that cannot be edited safely is left untouched", (t) => {
     fs.writeFileSync(own[name], text);
     const outcome = inProfile(own.env, `
       const target = clients.detectClients().find((candidate) => candidate.file === ${JSON.stringify(own[name])});
-      await clients.connectClient(target, server, [], false, report);`);
+      await clients.connectClient(target, server, vault, [], false, report);`);
     assert.equal(outcome.stop, code);
     assert.equal(fs.readFileSync(own[name], "utf8"), text);
   }
@@ -118,11 +119,48 @@ test("a replaced manual entry comes back on uninstall, and an entry rewritten by
   const mine = { command: "mine" };
   fs.writeFileSync(claude, JSON.stringify({ mcpServers: { "optimike-obsidian": mine } }));
   const entry = () => JSON.parse(fs.readFileSync(claude, "utf8")).mcpServers["optimike-obsidian"];
-  const connect = `const records = []; await clients.connectClient({ id: "claude-code", file: ${JSON.stringify(claude)} }, server, records, true, report);`;
+  const connect = `const records = []; await clients.connectClient({ id: "claude-code", file: ${JSON.stringify(claude)} }, server, vault, records, true, report);`;
   inProfile(env, `${connect} clients.disconnectClient(records[0]);`);
   assert.deepEqual(entry(), mine);
   inProfile(env, `${connect} fs.writeFileSync(${JSON.stringify(claude)}, JSON.stringify({ mcpServers: { "optimike-obsidian": { command: "newer" } } })); clients.disconnectClient(records[0]);`);
   assert.deepEqual(entry(), { command: "newer" });
+});
+
+test("a server set by hand for another vault stays; when its name is taken, the loss is said before anything changes", (t) => {
+  const { home, env, claude, codex } = profile(t);
+  const other = path.join(home, "Archives");
+  const [GUIDE, README] = ["optimike-obsidian", "optimike-obsidian-mcp-stdio"];
+  const entry = (folder) => ({ command: "node", args: ["C:/outils/stdio-proxy.js"], env: { ...(folder !== undefined && { OBSIDIAN_VAULT: folder }) } });
+  const block = (name, folder) => `\n[mcp_servers.${name}]\ncommand = "node"\n\n[mcp_servers.${name}.env]\nOBSIDIAN_VAULT = ${JSON.stringify(folder)}\n`;
+  const empty = [fs.readFileSync(claude, "utf8"), fs.readFileSync(codex, "utf8")];
+  const set = (servers, toml = "") => { fs.writeFileSync(claude, JSON.stringify({ mcpServers: servers })); fs.writeFileSync(codex, empty[1] + toml); };
+  const stopped = (...args) => { const before = snapshot(home), outcome = run(env, "setup", "--vault", "1", ...args); assert.deepEqual(snapshot(home), before); return [result(outcome) === "EXISTING_ENTRY", outcome.stdout.includes(other) && /no longer reaches/u.test(outcome.stdout)]; };
+
+  set({ [README]: entry(other) }, block(README, other));
+  assert.deepEqual(stopped("--dry-run"), [false, false], "the other name, the other vault: not in the way");
+  for (const [servers, toml, lost] of [[{ [GUIDE]: entry(other) }, "", true], [{}, block(GUIDE, other), true], [{ [GUIDE]: entry() }, "", false], [{ [README]: entry("") }, "", false], [{ [README]: entry(env.HOME + "/Mes notes") }, "", false], [{}, block(README, path.join(home, "Mes notes")), false]]) {
+    set(servers, toml);
+    assert.deepEqual(stopped(), [true, lost], JSON.stringify([servers, toml]));
+  }
+
+  // Replaced, then removed: what was replaced comes back, and nothing the person removed meanwhile.
+  const file = JSON.stringify(claude);
+  const connect = (replace) => `await clients.connectClient({ id: "claude-code", file: ${file} }, server, vault, records, ${replace}, report);`;
+  const names = `Object.keys(JSON.parse(fs.readFileSync(${file}, "utf8")).mcpServers)`;
+  const mine = { [GUIDE]: entry(other), [README]: entry(other) };
+  set(mine);
+  const seen = inProfile(env, `const records = []; ${connect(true)} const kept = ${names};
+    files.editFile(${file}, undefined, (text) => files.setJson(text, ${file}, ["mcpServers", "${README}"], undefined)); clients.disconnectClient(records[0]); return kept;`);
+  assert.deepEqual(seen, [GUIDE, README]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(claude, "utf8")).mcpServers, { [GUIDE]: mine[GUIDE] });
+  // Two replacements, one after the other: both come back.
+  set({ [GUIDE]: entry() });
+  inProfile(env, `const records = []; ${connect(true)} files.editFile(${file}, undefined, (text) => files.setJson(text, ${file}, ["mcpServers", "${README}"], ${JSON.stringify(entry())})); ${connect(true)} clients.disconnectClient(records[0]);`);
+  assert.deepEqual(JSON.parse(fs.readFileSync(claude, "utf8")).mcpServers, { [GUIDE]: entry(), [README]: entry() });
+  // Codex reads two different tables: both stay.
+  set({}, block(README, other));
+  inProfile(env, `const records = []; await clients.connectClient({ id: "codex", file: ${JSON.stringify(codex)} }, server, vault, records, false, report);`);
+  assert.ok(fs.readFileSync(codex, "utf8").startsWith(empty[1] + block(README, other)));
 });
 
 test("the key of Local REST API stays in its own file, and its settings come back", (t) => {
@@ -154,7 +192,7 @@ test("the way back from --replace is saved before the entry changes", (t) => {
   const cut = inProfile(env, `
     const records = []; const file = ${JSON.stringify(claude)}; let saved; let untouched;
     const save = () => { saved ??= JSON.stringify(records); untouched ??= fs.readFileSync(file, "utf8"); };
-    await clients.connectClient({ id: "claude-code", file }, server, records, true, report, save);
+    await clients.connectClient({ id: "claude-code", file }, server, vault, records, true, report, save);
     // The run stops here: only what was saved before the change is left.
     clients.disconnectClient(JSON.parse(saved)[0]);
     return { untouched };`);
@@ -174,7 +212,7 @@ test("help is printed, with or without a command, and starts nothing", (t) => {
 
 test("text added after the Codex block survives its removal on its own line", (t) => {
   const { env, codex } = profile(t);
-  inProfile(env, `const records = []; await clients.connectClient({ id: "codex", file: ${JSON.stringify(codex)} }, server, records, false, report);
+  inProfile(env, `const records = []; await clients.connectClient({ id: "codex", file: ${JSON.stringify(codex)} }, server, vault, records, false, report);
     fs.appendFileSync(${JSON.stringify(codex)}, "[profiles.a]\\r\\nx = 1\\r\\n"); clients.disconnectClient(records[0]);`);
   assert.match(fs.readFileSync(codex, "utf8"), /command = "x"\r?\n\[profiles\.a\]\r\nx = 1\r\n$/u);
 });
@@ -298,7 +336,7 @@ test("another program's write during the flush is kept, and a full disk leaves n
   const file = JSON.stringify(claude);
   const outcome = inProfile(env, `
     const target = { id: "claude-code", file: ${file} }; const records = []; const flush = fs.default.fsyncSync; let once = true;
-    await clients.connectClient(target, server, records, false, report); clients.disconnectClient(records[0]);
+    await clients.connectClient(target, server, vault, records, false, report); clients.disconnectClient(records[0]);
     const back = fs.readFileSync(${file}, "utf8");
     fs.default.fsyncSync = (handle) => { flush(handle); if (once) { once = false; fs.writeFileSync(${file}, '{"theirs":1}'); } };
     files.editFile(${file}, undefined, (text) => files.setJson(text, ${file}, ["ours"], 1));

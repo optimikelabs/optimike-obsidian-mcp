@@ -22,7 +22,7 @@ export type VaultRecord = {
   deniedFolders?: string[];
 };
 
-export type ClientRecord = { id: string; file: string; replacedFrom?: string; addedFile?: boolean; addedSection?: boolean };
+export type ClientRecord = { id: string; file: string; /** Each server set by hand that was replaced, and the backup that holds it. */ replaced?: Record<string, string>; addedFile?: boolean; addedSection?: boolean };
 
 export type InstallState = {
   schemaVersion: 1;

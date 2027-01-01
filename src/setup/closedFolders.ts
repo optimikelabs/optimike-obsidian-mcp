@@ -45,6 +45,23 @@ export function foldersToClose(vault: string, wanted: readonly string[], closed:
   return merged(found).filter((folder) => !includes(closed, folder));
 }
 
+/** The folders a server set by hand closes, before this installation takes its place. */
+export function foldersOfReplaced(vault: string, settings: readonly string[]): string[] {
+  return settings.flatMap((setting) => {
+    try {
+      return checkDeniedFolders(setting, vault).spellings;
+    } catch (error) {
+      if (!(error instanceof DeniedFoldersSettingError)) throw error;
+      throw new SetupStop(
+        "DENIED_FOLDER_INVALID",
+        `The server to replace closes folders, and its list is not right: ${reason(error)}\nNothing was changed.`,
+        "Ask the user which folders they want closed. They correct or remove OBSIDIAN_DENIED_FOLDERS in that entry themselves, then run the same command again with --denied-folders.",
+        EXIT.needsAnswer,
+      );
+    }
+  });
+}
+
 export function foldersToOpen(wanted: readonly string[], closed: readonly string[]): string[] {
   const unknown = wanted.filter((name) => !includes(closed, name));
   if (unknown.length > 0) {
