@@ -2,12 +2,14 @@
  * @fileoverview Logic for the `bases_query` MCP tool.
  */
 
+import { createHash } from "node:crypto";
 import { z } from "zod/v3";
 import {
   BASE_QUERY_FILTER_DESCRIPTION,
   BASE_QUERY_FILTER_VERSION,
   compileBaseQueryFilter,
 } from "../../../services/baseQueryFilter.js";
+import { baseViewGaps, queriedView, VIEW_GAPS_UNKNOWN } from "../../../services/baseViewGaps.js";
 import type { HeadlessBaseSelectionService } from "../../../services/headlessBaseSelectionService.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import {
@@ -77,6 +79,18 @@ export const BasesQueryDispatchSchema = BasesQueryInputSchema.extend({
 });
 export type BasesQueryInput = z.infer<typeof BasesQueryDispatchSchema>;
 
+/** The Bridge does not say what it leaves out of a view: read from the same version of the Base. Never fails the query. */
+async function bridgeViewGaps(obsidianService: ObsidianRestApiService, params: BasesQueryInput,
+  { rows, baseSnapshot }: BaseQueryResponse, context: RequestContext): Promise<string[]> {
+  try {
+    const { yaml, json } = await obsidianService.getBaseConfig(params.base_id, context);
+    if (baseSnapshot && baseSnapshot.sha256 !== createHash("sha256").update(yaml, "utf8").digest("hex")) return [VIEW_GAPS_UNKNOWN];
+    return baseViewGaps(queriedView(json, params.view), rows);
+  } catch {
+    return [VIEW_GAPS_UNKNOWN];
+  }
+}
+
 export async function processBasesQuery(
   params: BasesQueryInput,
   parentContext: RequestContext,
@@ -112,7 +126,8 @@ export async function processBasesQuery(
         reasonCode: "base_query_filter_bridge_upgrade_required",
       });
     }
-    return result;
+    const gaps = result.rows.length ? await bridgeViewGaps(obsidianService, params, result, context) : [];
+    return gaps.length ? { ...result, warnings: [...(result.warnings ?? []), ...gaps] } : result;
   }
   // Without Obsidian, only the disk selector answers. The shared cache never
   // serves Base rows, so a page is the selector's exact page or a refusal.

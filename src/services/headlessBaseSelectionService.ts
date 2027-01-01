@@ -5,6 +5,7 @@ import { config } from "../config/index.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { BaseQueryFilterError, compileBaseQueryFilter } from "./baseQueryFilter.js";
 import { noteColumnValue } from "./baseViewColumns.js";
+import { baseViewGaps } from "./baseViewGaps.js";
 import { compileBaseExclusions, readBaseExclusionSettings } from "./headlessBaseExclusions.js";
 import { compileHeadlessBaseSelection, requiresDesktop } from "./headlessBaseSelectionCompiler.js";
 import { establishNativeTieOrder, nativeFileSort, type OrderedRow } from "./headlessBaseOrder.js";
@@ -348,6 +349,7 @@ export class HeadlessBaseSelectionService {
       } catch { unreadable++; }
     }
     if (unreadable) warnings.push(`Without Obsidian, the columns of the view could not be read in ${unreadable} note(s) of this page.`);
+    warnings.push(...baseViewGaps(selection.view, pageRows));
 
     const after = await reader.readBase(definition.diskPath);
     for (const [diskPath, digest] of observed) {

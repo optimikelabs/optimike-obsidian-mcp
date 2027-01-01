@@ -83,6 +83,24 @@ async function body(req) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 }
 
+let configAnswer = "same";
+const viewRow = (name, props) => ({ file: { path: `Notes/${name}.md`, name }, props });
+const viewsBase = [
+  { type: "table", name: "Plain", order: ["file.name", "note.status"] },
+  { type: "table", name: "Group shown", order: ["file.name", "status"], groupBy: { property: "note.status", direction: "DESC" } },
+  { type: "table", name: "Group hidden", order: ["file.name"], groupBy: { property: "note.status", direction: "ASC" } },
+];
+const viewsYaml = JSON.stringify({ views: viewsBase });
+const viewRows = {
+  Plain: [viewRow("A", { "file.name": "A", "note.status": "open" }), viewRow("B", { "file.name": "B" })],
+  "Group shown": [viewRow("A", { "file.name": "A", status: "open" }), viewRow("B", { "file.name": "B" })],
+  "Group hidden": [viewRow("A", { "file.name": "A" }), viewRow("B", { "file.name": "B" })],
+};
+const viewWarnings = {
+  Plain: [],
+  "Group shown": ['Obsidian shows this view in groups, by note.status (DESC). These rows are not grouped; the group of a row is its "status".'],
+  "Group hidden": ["Obsidian shows this view in groups, by note.status (ASC). These rows are not grouped; they do not carry the group."],
+};
 const server = http.createServer((req, res) => {
   void (async () => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -193,6 +211,18 @@ const server = http.createServer((req, res) => {
       return json(res, 200, {
         bases: [fixturePath, "Canary/Missing.base"].map((path) => ({ id: path, name: path, path })),
       });
+    }
+    // Shaped like Bases Bridge 1.3.5 on the same Base in Obsidian 1.16.2: `undefined` columns are absent, nothing says so.
+    const viewsRoute = `/bases/${encodeURIComponent("Canary/Views.base")}`;
+    if (req.method === "POST" && url.pathname === `${viewsRoute}/query`) {
+      const { view } = await body(req);
+      return json(res, 200, {
+        source: "engine", total: 2, page: 1, warnings: [], rows: viewRows[view],
+        baseSnapshot: { contractVersion: 1, path: "Canary/Views.base", sha256: sha256(viewsYaml), bindingFingerprint: "a".repeat(64) },
+      });
+    }
+    if (req.method === "GET" && url.pathname === `${viewsRoute}/config` && configAnswer !== "none") {
+      return json(res, 200, { id: "Canary/Views.base", yaml: configAnswer === "edited" ? viewsYaml + "\n" : viewsYaml, json: { views: viewsBase } });
     }
     if (req.method === "POST" && url.pathname === `/bases/${encodeURIComponent(fixturePath)}/query`) {
       queryRequests += 1;
@@ -311,6 +341,18 @@ try {
     assert.equal(payload.error.code, "SERVICE_UNAVAILABLE");
     assert.equal(payload.error.details.reasonCode, "base_query_selection_unavailable");
     assert.equal(payload.rows, undefined);
+  }
+  // What the screen shows and the rows lack is said, never left to be guessed.
+  const warningsOf = async (view) => {
+    const result = await client.callTool({ name: "bases_query", arguments: { base_id: "Canary/Views.base", view } });
+    assert.equal(result.isError, false);
+    const { rows, warnings } = parsed(result);
+    assert.deepEqual(rows, viewRows[view], "the rows are returned as the Bridge gave them");
+    return warnings;
+  };
+  for (const [view, warnings] of Object.entries(viewWarnings)) assert.deepEqual(await warningsOf(view), warnings, view);
+  for (configAnswer of ["none", "edited"]) {
+    assert.deepEqual(await warningsOf("Plain"), ["The settings of this view could not be read, so what Obsidian shows and these rows lack is not known."]);
   }
   const tools = await client.listTools();
   assert.deepEqual(

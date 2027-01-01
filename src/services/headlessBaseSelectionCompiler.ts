@@ -324,6 +324,7 @@ export function compileHeadlessBaseSelection(yaml: string, viewName?: string, ev
   const viewFilter = Object.hasOwn(view, "filters") ? compile(view.filters, budget, filterKeys, 0, requiredFolders) : everyRow;
   const matches = combine("and", [rootFilter, viewFilter]);
   return {
+    view,
     properties: projection,
     viewColumns: addedViewColumns(view.order, projection, Object.keys(formulas)),
     filterKeys,
