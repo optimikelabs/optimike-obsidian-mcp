@@ -3,6 +3,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { once } from "node:events";
+import { connect } from "node:net";
+import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 
 process.env.OBSIDIAN_RUNTIME_MODE ??= "headless-readonly";
@@ -978,6 +981,55 @@ async function testBodyGuardRunsBeforeBodyReadingRejections() {
   assert.equal(rejectionMiddlewareCalls, 1);
 }
 
+async function testRefusedBodyLeavesTheConnectionUsable() {
+  // On a real socket: a refused body left unread blocks the kept-alive
+  // connection until the server closes it under the client's next request.
+  const full = controller({ maxInFlight: 1, maxInFlightPerIdentity: 1, maxQueued: 0, maxQueuedPerIdentity: 0 });
+  const held = await full.acquire({ identityKey: "holder", operationClass: "standard" });
+  const limits = { maxBytes: 1024 * 1024, readTimeoutMs: 5_000 };
+  const app = new Hono();
+  app.use("/mcp", createHttpRequestBodyGuardMiddleware(limits, controller()));
+  app.use("/full", createHttpRequestBodyGuardMiddleware(limits, full));
+  let handled = 0;
+  app.post("/mcp", async (c) => {
+    handled += 1;
+    return c.json({ length: (await c.req.text()).length });
+  });
+  // The HTTP server routes a copy of the request to the profile it names.
+  const fetch = (incoming) => app.fetch(new Request(incoming.url, incoming));
+  const server = serve({ fetch, port: 0, hostname: "127.0.0.1" });
+  await once(server, "listening");
+  const request = (path, length) =>
+    `POST ${path} HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\ncontent-length: ${length}\r\n\r\n${"x".repeat(length)}`;
+  try {
+    for (const [path, length, status] of [["/mcp", 2_900_000, 413], ["/full", 900_000, 503]]) {
+      const socket = connect(server.address().port, "127.0.0.1");
+      let received = "";
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk) => { received += chunk; });
+      socket.on("error", () => {});
+      const closed = once(socket, "close").then(() => "closed");
+      const until = async (text) => {
+        while (!received.includes(text)) {
+          const event = await Promise.race([once(socket, "data").catch(() => "closed"), closed]);
+          assert.notEqual(event, "closed", `${status}: connection closed before ${text}`);
+        }
+      };
+      socket.write(request(path, length));
+      await until(`HTTP/1.1 ${status} `);
+      socket.write(request("/mcp", 10));
+      await until('{"length":10}');
+      socket.destroy();
+      await closed;
+    }
+    assert.equal(handled, 2, "a refused body never reaches the handler");
+  } finally {
+    held.release();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
 async function testJsonRpcBatchesAreRejectedFailClosed() {
   const admission = controller({
     maxInFlight: 1,
@@ -1177,10 +1229,11 @@ await testBodyGuardHasBoundedGlobalAdmission();
 testOneSidedZeroQueueConfigurationIsRejected();
 await testStalledRequestBodyTimesOutAndReleasesLease();
 await testBodyGuardRunsBeforeBodyReadingRejections();
+await testRefusedBodyLeavesTheConnectionUsable();
 await testJsonRpcBatchesAreRejectedFailClosed();
 await testReclassificationPreservesDeadlineAndCumulativeWait();
 await testStreamingResponseRetainsLease();
 
 console.log(
-  "PASS: HTTP admission is globally bounded, isolates verified identities, bounds raw body reads before authentication, rejects one-sided zero queue configuration, guards request bodies before body-reading rejection paths, times out stalled uploads and releases their leases, rejects JSON-RPC batches fail-closed, preserves one deadline and cumulative wait through request classification, separately protects expensive operations and mutations, bounds request-body parsing, retains leases through response streaming, uses a bounded fair queue, redispatches after timeout and cancellation, preserves downstream errors, returns deterministic retry semantics, and remains bounded under deterministic load",
+  "PASS: HTTP admission is globally bounded, isolates verified identities, bounds raw body reads before authentication, rejects one-sided zero queue configuration, guards request bodies before body-reading rejection paths, keeps a connection usable after a refused body, times out stalled uploads and releases their leases, rejects JSON-RPC batches fail-closed, preserves one deadline and cumulative wait through request classification, separately protects expensive operations and mutations, bounds request-body parsing, retains leases through response streaming, uses a bounded fair queue, redispatches after timeout and cancellation, preserves downstream errors, returns deterministic retry semantics, and remains bounded under deterministic load",
 );

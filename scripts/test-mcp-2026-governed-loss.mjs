@@ -19,7 +19,8 @@ const note = "Fixture/Lost Modern Response.md",
 const binding = hash("modern-loss-fixture");
 let content = initial,
   cas = 0,
-  applied = 0;
+  applied = 0,
+  heldRead;
 const json = (res, status, value) =>
   res
     .writeHead(status, { "content-type": "application/json" })
@@ -63,6 +64,12 @@ const fake = createServer(async (req, res) => {
       return;
     }
     if (route.endsWith("/notes/read") && body.path === note) {
+      if (heldRead) {
+        const arrived = heldRead;
+        heldRead = undefined;
+        arrived(); // This read never gets its answer.
+        return;
+      }
       json(res, 200, {
         ok: true,
         contractVersion: 1,
@@ -144,16 +151,16 @@ const relay = createServer(async (req, res) => {
   }
 });
 await new Promise((r) => relay.listen(0, "127.0.0.1", r));
-async function client(base, name) {
+async function client(base, name, mode = { pin: revision }) {
   const c = new Client(
     { name, version: "1" },
-    { versionNegotiation: { mode: { pin: revision } } },
+    { versionNegotiation: { mode } },
   );
   const t = new StreamableHTTPClientTransport(new URL(base + "/mcp/standard"), {
     requestInit: { headers: { Authorization: `Bearer ${bearer}` } },
   });
   await c.connect(t);
-  assert.equal(t.sessionId, undefined);
+  assert.equal(t.sessionId === undefined, mode !== "legacy");
   clients.push(c);
   return c;
 }
@@ -210,8 +217,30 @@ try {
     await third.callTool({ name: "obsidian_runtime_status", arguments: {} }),
   );
   assert.equal(runtime.capabilityManifest.profile, "standard");
+  // One mutation runs at a time per identity. A call the client gave up on must
+  // give its place back in both protocols, or every later write is refused.
+  for (const mode of ["legacy", { pin: revision }]) {
+    const era = mode === "legacy" ? "legacy" : "modern";
+    const impatient = await client(f.base, `impatient-${era}`, mode);
+    const abort = new AbortController();
+    const plan = (key, options) =>
+      impatient.callTool(
+        {
+          name: "obsidian_note_replace_plan",
+          arguments: { path: note, nextContent: initial, idempotencyKey: `${era}-${key}` },
+        },
+        options,
+      );
+    const reading = new Promise((resolve) => (heldRead = resolve));
+    const givenUp = assert.rejects(plan("given-up", { signal: abort.signal }));
+    await reading;
+    abort.abort();
+    await givenUp;
+    assert.equal(payload(await plan("next")).phase, "planned", era);
+    await impatient.close();
+  }
   console.log(
-    "PASS: modern plan/apply/status span independent clients and a process restart, durable SQLite receipt survives lost HTTP response after CAS, exactly one dispatch/effect and no mutation replay",
+    "PASS: modern plan/apply/status span independent clients and a process restart, durable SQLite receipt survives lost HTTP response after CAS, exactly one dispatch/effect and no mutation replay; a cancelled call gives its admission slot back in both protocols",
   );
 } finally {
   await Promise.allSettled(clients.map((c) => c.close()));

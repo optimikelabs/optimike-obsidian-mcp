@@ -48,6 +48,9 @@ import {
 import { APPLY_CONFIRMATION_INPUT_KEY } from "./services/applyConfirmation.js";
 import {
   Client,
+  DEFAULT_REQUEST_TIMEOUT_MSEC,
+  ProtocolError,
+  ProtocolErrorCode,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import {
@@ -255,9 +258,10 @@ function boundedDurationFromEnvironment(
     : fallbackMs;
 }
 
+// Longer than one backend call, so a live call reaches its own timeout first.
 const retiredDrainTimeoutMs = boundedDurationFromEnvironment(
   "MCP_PROXY_RETIRED_DRAIN_TIMEOUT_MS",
-  30_000,
+  DEFAULT_REQUEST_TIMEOUT_MSEC + 5_000,
 );
 
 function canonicalJson(value: unknown): string {
@@ -807,6 +811,26 @@ function backendOutcomeUnknownAfterRetryError(): Error {
   );
 }
 
+/**
+ * Only a refusal can reject a call. A lost answer, a server failure (HTTP 5xx,
+ * 499, internal error) or an unreadable answer can all follow a write that ran.
+ */
+function backendCallError(failure: unknown, originalError: unknown): Error {
+  const refused =
+    originalError instanceof SdkHttpError
+      ? originalError.status < 499 ||
+        parseHttpAdmissionError(originalError) !== undefined
+      : originalError instanceof ProtocolError &&
+        originalError.code !== ProtocolErrorCode.InternalError;
+  return failure instanceof BackendOperationError &&
+    !failure.networkReplayAuthorized &&
+    !refused
+    ? new Error(
+        "MCP backend_outcome_unknown: a non-read-only call may have run and nothing proves that it was refused; the proxy did not replay it.",
+      )
+    : backendApplicationError(originalError);
+}
+
 /** The backend refused the request before running it: nothing changed. */
 class BackendNotAdmittedError extends Error {
   readonly code = HTTP_ADMISSION_ERROR_CODE;
@@ -906,6 +930,35 @@ function withoutClientVaultInstructionsMode(
   return copy;
 }
 
+/**
+ * The SDK only reports the end of a reply stream; a request whose answer was
+ * still due would wait for its own timeout. Fail it as the network loss it is.
+ * A stream that stays open, however slow, is left alone.
+ */
+function failRequestsOnReplyStreamEnd(
+  transport: StreamableHTTPClientTransport,
+): void {
+  const answered = new Map<unknown, () => void>();
+  const receive = transport.onmessage;
+  transport.onmessage = (message) => {
+    if (!("method" in message)) answered.get(message.id)?.();
+    receive?.(message);
+  };
+  const send = transport.send.bind(transport);
+  transport.send = async (message, options) => {
+    if (Array.isArray(message) || !("method" in message && "id" in message) || options?.onRequestStreamEnd) {
+      return send(message, options);
+    }
+    await new Promise<void>((resolve, reject) => {
+      answered.set(message.id, resolve);
+      options?.requestSignal?.addEventListener("abort", () => resolve(), { once: true });
+      const onRequestStreamEnd = () =>
+        reject(Object.assign(new Error("Backend reply stream ended without an answer."), { code: "UND_ERR_SOCKET" }));
+      send(message, { ...options, onRequestStreamEnd }).catch(reject);
+    }).finally(() => answered.delete(message.id));
+  };
+}
+
 async function createBackendConnection(): Promise<BackendConnection> {
   await ensureLocalBackendRunning({
     serviceName: packageName,
@@ -954,6 +1007,7 @@ async function createBackendConnection(): Promise<BackendConnection> {
     },
   );
   await client.connect(transport);
+  failRequestsOnReplyStreamEnd(transport);
   const era = client.getProtocolEra();
   if (era !== "legacy" && era !== "modern") {
     await client.close();
@@ -1137,7 +1191,7 @@ async function withBackendRetry<T>(
       error instanceof BackendOperationError ? error.era : "legacy",
     );
     if (failureKind === "application") {
-      throw backendApplicationError(originalError);
+      throw backendCallError(error, originalError);
     }
 
     console.error(
@@ -1180,7 +1234,7 @@ async function withBackendRetry<T>(
         retryError instanceof BackendOperationError ? retryError.era : "legacy",
       );
       if (retryFailureKind === "application") {
-        throw backendApplicationError(retryOriginal);
+        throw backendCallError(retryError, retryOriginal);
       }
       if (
         retryError instanceof BackendOperationError &&

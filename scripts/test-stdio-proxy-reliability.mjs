@@ -166,6 +166,7 @@ const GOVERNED_ADMISSION_SCENARIOS = {
 };
 const state = {
   governedAdmission: {},
+  cutStream: {},
   initializeAttempts: 0,
   initializeCount: 0,
   failedReplacementInitializations: 0,
@@ -459,9 +460,37 @@ const backend = createServer(async (request, response) => {
     }
     return;
   }
+  if (args.failedAfterRun) {
+    // The write ran, then the server failed to deliver its result.
+    json(response, args.failedAfterRun, {
+      jsonrpc: "2.0",
+      error: { code: args.failedAfterRun === 400 ? -32602 : -32603, message: "PRIVATE_BACKEND_MESSAGE" },
+      id: message.id,
+    });
+    return;
+  }
   if (args.governedLoss) {
     state.governedLossRequests = (state.governedLossRequests ?? 0) + 1;
     response.destroy(Object.assign(new Error("PRIVATE_BACKEND_MESSAGE"), { code: "ECONNRESET" }));
+    return;
+  }
+  if (args.cutStream) {
+    // The real server opens the reply stream at once and answers later.
+    const calls = (state.cutStream[args.cutStream] ??= []);
+    calls.push(message.params.name);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(": open\n\n");
+    const slow = args.cutStream.startsWith("slow");
+    if (slow) backend.emit("slowCall");
+    if (calls.length > 1 || slow) {
+      if (slow) await new Promise((resolve) => setTimeout(resolve, 2_000));
+      const answer = rpcResult(message.id, { content: [{ type: "text", text: "answered" }] });
+      response.end(`event: message\ndata: ${JSON.stringify(answer)}\n\n`);
+    } else if (args.cutStream.startsWith("ended")) {
+      response.end();
+    } else {
+      setTimeout(() => response.destroy(), 50);
+    }
     return;
   }
   if (args.networkLoss) {
@@ -542,6 +571,23 @@ try {
     new URL("../dist/stdio-proxy.js", import.meta.url),
   );
 
+  const proxyEnv = {
+    ...isolatedStateEnv(),
+    OBSIDIAN_RUNTIME_MODE: "headless-readonly",
+    OBSIDIAN_VAULT: fixtureVault,
+    OBSIDIAN_ENABLE_CACHE: "false",
+    MCP_WRITE_MODE: "readonly",
+    SEMANTIC_SEARCH_PREWARM: "false",
+    MCP_TRANSPORT_TYPE: "stdio",
+    MCP_HTTP_HOST: "127.0.0.1",
+    MCP_HTTP_PORT: String(address.port),
+    MCP_TOOL_PROFILE: "full",
+    MCP_LOG_LEVEL: "error",
+    MCP_PROXY_START_TIMEOUT_MS: "5000",
+    MCP_PROXY_RETIRED_DRAIN_TIMEOUT_MS: "1000",
+    MCP_PROXY_REQUIRE_EXISTING_BACKEND: "true",
+  };
+
   transport = new StdioClientTransport({
     command: process.execPath,
     args: [proxyEntryPath, "--tool-profile", "full"],
@@ -549,22 +595,7 @@ try {
     // checkout. The proxy still targets the explicit fixture backend below.
     cwd: fixtureVault,
     stderr: "pipe",
-    env: {
-      ...isolatedStateEnv(),
-      OBSIDIAN_RUNTIME_MODE: "headless-readonly",
-      OBSIDIAN_VAULT: fixtureVault,
-      OBSIDIAN_ENABLE_CACHE: "false",
-      MCP_WRITE_MODE: "readonly",
-      SEMANTIC_SEARCH_PREWARM: "false",
-      MCP_TRANSPORT_TYPE: "stdio",
-      MCP_HTTP_HOST: "127.0.0.1",
-      MCP_HTTP_PORT: String(address.port),
-      MCP_TOOL_PROFILE: "full",
-      MCP_LOG_LEVEL: "error",
-      MCP_PROXY_START_TIMEOUT_MS: "5000",
-      MCP_PROXY_RETIRED_DRAIN_TIMEOUT_MS: "1000",
-      MCP_PROXY_REQUIRE_EXISTING_BACKEND: "true",
-    },
+    env: proxyEnv,
   });
   transport.stderr?.on("data", (chunk) => {
     const output = String(chunk);
@@ -981,7 +1012,8 @@ try {
   releaseDrainTimeoutSibling.resolve();
   await assert.rejects(
     drainTimeoutSibling,
-    /MCP backend rejected the request \(status=unknown\)/u,
+    /backend_outcome_unknown/u,
+    "a write that got no answer may have run: it is never reported as rejected",
   );
   assert.equal(
     state.drainTimeoutMutationRequests,
@@ -1034,6 +1066,81 @@ try {
     assert.equal(error.details.mutationMayHaveApplied, true, scenario);
     assert.equal(error.details.nextAction, "obsidian_text_patch_status", scenario);
     assert.equal(state.governedAdmission[scenario].length, 1, `${scenario}: never sent again`);
+  }
+
+  // A direct write has no plan to check: a server failure must not read as a
+  // refusal, which would invite the caller to send it again.
+  for (const status of [200, 499, 500, 504]) {
+    await assert.rejects(
+      client.callTool({ name: "mutation_probe", arguments: { failedAfterRun: status } }),
+      (error) => /backend_outcome_unknown/u.test(String(error)) && !/rejected|PRIVATE/u.test(String(error)),
+      `${status}: the write may have run`,
+    );
+  }
+  await assert.rejects(
+    client.callTool({ name: "mutation_probe", arguments: { failedAfterRun: 400 } }),
+    /MCP backend rejected the request \(status=400\)/u,
+    "a refusal is still reported as one",
+  );
+
+  // A server that dies after it opened the reply stream: the caller learns it
+  // at once, not at the 60 s request timeout, and a write is never sent again.
+  fixtureStage = "reply stream cut before the answer";
+  const cutCall = async (name, cutStream) => {
+    const started = performance.now();
+    const result = await client.callTool({ name, arguments: {
+      cutStream, planRef: "obsidian-text-patch:v1:30414766-9f49-4a61-9842-ddf6fc7574e8",
+    } }, undefined, { timeout: 10_000 }).catch((error) => error);
+    return { result, elapsedMs: performance.now() - started };
+  };
+  for (const cut of ["killed", "ended"]) {
+    const { result } = await cutCall("obsidian_text_patch_apply", `${cut}-governed`);
+    assert.ok(!(result instanceof Error), `${cut}: ${result}`);
+    const { error } = JSON.parse(result.content[0].text);
+    assert.equal(error.code, "OUTCOME_UNKNOWN", cut);
+    assert.equal(error.details.mutationMayHaveApplied, true, cut);
+    assert.match(String((await cutCall("mutation_probe", `${cut}-write`)).result), /backend_outcome_unknown/u);
+    assert.equal((await cutCall("read_probe", `${cut}-read`)).result.content?.[0].text, "answered");
+    assert.deepEqual(
+      ["governed", "write", "read"].map((kind) => state.cutStream[`${cut}-${kind}`].length),
+      [1, 1, 2],
+      `${cut}: only the read is sent again`,
+    );
+  }
+  // A slow answer on a live stream is still waited for.
+  const slow = await cutCall("obsidian_text_patch_apply", "slow");
+  assert.equal(slow.result.content?.[0].text, "answered");
+  assert.ok(slow.elapsedMs >= 1_900);
+  assert.equal(state.cutStream.slow.length, 1);
+
+  // Another call's cut stream retires the connection of a live write. With the
+  // default drain that write still gets its answer. The long delays of this
+  // proxy run 20 times faster, so the 2 s answer stands for 40 s: after a 30 s
+  // drain, before the 60 s request timeout.
+  fixtureStage = "live write on a retired connection, default drain";
+  const fasterDelays = `const real = globalThis.setTimeout;
+    globalThis.setTimeout = (run, ms, ...rest) => real(run, ms >= 30_000 ? ms / 20 : ms, ...rest);`;
+  const { MCP_PROXY_RETIRED_DRAIN_TIMEOUT_MS: _, ...defaultDrainEnv } = proxyEnv;
+  const defaultDrainClient = new Client({ name: "stdio-proxy-default-drain", version: "0" });
+  try {
+    await defaultDrainClient.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: ["--import", `data:text/javascript,${encodeURIComponent(fasterDelays)}`, proxyEntryPath, "--tool-profile", "full"],
+      cwd: fixtureVault,
+      stderr: "ignore",
+      env: defaultDrainEnv,
+    }));
+    const call = (name, cutStream) => defaultDrainClient.callTool({ name, arguments: { cutStream } });
+    const initializeBeforeCut = state.initializeCount;
+    const writeArrived = once(backend, "slowCall");
+    const liveWrite = call("mutation_probe", "slow-retired").catch((error) => error);
+    await writeArrived;
+    assert.equal((await call("read_probe", "ended-sibling")).content[0].text, "answered");
+    assert.equal(state.initializeCount, initializeBeforeCut + 1, "the cut stream retired the connection");
+    assert.equal((await liveWrite).content?.[0].text, "answered", "the live write was cut by the drain");
+    assert.equal(state.cutStream["slow-retired"].length, 1);
+  } finally {
+    await defaultDrainClient.close().catch(() => undefined);
   }
 
   // Bootstrap failures must not dump the caught error, which can contain a

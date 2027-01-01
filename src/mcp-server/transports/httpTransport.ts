@@ -607,6 +607,17 @@ async function handleWithSessionActivity(
   }
 }
 
+function cancelledRequestId(body: unknown): string | number | undefined {
+  const message = body as
+    | { method?: unknown; params?: { requestId?: unknown } }
+    | null;
+  const id =
+    message?.method === "notifications/cancelled"
+      ? message.params?.requestId
+      : undefined;
+  return typeof id === "string" || typeof id === "number" ? id : undefined;
+}
+
 function sessionCapacityResponse(c: Context, body: unknown): Response {
   c.header("Retry-After", "1");
   return jsonRpcErrorResponse(
@@ -1212,7 +1223,7 @@ export async function startHttpTransport(
         }
         return wrapSessionResponse(initializedSession, response);
       }
-      return await handleWithSessionActivity(session!, () =>
+      const response = await handleWithSessionActivity(session!, () =>
         withActiveHttpRequestState(c.req.raw, () =>
           transport!.handleRequest(c.req.raw, {
             authInfo: c.env.incoming.auth,
@@ -1220,6 +1231,11 @@ export async function startHttpTransport(
           }),
         ),
       );
+      // The SDK never answers a cancelled call, nor closes its reply stream,
+      // which would hold the caller's admission slot for the whole session.
+      const cancelled = cancelledRequestId(body);
+      if (cancelled !== undefined) transport.closeSSEStream(cancelled);
+      return response;
     } catch (error) {
       if (initializingTransport) {
         await initializingTransport.close().catch(() => undefined);
