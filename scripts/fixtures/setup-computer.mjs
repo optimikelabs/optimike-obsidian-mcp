@@ -44,6 +44,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 }).on("close", () => process.exit(0));
 `;
 
+/** Not fs.cpSync: on Windows, Node 22 writes to a misspelled folder when the path holds an accent, then stops without a word. */
+function copy(from, to) {
+  if (!fs.statSync(from).isDirectory()) { fs.mkdirSync(path.dirname(to), { recursive: true }); return fs.copyFileSync(from, to); }
+  fs.mkdirSync(to, { recursive: true });
+  for (const name of fs.readdirSync(from)) copy(path.join(from, name), path.join(to, name));
+}
+
 /** A package as npx leaves it, with its own plugin files. `real`: with the server of this repository instead of the stand-in. */
 function release(home, version, { plugin = "", server = "", real = false } = {}) {
   const tree = path.join(home, "_npx", version, "node_modules");
@@ -53,14 +60,14 @@ function release(home, version, { plugin = "", server = "", real = false } = {})
     fs.writeFileSync(path.join(directory, name), text);
     return { path: name.replace(/^bridge-bundle\//u, ""), sha256: sha256(text), size: Buffer.byteLength(text) };
   };
-  fs.cpSync(path.join(root, "dist", "setup"), path.join(directory, "dist", "setup"), { recursive: true });
+  copy(path.join(root, "dist", "setup"), path.join(directory, "dist", "setup"));
   // The launcher reads the list of standard tools there.
-  for (const name of ["toolProfiles.js", "toolSurfaceRegistry.js"]) fs.cpSync(path.join(root, "dist", "mcp-server", name), path.join(directory, "dist", "mcp-server", name));
-  fs.cpSync(path.join(root, "llms-install.md"), path.join(directory, "llms-install.md"));
+  for (const name of ["toolProfiles.js", "toolSurfaceRegistry.js"]) copy(path.join(root, "dist", "mcp-server", name), path.join(directory, "dist", "mcp-server", name));
+  copy(path.join(root, "llms-install.md"), path.join(directory, "llms-install.md"));
   // And the rule of the closed folders there.
-  for (const name of ["services/deniedFolders.js", "services/vaultPathIdentity.js", "types-global/errors.js"]) fs.cpSync(path.join(root, "dist", name), path.join(directory, "dist", name));
+  for (const name of ["services/deniedFolders.js", "services/vaultPathIdentity.js", "types-global/errors.js"]) copy(path.join(root, "dist", name), path.join(directory, "dist", name));
   put("package.json", JSON.stringify({ name: NAME, version, type: "module" }));
-  if (real) fs.cpSync(path.join(root, "dist"), path.join(directory, "dist"), { recursive: true });
+  if (real) copy(path.join(root, "dist"), path.join(directory, "dist"));
   else put("dist/stdio-proxy.js", SERVER);
   if (server) put("broken", server);
   put("scripts/install-bridge-bundle.mjs", fs.readFileSync(path.join(root, "scripts", "install-bridge-bundle.mjs")));
