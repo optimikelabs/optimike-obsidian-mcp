@@ -22,6 +22,9 @@ const LINK = /\[\[([^\[\]|#\n]+)((?:#[^\[\]|\n]*)?)((?:\|[^\[\]\n]*)?)\]\]/gu;
 /** `Vault.read`, which deletions and moves hash, drops one leading BOM; `/notes/read` keeps it. */
 const decoded = (text) => text.replace(/^\uFEFF/u, "");
 const bare = (note) => note.replace(/\.md$/u, "");
+const HEADER = /^(\uFEFF?---\r?\n)([\s\S]*?\n)(?=---)/u;
+const header = (text) => HEADER.exec(text)?.[2];
+const written = (text) => text.replace(HEADER, (all, open, yaml) => open + stringify(parse(yaml), null, { nullStr: "", lineWidth: 0, aliasDuplicateObjects: false }));
 const refuse = (status, code, reasonCode = code) => { throw Object.assign(new Error(code), { status, code, reasonCode }); };
 
 export class UndoVault {
@@ -103,6 +106,12 @@ export class UndoVault {
     return [...this.notes.keys()].filter((other) => bare(other.split("/").at(-1)).toLowerCase() === name.toLowerCase()).length > 1 ? bare(note) : name;
   }
   rename(from, to) {
+    const headers = new Map([...this.notes].map(([note, text]) => [note === from ? to : note, header(text)]));
+    this.repair(from, to);
+    // A link repaired in the properties: Obsidian writes the whole header again, in its own format and with LF.
+    for (const [note, before] of headers) if (before !== header(this.notes.get(note))) this.notes.set(note, written(this.notes.get(note)));
+  }
+  repair(from, to) {
     const sources = [...this.notes.keys()].filter((note) => this.links(note).some((link) => link.to === from));
     const linked = new Map(sources.map((note) => [note, this.links(note).map((link) => link.to === from)]));
     // The relative links of the note that moves, and the links another note would now catch, keep their target too.
@@ -132,8 +141,7 @@ export class UndoVault {
     this.notes.set(note, new RegExp(`^${key}:`, "mu").test(text) ? text.replace(new RegExp(`^${key}:[^\\r\\n]*`, "mu"), `${key}: ${value}`)
       : text.replace(/^(\uFEFF?---\r?\n)/u, `$1${key}: ${value}\n`));
     // A real plugin saves its date through Obsidian, which writes the whole header again: comments and spelling go.
-    if (this.dates.rewrites) this.notes.set(note, this.notes.get(note).replace(/^(\uFEFF?---\r?\n)([\s\S]*?\n)(?=---)/u, (all, open, yaml) =>
-      open + stringify(parse(yaml), null, { nullStr: "", lineWidth: 0, aliasDuplicateObjects: false })));
+    if (this.dates.rewrites) this.notes.set(note, written(this.notes.get(note)));
   }
 
   status() {

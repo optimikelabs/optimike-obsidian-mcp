@@ -23,6 +23,8 @@ export interface UndoEngine {
   dateKeys(status: unknown): string[];
   /** What an active date plugin would leave of this text after writing its header again; empty when it changes only its dates. */
   pluginForms(path: string, text: string): Promise<string[]>;
+  /** What Obsidian itself leaves of this text after writing its header again, as it does to repair a link there; empty when nothing changes. */
+  rewrittenForms(text: string): Promise<string[]>;
   /** `undefined` when no note is at this path. */
   read(path: string): Promise<NoteText | undefined>;
   restoreText(input: { path: string; text: string; expectedSha256: string }): UndoOperation;
@@ -37,6 +39,7 @@ export interface UndoEngine {
   /** Asked when the vault does not show the effect: true once the Bridge guarantees that no attempt can still produce it. */
   proveAbsent(planRef: string): Promise<boolean>;
   /** Read-only checks of Obsidian itself. Throw its refusal. */
+  /** `paths`: the note and every file whose links Obsidian would look at or rewrite. */
   checkMove(from: string, to: string): Promise<{ paths: string[] }>;
   checkRecreate(path: string): Promise<void>;
   checkTrash(path: string): Promise<{ backlinks: string[] }>;

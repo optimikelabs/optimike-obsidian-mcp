@@ -12,6 +12,8 @@ This does not touch Obsidian's own history (Ctrl+Z) or File Recovery.
 | `obsidian_undo_plan` | Shows what the undo would do, step by step. Writes nothing. Takes the `planRef` of the change, or a `changeRef` from the list. |
 | `obsidian_undo_apply` | Carries out the previewed undo. If it stops or the reply is lost, call it again with the same arguments: finished steps are never repeated. |
 
+The preview lists in `affectedPaths` every file the undo can write, including the notes whose links Obsidian will repair when a note goes back. The rules of your vault and the closed folders apply to all of them.
+
 A preview stays valid for 24 hours. Every step goes through the same governed operations as an ordinary write, with the same checks and the same receipts.
 
 An undo is a change too. To bring the change back (redo), undo the undo: pass its reference as `changeRef` (the `planRef` of the undo, `redoRef` in a refusal, or the `changeRef` of the change of kind `undo` in the list).
@@ -27,7 +29,7 @@ The list marks with `thisConnection` the changes made by the connection that ask
 | Edit (`obsidian_text_patch_*`, `obsidian_frontmatter_patch_*`, `obsidian_note_replace_*`, `bases_rows_patch_*`) | The previous text, exactly. |
 | Creation (`obsidian_note_create_*`) | The note goes to the trash chosen in Obsidian. Links to it will break; the preview lists the notes concerned. |
 | Deletion (`obsidian_note_delete_*`) | The note is written again at its path with its exact text. Its file dates are new, and the copy in the trash stays there. |
-| Rename or move (`obsidian_note_move_*`) | The note goes back to its path. The notes whose links Obsidian had rewritten get their exact previous text back, as long as only link forms changed in them since. Otherwise their own text is kept, with the links repaired by Obsidian. |
+| Rename or move (`obsidian_note_move_*`) | The note goes back to its path. The notes whose links Obsidian had rewritten get their exact previous text back, as long as nobody changed them since. This includes the comments and spacing Obsidian drops when it repairs a link in the properties. Otherwise their own text is kept, with the links repaired by Obsidian, and `linksRepairedOnly` names them. |
 | Several notes moved behind one plan | The whole batch with its `planRef`, or one note with the `planRef` of its step. Folders created by the move stay. A Canvas that shows the notes gets its paths back, rewritten by Obsidian; it is listed in `linksRepairedOnly` when it is not identical. |
 
 Not covered: Operon tasks, Base files (views, filters, formulas), Canvas files, attachments, tag batches, and the direct tools (`obsidian_update_note`, `obsidian_delete_note` and the like). These writes still appear in the list, marked as impossible to undo, so that "undo what you just did" never points at an older change. A checkbox ticked with `obsidian_text_patch_*` is an edit: it can be undone.
@@ -50,6 +52,10 @@ A refused preview writes nothing.
 | `undo_already_undone` | Already undone, wholly or in part. `redoRef` brings it back. |
 | `undo_requires_obsidian` | Obsidian does not answer. The list still works. |
 | `undo_bridge_update_required` | Giving a deleted note back needs a newer Atomic Write Bridge. |
+
+Undo the most recent change first. If a note that links to the moved one was corrected after the move, undoing the move first works, but that correction can then no longer be undone (`undo_note_changed`): nothing is overwritten.
+
+If a link to a note that goes back is written after the preview, in a file the preview did not list, the undo stops at that note with `move_unannounced_file`. `blockingPath` names the file, which is not touched. When no step is done yet, preview again with a new `idempotencyKey`. When some steps are done, undo this undo, then preview the first one again; or remove the link and call `obsidian_undo_apply` again.
 
 Dates kept up to date by a supported date plugin do not count as a change. When that plugin saves its date, Obsidian writes the whole header of the note again and drops the comments and the spelling of its properties. This does not block an undo either, but the plugin does it again after the undo: the preview warns with `header_reformatted_by_date_plugin`, and the result names these notes in `headersReformatted` instead of counting them in `exactNotes`. A note without a creation date can be undone like any other.
 

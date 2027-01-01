@@ -1,4 +1,5 @@
 import path from "node:path/posix";
+import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
 import { textSha256 } from "./undoStore.js";
 
 /**
@@ -45,4 +46,17 @@ export function spellsPath(target: string, note: string, source: string): boolea
   // A bare name is only a full path for a note at the root, where another folder may hold the same name.
   if (!written.includes("/")) return false;
   return written.replace(/^\/+/u, "") === wanted || path.join(path.dirname(plain(source)), written) === wanted;
+}
+
+/**
+ * True when Obsidian had to write the header of the note at `source` again while a linked note was away: a link there is
+ * spelled otherwise since, or spells the very path the note had left. The two texts differ only by their links.
+ */
+export function headerLinkFollowed(kept: string, now: string, source: string, moves: readonly { from: string; to: string }[]): boolean {
+  const targets = (text: string) => { const header = frontmatterEnvelope(text); return header ? split(text.slice(0, header.end)).targets : []; };
+  const current = targets(now), bare = (note: string) => `/${note.normalize("NFC").toLowerCase().replace(/\.md$/u, "")}`;
+  // A note that moved along may keep its relative links: only a full path is certain there.
+  const from = moves.some(({ to }) => to === source) ? "" : source;
+  return targets(kept).some((target, index) => target !== current[index] || moves.some((move) => spellsPath(target, move.to, from) &&
+    !bare(move.from).endsWith(bare(linkPath(target).replace(/^\/+/u, "")))));
 }

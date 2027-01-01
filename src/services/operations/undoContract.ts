@@ -87,7 +87,7 @@ export type Step =
   /** `maskedSha256`: SHA-256 of the note at planning with its link targets masked (`maskedLinksSha256`). Links rewritten
    * by the earlier steps leave it unchanged, an edit by a person does not. */
   | { type: "move"; from: string; to: string; maskedSha256: string;
-      /** Batches: every file this move was announced to touch. The files of all the steps are the only ones a step may rewrite. */
+      /** Every file this move was announced to touch. The files of all the steps are the only ones a step may rewrite. */
       affects?: string[] }
   | { type: "trash"; path: string; operationId: string }
   | { type: "recreate"; path: string; operationId: string }
@@ -121,9 +121,10 @@ export type RunView = {
   linksRepairedOnly: string[];
   /** Notes given back whose header an active date plugin writes again: comments and spelling of the properties go. */
   headersReformatted?: string[];
-  /** Where the person finds the setting that stopped this run. */
+  /** Where the person finds the setting that stopped this run, or how to go on after a file the preview did not name. */
   guidance?: string;
-  nextAction: "apply" | "status" | "none";
+  /** `plan`: an undo met a file its preview did not name. Only a new preview can name it. */
+  nextAction: "apply" | "status" | "plan" | "none";
 };
 
 export interface StepRunner {

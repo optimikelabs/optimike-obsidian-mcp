@@ -1368,6 +1368,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
         const note = await this.backend.read({ contractVersion: 1, path }).catch(() => undefined);
         return note?.dateManagement?.managed === false ? [] : this.adapter.pluginForms(text);
       },
+      rewrittenForms: (text) => this.adapter.rewrittenForms(text),
       createdFolders: async (planRef) => (await move.status(planRef).catch(() => undefined))?.foldersToCreate ?? [],
       read: async (path) => {
         try {

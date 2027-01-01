@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { config } from "../../config/index.js";
+import { noteNameFoldKey } from "../noteNameRules.js";
 import { isWriteSwitchRefusalCode } from "../writeSwitchRefusals.js";
 import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
 import { maskedLinksSha256 } from "./linkForms.js";
@@ -134,7 +136,9 @@ export class UndoService {
   }
 
   private preview(view: RunView, warnings: UndoWarning[], createdAt: number) {
-    return { ...view, warnings, affectedPaths: unique(view.steps.flatMap((step) => step.newPath ? [step.path, step.newPath] : [step.path])),
+    const run = this.store.getRun(this.runId(view.planRef)) ?? refuse("undo_plan_unavailable");
+    // Not only the notes whose text is given back: also those Obsidian rewrites because they link to a moved note.
+    return { ...view, warnings, affectedPaths: unique(this.runner.pathsOf(run)),
       expiresAt: new Date(createdAt + RUN_PLAN_LIFETIME_MS).toISOString(), nextAction: view.nextAction === "apply" ? "obsidian_undo_apply" : view.nextAction };
   }
 
@@ -236,13 +240,15 @@ export class UndoService {
       const maskedSha256 = await this.runner.sealMove(from);
       if (maskedSha256 === undefined) refuse("undo_note_missing", this.laterChanges([from], last));
       const taken = await this.engine.read(to);
-      if (taken && !moves.slice(0, index).some((earlier) => earlier.newPath === to)) refuse("undo_path_taken", { path: to });
+      // A path still held by a note that goes back before this one is free by then: only the folder is checked now.
+      const held = moves.slice(0, index).some((earlier) => noteNameFoldKey(earlier.newPath!) === noteNameFoldKey(to));
+      if (taken && !held) refuse("undo_path_taken", { path: to });
       const kept = this.store.imageText(change.operationId, to);
       if (kept === undefined) warnings.push({ code: "links_repaired_not_exact" });
       else if (maskedLinksSha256(withoutDates(kept, change.dateKeys)) !== await this.runner.sealMove(from)) warnings.push({ code: "content_changed_since_move", paths: [from] });
       created.push(...await this.engine.createdFolders(change.changeRef!));
-      if (index === 0) await this.checkMove(from, to);
-      steps.push({ type: "move", from, to, maskedSha256: maskedSha256! });
+      const affects = await this.checkMove(from, to, held);
+      steps.push({ type: "move", from, to, maskedSha256: maskedSha256!, affects });
     }
     if (created.length) warnings.push({ code: "created_folders_stay", paths: unique(created) });
     if (moves.length) { this.granted(status, "edit", { ...moves[0], kind: "move" }); steps.push(...texts.values()); }
@@ -277,13 +283,15 @@ export class UndoService {
     return steps;
   }
 
-  private async checkMove(from: string, to: string): Promise<void> {
-    try { await this.engine.checkMove(from, to); }
+  /** Every file Obsidian would touch for this move. A closed one among them refuses the undo, without its name. */
+  private async checkMove(from: string, to: string, held: boolean): Promise<string[]> {
+    const free = held ? `${to.slice(0, to.lastIndexOf("/") + 1)}${randomUUID()}.md` : to;
+    try { return (await this.engine.checkMove(from, free)).paths; }
     catch (error) {
       if (reasonOf(error) === "note_name_case_collision") refuse("undo_path_taken", { path: to });
       // The path itself was read free just before: what is left is its folder.
       if (reasonOf(error) === "move_destination_not_free") refuse("undo_folder_missing", { folder: to.split("/").slice(0, -1).join("/") });
-      this.bridgeRefusal(error, "move");
+      return this.bridgeRefusal(error, "move");
     }
   }
   private async checkTrash(path: string): Promise<{ backlinks: string[] }> {

@@ -5,7 +5,7 @@ import { runTrace } from "./changeTrace.js";
 import { operationDigest } from "./contract.js";
 import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
 import { diskFullRefusal } from "./diskFull.js";
-import { linkPath, linkSpellingPairs, maskedLinksSha256, spellsPath } from "./linkForms.js";
+import { headerLinkFollowed, linkPath, linkSpellingPairs, maskedLinksSha256, spellsPath } from "./linkForms.js";
 import {
   RUN_PREFIXES, UNDO_CONTRACT_VERSION, type RunKind, type RunState, type RunView, type Step, type StepRunner, type StepState,
 } from "./undoContract.js";
@@ -63,6 +63,11 @@ function publicReason(reason: string | undefined): string {
 }
 const refusedFor = (reason: string | undefined, planRef: string | undefined): StepEnd =>
   ({ state: "refused", reasonCode: publicReason(reason), planRef, ...(isServerModeRefusal(reason) ? { setting: SERVER_SETTING } : {}) });
+const UNANNOUNCED = "A file that the preview did not list now has a link to the note of the refused step, and Obsidian would rewrite it.";
+/** An undo that met a file its preview did not name. The change it takes back counts as undone as soon as one step is done. */
+const unannouncedGuidance = (begun: boolean) => begun
+  ? `${UNANNOUNCED} This step changed nothing; the steps marked done stay done. To go on, undo this undo first (obsidian_undo_plan with this planRef as changeRef), then preview the undo of the original change again. Or, if the person removes that link, call obsidian_undo_apply again with the same arguments.`
+  : `${UNANNOUNCED} Nothing was changed. Call obsidian_undo_plan again with the same changeRef and a new idempotencyKey: the new preview lists that file.`;
 /** An earlier call of this run may have written. */
 const wroteBefore = (steps: readonly StepRecord[]) => steps.some(({ state, planRef }) => state === "done" || (planRef !== undefined && ["running", "uncertain"].includes(state)));
 const settledWithoutEffect = (outcome: string | null) => ["rejected", "conflict", "failed", "expired"].includes(outcome ?? "");
@@ -103,6 +108,7 @@ export class UndoRunner implements StepRunner {
     const steps = JSON.parse(run.steps) as StepRecord[], state = run.state as RunState;
     // A batch of moves says it in the hint of the step (noteMoveBatch.ts).
     const missing = run.kind === "undo" ? steps.find((record) => record.setting)?.setting : undefined;
+    const unannounced = run.kind === "undo" && steps.some((record) => record.state === "refused" && record.reasonCode === "move_unannounced_file");
     const texts = new Map<string, boolean>(), reformatted = steps.filter((record) => record.state === "done" && record.reformatted).map(({ step }) => (step as { path: string }).path);
     for (const { step, state: done, exact } of steps) if (done === "done" && "operationId" in step && step.type !== "trash") texts.set(step.path, exact !== false);
     return {
@@ -113,9 +119,9 @@ export class UndoRunner implements StepRunner {
       exactNotes: [...texts].filter(([path, exact]) => exact && !reformatted.includes(path)).length,
       linksRepairedOnly: [...texts].filter(([, exact]) => !exact).map(([path]) => path),
       ...(reformatted.length ? { headersReformatted: reformatted } : {}),
-      ...(missing ? { guidance: permissionMessage(missing, true) } : {}),
+      ...(missing ? { guidance: permissionMessage(missing, true) } : unannounced ? { guidance: unannouncedGuidance(steps.some((record) => record.state === "done")) } : {}),
       // Calling again is always safe: a step is launched again only once its earlier attempt is proven without effect.
-      nextAction: state === "done" ? "none" : "apply",
+      nextAction: state === "done" ? "none" : unannounced ? "plan" : "apply",
     };
   }
 
@@ -124,7 +130,8 @@ export class UndoRunner implements StepRunner {
     if (!run || this.pathsOf(run).some(this.denied)) return refuse("undo_plan_unavailable");
     return run;
   }
-  private pathsOf(run: StoredRun): string[] {
+  /** Every path the run names, and every file its moves were announced to rewrite. */
+  pathsOf(run: StoredRun): string[] {
     return (JSON.parse(run.steps) as StepRecord[]).flatMap(({ step }) => step.type === "move" ? [step.from, step.to, ...step.affects ?? []] : [step.path]);
   }
 
@@ -285,7 +292,7 @@ export class UndoRunner implements StepRunner {
     return known === "absent" ? { state: "refused", reasonCode: "undo_step_refused", planRef: record.planRef } : known;
   }
 
-  /** A file this move would rewrite although the plan of the batch named it nowhere. Notes the batch already moved go by their new path. */
+  /** A file this move would rewrite although the plan of the run named it nowhere. Notes the run already moved go by their new path. */
   private async unannounced(step: Step, affected: readonly string[], steps: readonly StepRecord[]): Promise<string | undefined> {
     if (step.type !== "move" || !step.affects) return undefined;
     const moves = steps.flatMap(({ step: other, state }) => other.type === "move" ? [{ ...other, done: state === "done" }] : []);
@@ -406,17 +413,33 @@ export class UndoRunner implements StepRunner {
     return (await this.engine.pluginForms(path, text)).length ? { reformatted: true } : {};
   }
 
-  /** The kept text may replace the current one only if every difference is another spelling of a link to a moved note. */
+  /**
+   * The kept text may replace the current one only if every difference is another spelling of a link to a moved note, or
+   * what Obsidian loses (comments, spacing, CRLF) when it writes a header again to repair a link there.
+   */
   private async onlyLinksDiffer(kept: string, now: string, path: string, dateKeys: readonly string[], steps: readonly StepRecord[]): Promise<boolean> {
-    const pairs = linkSpellingPairs(withoutDates(kept, dateKeys), withoutDates(now, dateKeys));
+    const current = withoutDates(now, dateKeys), moves = steps.flatMap(({ step }) => step.type === "move" ? [step] : []);
+    let pairs = linkSpellingPairs(withoutDates(kept, dateKeys), current);
+    if (!pairs) for (const form of await this.rewrittenForms(kept)) {
+      pairs = linkSpellingPairs(withoutDates(form, dateKeys), current);
+      if (pairs && !headerLinkFollowed(form, now, path, moves)) return false;
+      if (pairs) break;
+    }
     if (!pairs) return false;
     if (pairs.length === 0) return true;
-    const moved = steps.flatMap(({ step }) => step.type === "move" ? [step.to] : []);
+    const moved = moves.map((step) => step.to);
     const spellings = [...new Set(pairs.flatMap((pair) => [pair.kept, pair.now]).map(linkPath))];
     // Obsidian answers for itself. Without it, only a spelled-out path is certain.
     const targets = await this.engine.resolveLinks(path, spellings).catch(() => undefined);
     const leadsTo = (target: string, note: string) => targets ? targets[spellings.indexOf(linkPath(target))] === note : spellsPath(target, note, path);
     return pairs.every((pair) => moved.some((note) => leadsTo(pair.kept, note) && leadsTo(pair.now, note)));
+  }
+  /** A kept header that is not valid YAML is never written again by Obsidian. */
+  private async rewrittenForms(kept: string): Promise<string[]> {
+    try { return await this.engine.rewrittenForms(kept); } catch (error) {
+      if (isUnavailable(error)) throw error;
+      return [];
+    }
   }
 }
 

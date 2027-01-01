@@ -541,6 +541,161 @@ sections.move = async () => {
   await t.end();
 };
 
+// --- A link in the properties: Obsidian repairs it by writing the whole header again, and its comments go ---------------------
+sections["move-header"] = async () => {
+  const t = await setup("move-header");
+  const loose = (link) => `---\r\nprojet:   "[[${link}]]" # gardé\r\ntags: [a,  b]\r\n---\r\nvoir [[${link}]]\r\nfin sans saut`;
+  const go = (to) => t.server.write("obsidian_note_move", { sourcePath: "A/Idée.md", destinationPath: to });
+  const start = (citing, format = "shortest") => { t.reset({ "A/Idée.md": "corps\n", "B/Loin.md": citing }, ["Archives"]); t.vault.linkFormat = format; };
+  // The link comes back spelled otherwise, or as it was: the comment, the spacing and the CRLF come back too.
+  for (const [format, link] of [["shortest", "A/Idée"], ["absolute", "A/Idée"], ["relative", "../A/Idée"]]) {
+    start(loose(link), format);
+    const moved = await go("Archives/Neuve.md");
+    assert.doesNotMatch(t.vault.notes.get("B/Loin.md"), /gardé/u);
+    const view = await t.undo(moved.planRef);
+    assert.deepEqual([t.vault.notes.get("B/Loin.md"), view.exactNotes, view.linksRepairedOnly], [loose(link), 2, []], format);
+  }
+  // With a date plugin: the current date, in the kept header.
+  start(loose("A/Idée").replace("tags:", "modifié: 1\r\ntags:"));
+  t.vault.dates = { modified: "modifié" };
+  const dated = await go("Archives/Neuve.md");
+  t.vault.stamp("B/Loin.md");
+  await t.undo(dated.planRef);
+  assert.match(t.vault.notes.get("B/Loin.md"), /" # gardé\r\nmodifié: 2026-[^\r\n]*\r\ntags: \[a,  b\]\r\n---\r\nvoir \[\[A\/Idée\]\]\r\nfin sans saut$/u);
+  t.vault.dates = undefined;
+  // A property the person changed since: their header stays.
+  start(loose("A/Idée"));
+  const edited = await go("Archives/Neuve.md");
+  t.vault.notes.set("B/Loin.md", t.vault.notes.get("B/Loin.md").replace("- b", "- c"));
+  assert.deepEqual((await t.undo(edited.planRef)).linksRepairedOnly, ["B/Loin.md"]);
+  assert.match(t.vault.notes.get("B/Loin.md"), /- c\n/u);
+  // A header Obsidian had no link to repair in: the person removed the comment, and it does not come back.
+  const bare = (comment) => `---\nprojet: "[[Idée]]"${comment}\n---\nvoir [[A/Idée]]\n`;
+  start(bare(" # gardé"));
+  const removed = await go("Archives/Idée.md");
+  assert.match(t.vault.notes.get("B/Loin.md"), /# gardé/u);
+  t.vault.notes.set("B/Loin.md", t.vault.notes.get("B/Loin.md").replace(" # gardé", ""));
+  assert.deepEqual((await t.undo(removed.planRef)).linksRepairedOnly, ["B/Loin.md"]);
+  assert.doesNotMatch(t.vault.notes.get("B/Loin.md"), /gardé/u);
+  await t.end();
+};
+
+// --- Obsidian rewrites every file that links to a note it moves: the preview names them all, and no other one is rewritten ------
+const neighbours = async (name) => {
+  const t = await setup(name);
+  const notes = { "A/Un.md": "un\n", "A/Deux.md": "deux, voir [[Cible]]\n", "Hub.md": "[[Un]] et [[Deux]]\n", "Cible.md": "x\n" };
+  const batch = async (...moves) => {
+    const args = { moves: moves.map(([sourcePath, destinationPath]) => ({ sourcePath, destinationPath })) }, idempotencyKey = randomUUID();
+    const { planRef } = await t.server.call("obsidian_note_move_plan", { ...args, idempotencyKey });
+    const view = await t.server.call("obsidian_note_move_apply", { planRef, idempotencyKey });
+    assert.equal(view.state, "done", JSON.stringify(view));
+    return view;
+  };
+  const one = () => t.server.write("obsidian_note_move", { sourcePath: "A/Un.md", destinationPath: "B/Un neuf.md" });
+  const two = () => batch(["A/Un.md", "B/Un neuf.md"], ["A/Deux.md", "B/Deux neuf.md"]);
+  const stops = async (plan, file, states, guidance) => {
+    for (const view of [await t.apply(plan), await t.server.call("obsidian_undo_status", { planRef: plan.planRef }), await t.apply(plan)]) {
+      assert.deepEqual([view.state, view.steps.map((step) => step.state), view.nextAction], ["stopped", states, "plan"], JSON.stringify(view));
+      const step = view.steps.find((item) => item.state === "refused");
+      assert.deepEqual([step.reasonCode, step.blockingPath], ["move_unannounced_file", file]);
+      assert.match(view.guidance, guidance);
+    }
+  };
+  return Object.assign(t, { notes, batch, one, two, stops });
+};
+const sorted = (notes) => Object.fromEntries(Object.entries(notes).sort());
+
+sections["neighbours-one"] = async () => {
+  const t = await neighbours("neighbours-one"), { notes, one, stops } = t;
+  // A link written since the move is in the list, with what the move itself had rewritten.
+  t.reset(notes, ["A", "B"]);
+  const single = await one();
+  t.vault.set("Récente.md", "[[Un neuf]]\n");
+  const told = await t.plan(single.planRef);
+  assert.deepEqual([...told.affectedPaths].sort(), ["A/Un.md", "B/Un neuf.md", "Hub.md", "Récente.md"]);
+  assert.deepEqual((await t.plan(single.planRef, told.key)).affectedPaths, told.affectedPaths, "asked again, the same list");
+  // Written between the preview and the execution: nothing is written, and a new preview names it.
+  t.vault.set("Tardive.md", "[[Un neuf]]\n");
+  const bytes = t.vault.bytes(), effects = t.vault.effects.length;
+  await stops(told, "Tardive.md", ["refused", "pending", "pending"], /Nothing was changed.*new idempotencyKey/u);
+  assert.deepEqual([t.vault.bytes(), t.vault.effects.length], [bytes, effects]);
+  const again = await t.plan(single.planRef);
+  assert.ok(again.affectedPaths.includes("Tardive.md"));
+  assert.equal((await t.apply(again)).state, "done");
+  assert.deepEqual([t.vault.notes.get("Tardive.md"), t.vault.notes.get("Hub.md")], ["[[Un]]\n", notes["Hub.md"]]);
+  await t.end();
+};
+sections["neighbours-batch"] = async () => {
+  const t = await neighbours("neighbours-batch"), { notes, batch, two } = t;
+  // The files of every move, not only of the first one.
+  t.reset(notes, ["A", "B"]);
+  const several = await two();
+  t.vault.set("Vers un.md", "[[Un neuf]]\n");
+  t.vault.set("Vers deux.md", "[[Deux neuf]]\n");
+  const all = await t.plan(several.planRef);
+  for (const file of ["Hub.md", "Vers un.md", "Vers deux.md", "Cible.md"]) assert.ok(all.affectedPaths.includes(file), `${file}: ${all.affectedPaths}`);
+  assert.equal((await t.apply(all)).state, "done");
+  assert.deepEqual([t.vault.notes.get("Vers un.md"), t.vault.notes.get("Vers deux.md")], ["[[Un]]\n", "[[Deux]]\n"]);
+
+  // A note that goes back to a path another note of the batch still holds.
+  t.reset({ "A/Un.md": "un\n", "A/Deux.md": "deux\n" }, ["A"]);
+  const chain = await batch(["A/Deux.md", "A/Trois.md"], ["A/Un.md", "A/Deux.md"]);
+  t.vault.set("Vers trois.md", "[[Trois]]\n");
+  const chained = await t.plan(chain.planRef);
+  assert.ok(chained.affectedPaths.includes("Vers trois.md"), JSON.stringify(chained));
+  assert.equal((await t.apply(chained)).state, "done");
+  assert.deepEqual(t.vault.bytes(), { "A/Deux.md": "deux\n", "A/Un.md": "un\n", "Vers trois.md": "[[Deux]]\n" });
+  // The folder of the last note to go back is gone: refused before the first one moves.
+  t.reset({ ...notes, "C/Trois.md": "trois\n" }, ["A", "B"]);
+  const gone = await batch(["C/Trois.md", "B/Trois.md"], ["A/Un.md", "B/Un neuf.md"]);
+  t.vault.folders.delete("C");
+  assert.equal((await t.refused(gone.planRef, "undo_folder_missing")).details.folder, "C");
+  await t.end();
+};
+sections["neighbours-halfway"] = async () => {
+  const t = await neighbours("neighbours-halfway"), { notes, two, stops } = t;
+  // Stopped after the first note. Once the link is gone, the same call finishes.
+  t.reset(notes, ["A", "B"]);
+  const halfway = await t.plan((await two()).planRef);
+  t.vault.set("Tardive.md", "[[Un neuf]]\n");
+  await stops(halfway, "Tardive.md", ["done", "refused", "pending", "pending", "pending", "pending"], /steps marked done stay done/u);
+  assert.deepEqual([t.vault.notes.has("A/Deux.md"), t.vault.notes.has("B/Un neuf.md"), t.vault.notes.get("Tardive.md")], [true, true, "[[Un neuf]]\n"]);
+  t.vault.notes.delete("Tardive.md");
+  assert.equal((await t.apply(halfway)).state, "done");
+  assert.deepEqual(t.vault.bytes(), sorted(notes));
+  // Or, as the answer says: undo this undo, then preview the first one again, which now names the file.
+  const held = await two(), stopped = await t.plan(held.planRef);
+  t.vault.set("Tardive.md", "[[Un neuf]]\n");
+  assert.equal((await t.apply(stopped)).state, "stopped");
+  assert.equal((await t.refused(held.planRef, "undo_already_undone")).details.redoRef, stopped.planRef);
+  await t.undo(stopped.planRef);
+  const fresh = await t.plan(held.planRef);
+  assert.ok(fresh.affectedPaths.includes("Tardive.md"));
+  assert.equal((await t.apply(fresh)).state, "done");
+  assert.deepEqual(t.vault.bytes(), sorted({ ...notes, "Tardive.md": "[[Un]]\n" }));
+  await t.end();
+};
+sections["neighbours-redo"] = async () => {
+  const t = await neighbours("neighbours-redo"), { notes, one, stops } = t;
+  // Undoing an undo moves the note too.
+  t.reset(notes, ["A", "B"]);
+  const back = await t.undo((await one()).planRef);
+  t.vault.set("Récente.md", "[[Un]]\n");
+  const redo = await t.plan(back.planRef);
+  assert.ok(redo.affectedPaths.includes("Récente.md"), JSON.stringify(redo));
+  t.vault.set("Tardive.md", "[[Un]]\n");
+  await stops(redo, "Tardive.md", redo.steps.map((_, index) => index ? "pending" : "refused"), /Nothing was changed/u);
+  assert.ok(t.vault.notes.has("A/Un.md"));
+
+  // A created note goes to the trash: Obsidian rewrites none of the notes that link to it.
+  t.reset({ "Hub.md": "[[Neuve]]\n" });
+  const made = await t.plan((await t.server.write("obsidian_note_create", { path: "Neuve.md", content: "neuve\n" })).planRef);
+  t.vault.set("Tardive.md", "[[Neuve]]\n");
+  assert.deepEqual([made.affectedPaths, (await t.apply(made)).state], [["Neuve.md"], "done"]);
+  assert.deepEqual(t.vault.bytes(), { "Hub.md": "[[Neuve]]\n", "Tardive.md": "[[Neuve]]\n" });
+  await t.end();
+};
+
 // --- 6. Undo, redo, undo again: the same bytes each time ---------------------------------------------------------------
 sections.redo = async () => {
   const t = await setup("redo");
@@ -1237,6 +1392,26 @@ sections["closed-later"] = async () => {
   }
   assert.ok(t.vault.notes.has("Notes/A.md"));
   await other.close();
+  await t.end();
+};
+
+// A closed note that links to any note of the undo would be rewritten: nothing moves, and it is not named.
+sections["closed-neighbour"] = async () => {
+  const t = await closedSetup("closed-neighbour");
+  t.reset({ "Notes/A.md": "a\n", "Notes/B.md": "b\n" }, ["Notes", "Privé"]);
+  await t.close();
+  const key = randomUUID(), { planRef } = await t.server.call("obsidian_note_move_plan", { ...batch(["Notes/A.md", "Notes/A2.md"], ["Notes/B.md", "Notes/B2.md"]), idempotencyKey: key });
+  assert.equal((await t.server.call("obsidian_note_move_apply", { planRef, idempotencyKey: key })).state, "done");
+  const planned = await t.plan(planRef);
+  // The undo moves B2 first, then A2: the closed note links to the second one only.
+  t.vault.set("Privé/Journal.md", "[[A2]]\n");
+  const refusal = await t.refused(planRef, "denied_folder");
+  t.silent(refusal, "preview");
+  // The same when it was written after the preview: the run stops there without naming it.
+  const stopped = await t.apply(planned);
+  assert.deepEqual([stopped.state, stopped.steps.map((step) => step.state), stopped.steps[1].reasonCode, stopped.steps[1].blockingPath], ["stopped", ["done", "refused", "pending", "pending"], "denied_folder", undefined], JSON.stringify(stopped));
+  t.silent(stopped, "execution");
+  assert.deepEqual([t.vault.notes.get("Privé/Journal.md"), t.vault.notes.has("Notes/A2.md")], ["[[A2]]\n", true]);
   await t.end();
 };
 

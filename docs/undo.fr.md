@@ -12,6 +12,8 @@ Cela ne touche ni à l’historique d’Obsidian (Ctrl+Z) ni à la récupératio
 | `obsidian_undo_plan` | Montre ce que ferait l’annulation, étape par étape. N’écrit rien. Prend le `planRef` du changement, ou un `changeRef` de la liste. |
 | `obsidian_undo_apply` | Exécute l’annulation prévisualisée. Si elle s’arrête ou si la réponse se perd, rappeler avec les mêmes arguments : une étape finie n’est jamais refaite. |
 
+L’aperçu donne dans `affectedPaths` tous les fichiers que l’annulation peut écrire, y compris les notes dont Obsidian réparera les liens quand une note retourne à sa place. Les règles du coffre et les dossiers interdits s’appliquent à tous.
+
 Un aperçu reste valable 24 heures. Chaque étape passe par les mêmes opérations gouvernées qu’une écriture ordinaire, avec les mêmes contrôles et les mêmes reçus.
 
 Une annulation est aussi un changement. Pour rétablir ce qui a été annulé, annuler l’annulation : donner sa référence comme `changeRef` (le `planRef` de l’annulation, `redoRef` dans un refus, ou le `changeRef` du changement de sorte `undo` dans la liste).
@@ -27,7 +29,7 @@ La liste marque par `thisConnection` les changements faits par la connexion qui 
 | Modification (`obsidian_text_patch_*`, `obsidian_frontmatter_patch_*`, `obsidian_note_replace_*`, `bases_rows_patch_*`) | L’ancien texte, exactement. |
 | Création (`obsidian_note_create_*`) | La note part à la corbeille choisie dans Obsidian. Les liens vers elle ne mèneront plus nulle part ; l’aperçu donne les notes concernées. |
 | Suppression (`obsidian_note_delete_*`) | La note est réécrite à sa place avec son texte exact. Les dates du fichier sont nouvelles, et la copie reste dans la corbeille. |
-| Renommage ou déplacement (`obsidian_note_move_*`) | La note retourne à sa place. Les notes dont Obsidian avait réécrit les liens retrouvent leur ancien texte exact, si seule la forme des liens y a changé depuis. Sinon leur texte est gardé, avec les liens réparés par Obsidian. |
+| Renommage ou déplacement (`obsidian_note_move_*`) | La note retourne à sa place. Les notes dont Obsidian avait réécrit les liens retrouvent leur ancien texte exact, si personne ne les a changées depuis. Cela comprend les commentaires et les espaces qu’Obsidian retire quand il répare un lien dans les propriétés. Sinon leur texte est gardé, avec les liens réparés par Obsidian, et `linksRepairedOnly` les nomme. |
 | Plusieurs notes déplacées avec un seul plan | Tout le lot avec son `planRef`, ou une seule note avec le `planRef` de son étape. Les dossiers créés par le déplacement restent. Un Canvas qui montre ces notes retrouve ses chemins, mais Obsidian le réécrit ; il figure dans `linksRepairedOnly` quand il n’est pas identique. |
 
 Non couverts : les tâches Operon, les fichiers Base (vues, filtres, formules), les Canvas, les pièces jointes, les lots de tags et les outils directs (`obsidian_update_note`, `obsidian_delete_note`, etc.). Ces écritures apparaissent quand même dans la liste, marquées impossibles à annuler, pour que « annule ce que tu viens de faire » ne vise jamais un changement plus ancien. Une case cochée avec `obsidian_text_patch_*` est une modification : elle s’annule.
@@ -50,6 +52,10 @@ Un aperçu refusé n’écrit rien.
 | `undo_already_undone` | Déjà annulé, en tout ou en partie. `redoRef` permet de le rétablir. |
 | `undo_requires_obsidian` | Obsidian ne répond pas. La liste marche quand même. |
 | `undo_bridge_update_required` | Rendre une note supprimée demande un Atomic Write Bridge plus récent. |
+
+Annuler d’abord le changement le plus récent. Si une note qui cite la note déplacée a été corrigée après le déplacement, annuler le déplacement en premier fonctionne, mais cette correction ne peut plus être annulée ensuite (`undo_note_changed`) : rien n’est écrasé.
+
+Si un lien vers une note qui retourne à sa place est écrit après l’aperçu, dans un fichier que l’aperçu ne donnait pas, l’annulation s’arrête à cette note avec `move_unannounced_file`. `blockingPath` nomme le fichier, qui n’est pas touché. Si aucune étape n’est faite, refaire l’aperçu avec un nouvel `idempotencyKey`. Si des étapes sont faites, annuler cette annulation, puis refaire l’aperçu de la première ; ou retirer le lien et rappeler `obsidian_undo_apply`.
 
 Les dates tenues à jour par un plugin de dates pris en charge ne comptent pas comme un changement. Quand ce plugin enregistre sa date, Obsidian réécrit tout l’en-tête de la note et retire les commentaires et la mise en forme de ses propriétés. Cela ne bloque pas non plus une annulation, mais le plugin recommence après elle : l’aperçu prévient avec `header_reformatted_by_date_plugin`, et le résultat nomme ces notes dans `headersReformatted` au lieu de les compter dans `exactNotes`. Une note sans date de création s’annule comme les autres.
 
