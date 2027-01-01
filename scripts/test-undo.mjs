@@ -273,6 +273,19 @@ sections.rewrites = async () => {
   const given = await t.undo(deleted.planRef);
   await wait(100);
   assert.deepEqual([now(), given.exactNotes, given.headersReformatted], [tidy(loose), 0, ["Note.md"]]);
+  // Given back, the reply is lost, and the plugin has already been there.
+  t.reset({ "Note.md": loose });
+  t.vault.dates = { modified: "modifié", rewrites: true };
+  const unheard = await t.plan((await t.server.write("obsidian_note_delete", { path: "Note.md", acknowledgeBacklinks: true })).planRef);
+  t.vault.after = async (route) => { if (route !== "/note-create/apply") return undefined; t.vault.after = undefined; await wait(60); t.vault.restart(); return "drop"; };
+  let back = await t.apply(unheard);
+  for (let turn = 0; back.state !== "done" && back.nextAction === "apply" && turn < 20; turn++) { await wait(200); back = await t.apply(unheard); }
+  assert.equal(back.state, "done", JSON.stringify(back));
+  assert.equal(now(), tidy(loose));
+  // The journal knows it too: the creation is not left with an unknown outcome.
+  const journal = new DatabaseSync(t.server.journal), settledAs = journal.prepare("SELECT status FROM obsidian_note_replace_plans WHERE operation_id = ?").get(back.steps[0].planRef.split(":").at(-1));
+  journal.close();
+  assert.equal(settledAs.status, "committed");
   await t.end();
 };
 
@@ -595,6 +608,35 @@ for (const when of ["before", "after", "late"]) {
   sections[`cuts-${when}`] = () => cuts(when, ["edit", "create", "delete"]);
   sections[`cuts-${when}-move`] = () => cuts(when, ["move"]);
 }
+
+// --- A long undo keeps its lease, and keeps answering, while another server holds the file of previous texts ----------------
+sections.renewal = async () => {
+  const t = await setup("renewal");
+  t.reset({ "Note.md": "ancien\n" });
+  const receipt = await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") }), plan = await t.plan(receipt.planRef);
+  const file = new DatabaseSync(t.server.undoFile), lease = () => file.prepare("SELECT max(lease_until) AS until FROM runs").get().until;
+  let slowest = 0, renewed = 0;
+  t.vault.before = async () => {
+    t.vault.before = undefined;
+    const first = lease(), held = Date.now();
+    file.exec("BEGIN IMMEDIATE");
+    while (Date.now() - held < 10_000) { // The renewal is due after 7.5 s.
+      const asked = performance.now();
+      await t.server.client.ping();
+      slowest = Math.max(slowest, performance.now() - asked);
+      await wait(20);
+    }
+    file.exec("ROLLBACK");
+    for (let turn = 0; lease() === first && turn < 40; turn++) await wait(50);
+    renewed = lease() - first;
+  };
+  const view = await t.apply(plan);
+  file.close();
+  assert.equal(view.state, "done", JSON.stringify(view));
+  assert.ok(renewed > 7_000, `the lease moved by ${renewed} ms`);
+  assert.ok(slowest < 1_200, `an answer took ${slowest} ms`); // The file answers "busy" after 2 s.
+  await t.end();
+};
 
 // --- 7 again. Lost answers, two executions at once, Obsidian closed or restarted in the middle ------------------------------
 sections.faults = async () => {

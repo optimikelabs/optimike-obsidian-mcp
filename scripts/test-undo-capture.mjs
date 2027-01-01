@@ -288,6 +288,25 @@ try {
     holder.exec("ROLLBACK");
     for (let i = 0; i < 40 && recorder.store.getChange("held").outcome === "prepared"; i++) await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(recorder.store.getChange("held").outcome, "committed");
+    // The hourly purge neither waits, and comes back a second later.
+    const { mock } = await import("node:test"), purged = path.join(folder, "purged.sqlite");
+    let clock = Date.now();
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const hourly = new UndoRecorder(purged, { retentionDays: 30, maxBytes: 1e6, now: () => clock }), other = new DatabaseSync(purged);
+      hourly.store.putChange(change("old"), []);
+      clock += 31 * 86_400_000;
+      other.exec("BEGIN IMMEDIATE");
+      const due = performance.now();
+      mock.timers.tick(60 * 60 * 1000);
+      assert.ok(performance.now() - due < 400, `the purge took ${performance.now() - due} ms`);
+      assert.ok(hourly.store.getChange("old"));
+      other.exec("ROLLBACK");
+      other.close();
+      mock.timers.tick(1_000);
+      assert.equal(hourly.store.getChange("old"), undefined);
+      hourly.close();
+    } finally { mock.timers.reset(); }
     // Closed while the file is held: what was learned is still recorded.
     holder.exec("BEGIN IMMEDIATE");
     recorder.settled("held", "not_applied");
