@@ -5,7 +5,7 @@ import { runTrace } from "./changeTrace.js";
 import { operationDigest } from "./contract.js";
 import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
 import { diskFullRefusal } from "./diskFull.js";
-import { asksFor, endsLike, headerLinkFollowed, headerNames, linkPath, linkSpellingPairs, maskedLinksSha256, spellsPath, type LinkPair } from "./linkForms.js";
+import { asksFor, endsLike, headerLinkFollowed, headerNames, headerNameStays, linkPath, linkSpellingPairs, maskedLinksSha256, spellsPath, type LinkPair } from "./linkForms.js";
 import {
   RUN_PREFIXES, UNDO_CONTRACT_VERSION, type RunKind, type RunState, type RunView, type Step, type StepRunner, type StepState,
 } from "./undoContract.js";
@@ -367,6 +367,24 @@ export class UndoRunner implements StepRunner {
     if (!note) return undefined;
     const keys = await this.keys();
     return [note.content, ...await this.rewrittenForms(note.content)].map((text) => this.masked(text, keys)).join(" ");
+  }
+
+  /**
+   * For the preview: the moved note differs from its kept text only as Obsidian leaves it once it has repaired a link in
+   * the properties. `exact`: a link there is certain to be one that `onlyLinksDiffer` accepts once `moves` are done, so
+   * the kept text comes back; otherwise only the links are repaired.
+   */
+  async headerRepaired(kept: string, path: string, dateKeys: readonly string[], moves: readonly { from: string; to: string }[]): Promise<"exact" | "links" | undefined> {
+    const now = (await this.engine.read(path))?.content;
+    const form = now === undefined ? undefined : (await this.rewrittenForms(kept)).find((text) =>
+      linkSpellingPairs(withoutDates(text, dateKeys), withoutDates(now, dateKeys)) !== undefined && headerLinkFollowed(text, now, path, []));
+    if (form === undefined) return undefined;
+    const back = moves.find((move) => move.from === path)!.to;
+    if (headerLinkFollowed(form, form, back, moves) || headerNameStays(form, now!, back, moves)) return "exact";
+    // A name alone that leads nowhere now leads to the note that takes it back.
+    const names = headerNames(form).filter((name) => moves.some((move) => endsLike(name, move.to) && !endsLike(name, move.from)));
+    const leads = names.length ? await this.engine.resolveLinks(path, names).catch(() => undefined) : undefined;
+    return leads?.includes(null) ? "exact" : "links";
   }
 
   /** What Obsidian shows of the links once repaired, as the status of the move reports it. */

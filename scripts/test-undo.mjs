@@ -473,6 +473,60 @@ sections.move = async () => {
   assert.deepEqual((await t.undo(taken.planRef)).linksRepairedOnly, []);
   assert.deepEqual(t.vault.bytes(), shared);
 
+  // A link in the properties of the note that moves: Obsidian writes them again to repair it. That is not a change by someone.
+  const properties = '---\n# gardé\nparent:   "[[../B/Loin]]" # aussi\nnuméro: 007\n---\ncorps\n';
+  for (const [by, change, warned] of [
+    ["Obsidian alone", (text) => text, "links_repaired_not_exact"],
+    ["a value too", (text) => text.replace("numéro: 7", "numéro: 8"), "content_changed_since_move"],
+    ["the body too", (text) => `${text}suite\n`, "content_changed_since_move"],
+  ]) {
+    t.reset({ "A/Idée.md": properties, "B/Loin.md": "loin\n" }, ["Archives", "Archives/2026"]);
+    t.vault.linkFormat = "relative";
+    const moved = await move("A/Idée.md", "Archives/2026/Idée.md");
+    const repaired = t.vault.notes.get("Archives/2026/Idée.md");
+    assert.match(repaired, /^---\nparent: "?\[\[\.\.\/\.\.\/B\/Loin\]\]"?\nnuméro: 7\n---\ncorps\n$/u, "Obsidian wrote the properties again");
+    t.vault.notes.set("Archives/2026/Idée.md", change(repaired));
+    const view = await t.undo(moved.planRef);
+    assert.deepEqual([view.warnings, view.linksRepairedOnly], [[{ code: warned, paths: ["Archives/2026/Idée.md"] }], ["A/Idée.md"]], by);
+  }
+  // The link names a note that takes its name back, moved by the same batch or the note itself: the whole text comes back, and nothing is to be said.
+  const citing = (link) => `---\n# gardé\nparent:   "[[${link}]]" # aussi\nnuméro: 007\n---\ncorps\n`;
+  for (const link of ["Projet", "A/Projet", "Idée"]) for (const touched of [false, true]) {
+    t.reset({ "A/Idée.md": citing(link), "A/Projet.md": "projet\n" }, ["Archives"]);
+    const before = t.vault.bytes();
+    const batch = await t.server.write("obsidian_note_move", { moves: [
+      { sourcePath: "A/Idée.md", destinationPath: "Archives/Idée neuve.md" }, { sourcePath: "A/Projet.md", destinationPath: "Archives/Chantier.md" }] });
+    assert.match(t.vault.notes.get("Archives/Idée neuve.md"), /^---\nparent: /u, "Obsidian wrote the properties again");
+    if (touched) t.vault.notes.set("Archives/Idée neuve.md", t.vault.notes.get("Archives/Idée neuve.md").replace("numéro: 7", "numéro: 8"));
+    const view = await t.undo(batch.planRef);
+    assert.deepEqual(view.warnings, touched ? [{ code: "content_changed_since_move", paths: ["Archives/Idée neuve.md"] }] : [], link);
+    if (!touched) assert.deepEqual([t.vault.bytes(), view.linksRepairedOnly], [before, []], link);
+  }
+  // A whole path that became a name alone: it stays a name when both notes are back, unless Obsidian writes that very path again.
+  for (const [by, format, from, project, homonym, warned] of [
+    ["the name stays", "shortest", "A/Idée.md", "A/Projet.md", false, []],
+    ["the name is shared again", "shortest", "A/Idée.md", "A/Projet.md", true, ["links_repaired_not_exact"]],
+    ["the path is the relative one", "relative", "Idée.md", "A/Projet.md", false, ["links_repaired_not_exact"]],
+  ]) {
+    t.reset({ [from]: citing("A/Projet"), [project]: "projet\n", ...(homonym ? { "B/Projet.md": "autre\n" } : {}) }, ["Rangé", "Rangé/A"]);
+    t.vault.linkFormat = format;
+    const before = t.vault.bytes();
+    const batch = await t.server.write("obsidian_note_move", { moves: [
+      ...(homonym ? [{ sourcePath: "B/Projet.md", destinationPath: "Rangé/A/Autre.md" }] : []),
+      { sourcePath: from, destinationPath: "Rangé/A/Idée.md" }, { sourcePath: project, destinationPath: "Rangé/A/Projet.md" }] });
+    assert.match(t.vault.notes.get("Rangé/A/Idée.md"), /^---\nparent: "?\[\[Projet\]\]/u, by);
+    const view = await t.undo(batch.planRef), codes = view.warnings.map(({ code }) => code);
+    assert.deepEqual(codes, warned, by);
+    // Obsidian may write a name again when it is shared again: that one is only a doubt.
+    if (!homonym) assert.equal(t.vault.notes.get(from) === citing("A/Projet"), !warned.length, by);
+    if (!warned.length) assert.deepEqual(t.vault.bytes(), before, by);
+  }
+  // Written again with no link repaired there: someone did it, and the undo will not give the old form back.
+  t.reset({ "A/Idée.md": '---\n# gardé\nnuméro: 007\n---\ncorps\n' }, ["Archives"]);
+  const plain = await move("A/Idée.md", "Archives/Idée.md");
+  t.vault.notes.set("Archives/Idée.md", "---\nnuméro: 7\n---\ncorps\n");
+  assert.deepEqual((await t.undo(plain.planRef)).warnings.map(({ code }) => code), ["content_changed_since_move"]);
+
   // Edited since: the edited neighbour and the edited note keep their new text, with links that work.
   t.reset(notes, ["Archives"]);
   const edited = await move("A/Idée.md", "Archives/Neuve.md");

@@ -59,6 +59,21 @@ const headerTargets = (text: string) => { const header = frontmatterEnvelope(tex
 export const headerNames = (text: string) => [...new Set(headerTargets(text).map(linkPath))].filter((name) => name && !name.includes("/"));
 
 /**
+ * True when a whole path in the header became a name alone that stays a name once `moves` are done: the note it leads to
+ * keeps its name, no other note comes back with it, and the path is not the one Obsidian writes from `source`.
+ */
+export function headerNameStays(kept: string, now: string, source: string, moves: readonly { from: string; to: string }[]): boolean {
+  const current = headerTargets(now).map(linkPath);
+  return headerTargets(kept).some((target, index) => {
+    const name = current[index], back = name && !name.includes("/") ? moves.filter((move) => endsLike(name, move.to)) : [];
+    if (back.length !== 1 || !linkPath(target).includes("/")) return false;
+    const [{ from, to }] = back, fromSource = path.join(path.dirname(source), linkPath(target));
+    // At the root, a name alone is a whole path: Obsidian may write the whole path again.
+    return from.includes("/") && endsLike(name, from) && endsLike(target, to) && bare(path.normalize(fromSource)) !== bare(path.normalize(to));
+  });
+}
+
+/**
  * True when Obsidian had to write the header of the note at `source` again while a linked note was away: a link there is
  * spelled otherwise since, or spells the very path the note had left. The two texts differ only by their links.
  */
