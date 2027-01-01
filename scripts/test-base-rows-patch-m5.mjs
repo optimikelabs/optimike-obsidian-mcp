@@ -193,6 +193,7 @@ try {
     fixture.content += "Concurrent prose.\n";
     const result = await f.runtime.apply(p.planRef, input.idempotencyKey);
     assert.equal(result.outcome, "conflict");
+    assert.equal(result.refusal?.reasonCode, "content_changed_since_plan");
     assert.equal(fixture.successfulWrites, writes);
     f.notes.close();
     cases++;

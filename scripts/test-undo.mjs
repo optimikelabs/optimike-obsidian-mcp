@@ -1092,6 +1092,12 @@ sections.review = async () => {
   hook = (path) => { if (path === `${prefix}/note-delete/preflight`) { hook = undefined; t.vault.set("Neuve.md", "neuve\nà la main\n"); } };
   let view = await t.apply(plan);
   assert.deepEqual([view.state, view.steps[0].reasonCode, t.vault.notes.get("Neuve.md"), t.vault.trash.length], ["stopped", "undo_note_changed", "neuve\nà la main\n", 0]);
+  // Someone writes at the very moment the previous text comes back: the write refuses, and the undo says it in its own words.
+  hook = undefined; t.reset({ "Idée.md": "ancien\n" });
+  plan = await t.plan((await t.server.write("obsidian_text_patch", { path: "Idée.md", ...patch("ancien", "nouveau") })).planRef);
+  hook = (path) => { if (path === `${prefix}/notes/cas`) { hook = undefined; t.vault.set("Idée.md", "nouveau\nà la main\n"); } };
+  view = await t.apply(plan);
+  assert.deepEqual([view.state, view.steps[0].reasonCode, t.vault.notes.get("Idée.md")], ["stopped", "undo_note_changed", "nouveau\nà la main\n"]);
 
   // The request is lost, then the Bridge has no routes yet: the note is still there, so the undo is not done.
   plan = await created();

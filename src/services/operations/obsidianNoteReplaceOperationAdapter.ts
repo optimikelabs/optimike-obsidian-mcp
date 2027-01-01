@@ -34,7 +34,7 @@ import {
   type ObsidianNoteReplacePlan,
   type ObsidianNoteReplaceProjection,
 } from "./obsidianNoteReplaceJournal.js";
-import { undoCaptureFailure, undoCaptureRefusal } from "./undoRecorder.js";
+import { CONTENT_CHANGED, undoCaptureFailure, undoCaptureRefusal } from "./undoRecorder.js";
 import {
   resolveModifiedTimeSettlement,
   type ModifiedTimeSettlementEvidence,
@@ -475,6 +475,7 @@ function hasBoundedSettlementObservationDelays(
   );
 }
 
+const TARGET_CHANGED = "The atomic-write backend instance or logical target changed.";
 /** The Bridge that answered an unattended observation serves another vault: that says nothing about this row. */
 class ForeignTargetError extends Error {}
 
@@ -1302,7 +1303,7 @@ export class ObsidianNoteReplaceOperationAdapter
             plan,
             ["applying"],
             "conflict",
-            error.message,
+            error.details?.reasonCode === CONTENT_CHANGED ? CONTENT_CHANGED : error.message,
             executionAttemptId,
           );
         }
@@ -1337,7 +1338,7 @@ export class ObsidianNoteReplaceOperationAdapter
           plan,
           ["applying"],
           "conflict",
-          error.message,
+          CONTENT_CHANGED,
           executionAttemptId,
         );
       }
@@ -1434,13 +1435,9 @@ export class ObsidianNoteReplaceOperationAdapter
     );
     const matchesTarget = sameBackendTarget(plan, read);
     if (!matchesTarget && unattended) throw new ForeignTargetError();
-    if (
-      matchesTarget &&
-      this.modifiedTimeSettlementObservationRemainingMs(plan) > 0
-    ) {
-      return plan;
-    }
-    if (matchesTarget && read.sha256 === plan.afterSha256) {
+    if (!matchesTarget) return this.transitionOrReload(plan, ["applying"], "conflict", TARGET_CHANGED, executionAttemptId);
+    if (this.modifiedTimeSettlementObservationRemainingMs(plan) > 0) return plan;
+    if (read.sha256 === plan.afterSha256) {
       return this.transitionOrReload(
         plan,
         ["applying"],
@@ -1449,9 +1446,7 @@ export class ObsidianNoteReplaceOperationAdapter
         executionAttemptId,
       );
     }
-    const settlement = matchesTarget
-      ? this.modifiedTimeSettlement(plan, read.content)
-      : undefined;
+    const settlement = this.modifiedTimeSettlement(plan, read.content);
     if (settlement) {
       return this.commitWithModifiedTimeSettlementOrReload(
         plan,
@@ -1459,11 +1454,7 @@ export class ObsidianNoteReplaceOperationAdapter
         executionAttemptId,
       );
     }
-    if (
-      recoveredFromUnknown &&
-      matchesTarget &&
-      read.sha256 !== plan.beforeSha256
-    ) {
+    if (recoveredFromUnknown && read.sha256 !== plan.beforeSha256) {
       return this.uncertain(
         plan,
         "CAS conflict reconciliation found neither sealed hash after an earlier uncertain attempt.",
@@ -1557,7 +1548,7 @@ export class ObsidianNoteReplaceOperationAdapter
             plan,
             ["applying"],
             "conflict",
-            "Atomic compare-and-swap conflict.",
+            CONTENT_CHANGED,
             attemptId,
           )
         : this.uncertain(
@@ -1578,7 +1569,7 @@ export class ObsidianNoteReplaceOperationAdapter
         plan,
         [plan.status],
         "conflict",
-        "The atomic-write backend instance or logical target changed.",
+        TARGET_CHANGED,
         executionAttemptId,
       );
     }

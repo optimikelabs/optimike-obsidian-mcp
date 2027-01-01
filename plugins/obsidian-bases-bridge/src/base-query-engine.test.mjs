@@ -154,6 +154,25 @@ async function queryRoute({
   };
 }
 
+test("the columns of the requested view are in props, under the names of the Base", async () => {
+  const views = [
+    { type: "table", name: "Main", order: ["file.name", "status", "note.priority", "note.status", "formula.shout", "file"] },
+    { type: "cards", name: "Other", order: ["Priority"] },
+    { type: "table", name: "Sorted", sort: [{ property: "status", direction: "ASC" }] },
+  ];
+  const propsOf = async (base, body) => {
+    const { payload } = await (await queryRoute({ baseText: JSON.stringify(base), notes: ["Notes/a.md"] }))(body);
+    return JSON.parse(JSON.stringify(payload.rows[0].props));
+  };
+  const plain = { formulas: { shout: 'file.name + "!"' }, views };
+  assert.deepEqual(await propsOf(plain, {}), { "file.name": "a", status: "open", "note.priority": 2 }, "the first view when none is asked");
+  assert.deepEqual(await propsOf(plain, { view: "Other" }), { Priority: 2 }, "Obsidian shows a property whatever its case");
+  assert.deepEqual(await propsOf(plain, { view: "Sorted" }), {}, "a sort is not a column");
+  assert.deepEqual(await propsOf(plain, { evaluate: true }), { "file.name": "a", status: "open", "note.priority": 2, shout: "a.md!" }, "a formula keeps its own name and rules");
+  assert.deepEqual(await propsOf({ ...plain, properties: { "note.status": { displayName: "State" }, priority: {} } }, {}),
+    { "file.name": "a", "note.status": "open", priority: 2 }, "what was returned stays, and nothing is repeated under another name");
+});
+
 test("a request property table narrows the rows selected by either source", async () => {
   const query = await queryRoute({
     baseText: JSON.stringify({ views: [{ type: "table", name: "All" }] }),

@@ -392,6 +392,10 @@ for counting, timestamp fallbacks and hash limits.
   `SERVICE_UNAVAILABLE` with reason `base_query_selection_unavailable`. If a
   selected file disappears during the query, retry on `base_query_row_disappeared`.
   An unknown view returns `NOT_FOUND` with reason `base_view_not_found`.
+  `props` holds the configured `properties`, then the note and file columns of
+  the requested view under the names written in the Base (Bases Bridge 1.3.5).
+  A column already returned under another name is not repeated. The saved sort
+  is followed when the view shows the sorted column.
 - The optional `bases_query.filter` is a JSON object. A property table such as
   `{"status":"open","priority":{"gte":2}}` requires all its conditions.
   Values can be scalars, non-empty scalar arrays (any match), or operator objects with

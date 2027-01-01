@@ -222,6 +222,7 @@ try {
   content = `${content.slice(0, -2)},\n  "thirdParty": true\n}\n`;
   const conflicted = await runtime.apply(stale.planRef, "canvas-p3-stale");
   assert.equal(conflicted.outcome, "conflict");
+  assert.equal(conflicted.refusal?.reasonCode, "content_changed_since_plan");
   assert.equal(JSON.parse(content).thirdParty, true);
 
   const graphWithIncidentEdges = (edgeCount) =>

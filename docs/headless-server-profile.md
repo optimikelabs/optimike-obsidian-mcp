@@ -39,6 +39,11 @@ or a supported expression in parentheses. Request filters can use the Bridge's
 JSON property tables on supported file values and a restricted subset of YAML
 frontmatter. Dates and links in saved comparisons require Desktop.
 
+`props` also holds the columns of the view, as with Obsidian. They are read for
+the returned page only and never cause a refusal: `warnings` names the columns
+that are not returned (file size and dates, unusual property names) and counts
+the notes whose header cannot be read exactly as Obsidian reads it.
+
 Saved filters recognize ASCII space, tab, LF and CR as separators.
 Other Unicode separators, format characters and controls outside strings
 require Desktop. String arguments retain their literal spelling before the

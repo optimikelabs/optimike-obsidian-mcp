@@ -1,4 +1,5 @@
 import path from "node:path";
+import { addedViewColumns } from "./baseViewColumns.js";
 import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, visit } from "yaml";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
@@ -324,6 +325,7 @@ export function compileHeadlessBaseSelection(yaml: string, viewName?: string, ev
   const matches = combine("and", [rootFilter, viewFilter]);
   return {
     properties: projection,
+    viewColumns: addedViewColumns(view.order, projection, Object.keys(formulas)),
     filterKeys,
     viewSort,
     viewLimit,

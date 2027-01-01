@@ -83,7 +83,7 @@ import { NOTE_CREATE_PREFIX } from "../../../services/noteCreateContract.js";
 import { NATIVE_MOVE_PREFIX, isCanvasPath, verifyNativeMovePreflight } from "../../../services/nativeNoteMoveContract.js";
 import type { EffectFenceResolveRequest } from "../../../services/obsidianRestAPI/types.js";
 import type { OperationReceipt } from "../../../services/operations/contract.js";
-import { UndoCapture, undoFileOf, UndoRecorder } from "../../../services/operations/undoRecorder.js";
+import { CONTENT_CHANGED, UndoCapture, undoFileOf, UndoRecorder } from "../../../services/operations/undoRecorder.js";
 import { sealsText, textSha256 } from "../../../services/operations/undoStore.js";
 import { resolveLinksThroughBridge, type UndoEngine, type UndoReceipt } from "../../../services/operations/undoEngine.js";
 import { NoteMoveBatch } from "../../../services/operations/noteMoveBatch.js";
@@ -446,7 +446,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
   private keepPreviousText(plan: ObsidianNoteReplacePlan, current: PlanningRead, status: unknown): void {
     if (!this.recorder?.enabled) return;
     if (textSha256(current.content) !== plan.beforeSha256)
-      throw new McpError(BaseErrorCode.CONFLICT, "The note changed after the sealed plan was admitted.");
+      throw new McpError(BaseErrorCode.CONFLICT, "The note changed after the sealed plan was admitted.", { reasonCode: CONTENT_CHANGED });
     const [tool, prefix] = CHANGE_FAMILIES[plan.projection?.kind ?? "obsidian.note.replace"] ?? CHANGE_FAMILIES["obsidian.note.replace"];
     this.recorder.prepare({ operationId: plan.operationId, changeRef: prefix + plan.operationId, kind: "edit", tool, path: plan.path,
       bindingFingerprint: plan.bindingFingerprint, afterText: plan.nextContent,
@@ -864,6 +864,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
         throw new McpError(
           BaseErrorCode.CONFLICT,
           "The note changed after the sealed plan was admitted.",
+          { reasonCode: CONTENT_CHANGED },
         );
       }
       if (!context.atomicWriteStatus) {

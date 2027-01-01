@@ -12,6 +12,7 @@ import {
 import { isUnavailable, reasonOf, type UndoEngine, type UndoOperation, type UndoReceipt } from "./undoEngine.js";
 import { capability, grantOf, isServerModeRefusal, permissionMessage, SERVER_SETTING, settingName } from "./undoPermission.js";
 import { refuseUndo as refuse } from "./undoRefusal.js";
+import { CONTENT_CHANGED } from "./undoRecorder.js";
 import { textSha256, type StoredRun, type UndoStore } from "./undoStore.js";
 import { withCurrentDates, withoutDates } from "./undoText.js";
 
@@ -51,6 +52,7 @@ type Execution = { save(): void; sent?: number };
 
 /** Reason codes of the launched operations that have an undo wording. */
 const REASONS: Readonly<Record<string, string>> = {
+  [CONTENT_CHANGED]: "undo_note_changed",
   move_destination_not_free: "undo_path_taken", note_create_target_exists: "undo_path_taken", create_target_exists: "undo_path_taken",
   note_name_case_collision: "undo_path_taken", note_not_found: "undo_note_missing", delete_note_not_found: "undo_note_missing",
   move_bridge_grant_disabled: "undo_permission_missing", note_delete_disabled: "undo_permission_missing", delete_bridge_grant_disabled: "undo_permission_missing",
