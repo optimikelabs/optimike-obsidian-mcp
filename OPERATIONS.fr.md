@@ -329,8 +329,8 @@ Les commandes complètes, états d’échec et gates de release vivent dans
 [Bundle des Bridges, mise à niveau et rollback](docs/bridge-packaging.fr.md).
 
 Mettre à niveau ensemble le MCP et le bundle des Bridges de la même release. Le
-bundle actuel livre Atomic Write Bridge 0.12.0, Operon Bridge 0.9.10 et Bases
-Bridge 1.3.4. Le serveur accepte encore Atomic Write Bridge 0.10.1 et Bases
+bundle actuel livre Atomic Write Bridge 0.12.0, Operon Bridge 0.9.11 et Bases
+Bridge 1.3.5. Le serveur accepte encore Atomic Write Bridge 0.10.1 et Bases
 Bridge 1.3.2, avec ces différences :
 
 - Avant Atomic Write Bridge 0.12.0 :

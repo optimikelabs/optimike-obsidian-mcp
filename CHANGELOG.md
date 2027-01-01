@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [4.2.0] - 2027-01-03
 
-Update the MCP server and the Atomic Write Bridge (0.12.0). Undoing a deletion, a move into a missing folder, moving a note placed in a Canvas and ticking a task need the new Bridge; an older one says so instead of failing. Bases Bridge 1.3.4 and Operon Bridge 0.9.10 are unchanged. See the [English](docs/releases/4.2.0.md) and [French](docs/releases/4.2.0.fr.md) release notes.
+Update the MCP server and the three Bridges (Atomic Write Bridge 0.12.0, Bases Bridge 1.3.5, Operon Bridge 0.9.11). Undoing a deletion, a move into a missing folder, moving a note placed in a Canvas and ticking a task need the new Atomic Write Bridge; an older one says so instead of failing. See the [English](docs/releases/4.2.0.md) and [French](docs/releases/4.2.0.fr.md) release notes.
 
 ### Added
 
@@ -62,6 +62,7 @@ Update the MCP server and the Atomic Write Bridge (0.12.0). Undoing a deletion, 
 
 ### Fixed
 
+- **Typing in a file while your AI writes it no longer loses text.** Obsidian saves an open file two seconds after the first change, over whatever it holds by then. When a write fell on that save, either the write, although announced as done, or the text just typed could be lost. In an open Canvas or Base changed less than two seconds before, the change was lost in most cases; moving a note to the trash could leave out its last words. 4.1.1 is affected too. The Bridges now let Obsidian save first, compare the file again in the same step as the write, and refuse without any effect (`conflict`) when it changed: read it again, then plan again. This also refuses a write in a note typed in less than two seconds before, which Obsidian used to merge. Requires the three new Bridges.
 - A note placed in a Canvas can be moved. It was refused with "not an accepted vault Markdown path". The move now returns once the cards on disk name the new path. Requires the new Atomic Write Bridge; with an older one, the refusal says so.
 - A move is refused, with the file named, while Obsidian has unsaved changes in a file that cites the note, or while a Canvas that shows it is on screen in the active Obsidian window. Obsidian lost a card just added to an open Canvas, or left a broken link in a note being typed in.
 - **Editing a note no longer rewrites its properties.** Since 3.15.0, any governed edit of a note, even of its body only, first rewrote all its frontmatter in Obsidian's format: comments and blank lines were removed, quotes and lists of other properties were reformatted, and a number such as `007` became `7`. The plan reported this only as two hashes. Now a body edit leaves the frontmatter untouched, and a property edit, a combined patch or a Base row changes only the lines of the requested properties, with their end-of-line comment kept. Comments already removed by an earlier version are not restored: look for them in Obsidian's File recovery or in your backups.
