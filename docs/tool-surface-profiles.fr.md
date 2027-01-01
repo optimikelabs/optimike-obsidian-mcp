@@ -13,7 +13,7 @@ Les profils réduisent le volume des schémas et l’ambiguïté de routage. Ils
 
 | Profil      | Usage visé                                                              | Surface complète live/hybrid |
 | ----------- | ----------------------------------------------------------------------- | ---------------------------: |
-| `standard`  | Lecture/recherche générale et travail courant gouverné Note/Frontmatter |                    32 outils |
+| `standard`  | Lecture/recherche générale, travail courant gouverné Note/Frontmatter et réglages gouvernés des Bases (filtres, tris, vues) |                    36 outils |
 | `authoring` | `standard` + tags, authoring Bases borné/formules et authoring Canvas   |                    56 outils |
 | `tasks`     | Compatibilité Markdown Tasks + contrat MCP Operon live complet          |                    38 outils |
 | `operational` | Usage courant complet, préférence gouvernée | 99 outils |
@@ -49,7 +49,7 @@ smart_semantic_search
 
 Les anciens alias `smart_search` et `smart-search` ont été physiquement supprimés en 3.0. Les clients existants doivent appeler `smart_semantic_search`.
 
-`bases_upsert_config` reste réservé à `full`. Il remplace une configuration Base complète et n’est pas un fallback de l’édition gouvernée des formules. `authoring` conserve `bases_create`, `bases_upsert_rows` et les familles gouvernées complètes `bases_formula_patch_*` et `bases_rows_patch_*`. Cette dernière modifie une row existante et ne remplace pas le contrat batch direct.
+`bases_upsert_config` reste réservé à `full`. Il remplace une configuration Base complète et n’est pas un fallback de l’édition gouvernée des formules. `standard` corrige une Base existante avec la famille gouvernée `bases_config_patch_*`. `authoring` ajoute `bases_create`, `bases_upsert_rows` et les familles gouvernées complètes `bases_formula_patch_*` et `bases_rows_patch_*`. Cette dernière modifie une row existante et ne remplace pas le contrat batch direct.
 
 ## Familles gouvernées
 

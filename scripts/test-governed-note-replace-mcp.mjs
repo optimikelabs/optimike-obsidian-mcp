@@ -422,6 +422,8 @@ function assertNoSecret(value, label) {
 
 function assertPublicError(payload, code, forbiddenMarker, label) {
   assert.equal(payload.error.code, code, `${label} error code`);
+  if (payload.error.details?.reasonCode === "write_mode_readonly") assert.match(payload.error.message, /MCP_WRITE_MODE is readonly/u);
+  else
   assert.equal(
     payload.error.message,
     DATE_REFUSAL_MESSAGES[payload.error.details?.reasonCode] ??
@@ -1678,8 +1680,8 @@ try {
   const gateResult = await call(session, "obsidian_note_replace_apply", {
     planRef: gatePlan.payload.planRef,
     idempotencyKey: "gate-closed",
-  });
-  assertTerminal(gateResult.payload, "rejected");
+  }, true);
+  assert.equal(gateResult.payload.error.details.reasonCode, "note_writes_disabled");
   assert.equal(fake.casRequests, gateCas);
   assert.equal(fake.content, INITIAL_CONTENT);
   fake.writeEnabled = true;

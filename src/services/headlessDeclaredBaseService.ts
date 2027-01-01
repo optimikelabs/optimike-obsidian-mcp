@@ -5,6 +5,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { BaseQueryFilterError, compileBaseQueryFilter } from "./baseQueryFilter.js";
 import { compileBaseExclusions, readBaseExclusionSettings } from "./headlessBaseExclusions.js";
 import {
+  comparesNameWithExtension,
   compileDeclaredBase,
   DECLARED_FILE_FIELDS,
   DeclaredBaseRefusal,
@@ -138,12 +139,13 @@ async function inventory(root: string, exclusions: ReturnType<typeof createVault
 
 function fileValues(identity: string): Map<string, string> {
   const extension = path.posix.extname(identity);
-  const name = path.posix.basename(identity);
+  // Every row is a note: Obsidian shows its file.name without the extension.
+  const name = path.posix.basename(identity, extension);
   const slash = identity.lastIndexOf("/");
   return new Map([
     ["file.path", identity],
     ["file.name", name],
-    ["file.basename", path.posix.basename(identity, extension)],
+    ["file.basename", name],
     ["file.folder", slash < 0 ? "" : identity.slice(0, slash)],
     ["file.ext", extension.slice(1).toLowerCase()],
   ]);
@@ -194,6 +196,9 @@ function warningsFor(plan: DeclaredBasePlan, counts: { atypical: number; malform
       ? "Order: the request sort, then the vault path. The saved view sort is not applied."
       : "Order: deterministic by vault path. The saved view sort is not applied.",
   ];
+  if (plan.filters.some(comparesNameWithExtension)) {
+    warnings.push("A saved filter compares file.name with a text ending in .md. As in Obsidian, file.name has no extension: compare it without .md, or use file.path.");
+  }
   if (plan.omittedFormulas.length) warnings.push(`Formulas are not evaluated: ${plan.omittedFormulas.length} formula columns are omitted.`);
   if (plan.omittedColumns.length) warnings.push(`${plan.omittedColumns.length} file columns are not read and are omitted.`);
   if (plan.ignored.viewLimit !== undefined) warnings.push("The saved view limit is ignored; the request's limit and page apply.");
@@ -249,9 +254,8 @@ function readColumnValue(item: Selected, reference: string): unknown {
 }
 
 function readRequestValue(item: Selected, reference: string): unknown {
-  // Match strict headless selection and Bridge base:query: request-level file.name
-  // is the basename without extension, and missing note properties stay undefined.
-  if (reference === "file.name") return item.files.get("file.basename");
+  // Match strict headless selection and Bridge base:query: missing note
+  // properties stay undefined.
   if (reference.startsWith("file.")) return item.files.get(reference);
   const raw = item.note ? lookup(item.note, noteKey(reference)) : undefined;
   return raw === undefined ? undefined : projectedValue(raw);

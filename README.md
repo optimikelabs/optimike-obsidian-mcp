@@ -53,7 +53,7 @@ Runtime answers what the backend can execute. It does not decide how many tools 
 
 | Need                                              | Profile     | Full live/hybrid size |
 | ------------------------------------------------- | ----------- | --------------------: |
-| General vault work                                | `standard`  |                    32 |
+| General vault work, Base filters, sorts and views | `standard`  |                    36 |
 | Notes, tags, Bases and Canvas authoring           | `authoring` |                    56 |
 | Tasks / Operon workflows                          | `tasks`     |                    38 |
 | Complete daily workflows with governed preference | `operational` | 99 |

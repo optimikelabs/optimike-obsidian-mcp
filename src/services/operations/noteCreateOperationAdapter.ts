@@ -3,6 +3,7 @@ import { load } from "js-yaml";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { validateObsidianMarkdown } from "../obsidianFormatService.js";
 import { assertWriteAllowed } from "../writePolicy.js";
+import { writeSwitchRefusal } from "../writeSwitchRefusals.js";
 import { nativeNotePath } from "../nativeNoteMoveContract.js";
 import { assertNewNotePath } from "../noteNameMcp.js";
 import { NOTE_CREATE_PREFIX, NOTE_CREATE_MAX_BYTES, createPolicyDigest, noteCreateHash, observeCreateContent, validateCreatePolicy, validateNoteCreate,
@@ -147,8 +148,9 @@ export class NoteCreateOperationAdapter {
   private async vaultBindingForCreate(expectedCreateBinding: string): Promise<string> {
     const status = await this.backend.status();
     const vault = HASH.safeParse(status?.backend?.bindingFingerprint);
-    if (!vault.success || status?.noteCreate?.supported !== true || (!this.headlessPlanner && status.noteCreate.enabled !== true) ||
-        status.noteCreate.bindingFingerprint !== expectedCreateBinding) bad("create_preflight_identity_mismatch");
+    if (!vault.success || status?.noteCreate?.supported !== true || status.noteCreate.bindingFingerprint !== expectedCreateBinding)
+      bad("create_preflight_identity_mismatch");
+    if (!this.headlessPlanner && status.noteCreate.enabled !== true) throw writeSwitchRefusal("note_create_disabled");
     return vault.data;
   }
   async plan(input: NoteCreatePlanInput) {
@@ -238,8 +240,15 @@ export class NoteCreateOperationAdapter {
     const admitted = this.sealed(row), restore = this.restoring(row);
     this.authorize("apply", row.path, row.nextContent, restore && []);
     if (!admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
-    if (await this.vaultBindingForCreate(admitted.bindingFingerprint) !== admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
-    if (!restore && (await inspectNativeFrontmatter(this.backend, row.nextContent, admitted.vaultBindingFingerprint)).normalized) throw new McpError(BaseErrorCode.CONFLICT, "The sealed note no longer matches the native frontmatter format.", { reasonCode: "frontmatter_format_changed" });
+    try {
+      if (await this.vaultBindingForCreate(admitted.bindingFingerprint) !== admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
+    } catch (error) {
+      // Another caller may have taken the plan during that read.
+      if (this.require(ref).status !== "planned") return this.status(ref);
+      throw error;
+    }
+    const format = restore ? undefined : await inspectNativeFrontmatter(this.backend, row.nextContent, admitted.vaultBindingFingerprint);
+    if (format?.normalized) throw new McpError(BaseErrorCode.CONFLICT, "The sealed note no longer matches the native frontmatter format.", { reasonCode: "frontmatter_format_changed" });
     try { row = this.journal.transition(row.operationId, ["planned"], "applying"); }
     catch (error) { if (error instanceof ObsidianNoteReplaceConcurrencyError) return this.status(ref); throw error; }
     const attempt = row.executionOwner!.attemptId;

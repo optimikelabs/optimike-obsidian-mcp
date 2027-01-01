@@ -303,7 +303,7 @@ assert.equal(capability(withDatePlugin(false), "governed-native-move").state, "r
 assert.equal(capability(standard, "governed-canvas-write").state, "hidden");
 assert.equal(capability(standard, "governed-canvas-write").available, true);
 assert.equal(capability(standard, "governed-canvas-write").authorized, true);
-assert.equal(capability(standard, "governed-base-write").state, "hidden");
+assert.equal(capability(standard, "governed-base-write").state, "ready");
 assert.equal(capability(standard, "operon-write").reasonCode, "profile_hidden");
 
 const liveWithoutVaultCacheInput = input({

@@ -4,6 +4,7 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { validateObsidianBase } from "../obsidianFormatService.js";
 import { validateCanvasForCreate } from "../canvasPatchCompiler.js";
 import { assertWriteAllowed, type WriteOperation } from "../writePolicy.js";
+import { writeSwitchRefusal } from "../writeSwitchRefusals.js";
 import { assertNewNotePath } from "../noteNameMcp.js";
 import {
   VAULT_FILE_CREATE_MAX_BYTES, VAULT_FILE_CREATE_PROFILES, validateVaultFileCreateContent, vaultFileCreateHash, vaultFileCreatePath,
@@ -111,7 +112,8 @@ export class VaultFileCreateOperationAdapter {
     const vault = HASH.safeParse(status?.backend?.bindingFingerprint);
     const grant = status?.[this.profile.statusField];
     if (!grant || grant.supported !== true) bad("create_bridge_unsupported");
-    if (!vault.success || grant.enabled !== true || grant.bindingFingerprint !== expectedCreateBinding) bad("create_preflight_identity_mismatch");
+    if (!vault.success || grant.bindingFingerprint !== expectedCreateBinding) bad("create_preflight_identity_mismatch");
+    if (grant.enabled !== true) throw writeSwitchRefusal("file_create_disabled");
     return vault.data;
   }
   async plan(input: VaultFileCreatePlanInput) {
@@ -148,7 +150,13 @@ export class VaultFileCreateOperationAdapter {
     const admitted = this.sealed(row);
     this.authorize("apply", row.path, row.nextContent);
     if (!admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
-    if (await this.vaultBindingForCreate(admitted.bindingFingerprint) !== admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
+    try {
+      if (await this.vaultBindingForCreate(admitted.bindingFingerprint) !== admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
+    } catch (error) {
+      // Another caller may have taken the plan during that read.
+      if (this.require(ref).status !== "planned") return this.status(ref);
+      throw error;
+    }
     try { row = this.journal.transition(row.operationId, ["planned"], "applying"); }
     catch (error) { if (error instanceof ObsidianNoteReplaceConcurrencyError) return this.status(ref); throw error; }
     const attempt = row.executionOwner!.attemptId;

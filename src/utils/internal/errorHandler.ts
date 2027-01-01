@@ -31,8 +31,10 @@ import { OBSIDIAN_CONNECTION_MESSAGES, isObsidianConnectionReason } from "../../
 import {
   OPERON_REFUSAL_CODES, OPERON_REFUSAL_MESSAGES, isOperonRefusalCode,
 } from "../../services/operon/refusalCodes.js";
+import { BASE_REFUSAL_MESSAGES, isBaseRefusalCode } from "../../services/baseRefusals.js";
+import { isWriteSwitchRefusalCode, serverWriteModeMessage, WRITE_SWITCH_MESSAGES } from "../../services/writeSwitchRefusals.js";
 import {
-  TEXT_PATCH_REFUSAL_CODES, TEXT_PATCH_REFUSAL_MESSAGES, isTextPatchRefusalCode,
+  TEXT_PATCH_REFUSAL_CODES, TEXT_PATCH_REFUSAL_MESSAGES, isPublicTaskCandidates, isTextPatchRefusalCode, type PublicTaskCandidates,
 } from "../../services/textPatchRefusals.js";
 import {
   activeRequestCorrelationId,
@@ -260,6 +262,9 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "suggestedName",
   // Native move refusal: the one file whose links could not be repaired safely.
   "blockingPath",
+  // Tasks with the same text: line, section title and state of each one. Never their text.
+  "taskCandidates",
+  "taskCandidateCount",
   // Asset host refusal: the hostname the caller itself supplied, nothing more.
   "refusedHost",
   "retryable",
@@ -279,9 +284,9 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "outcome",
 ]);
 
-type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck | UnknownWorkflowFilters;
+type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck | UnknownWorkflowFilters | PublicTaskCandidates;
 
-const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName", "blockingPath", "refusedHost", "unknownFilters"]);
+const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName", "blockingPath", "refusedHost", "unknownFilters", "taskCandidates"]);
 
 // A reasonCode is released only from the server's own closed catalogue
 // (SAFE_PUBLIC_REASON_CODES), so it carries no caller content. It must survive
@@ -395,29 +400,10 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "move_requires_obsidian", "move_step_refused", "move_step_uncertain", "move_links_unverified", "move_unannounced_file",
   ...OPERON_REFUSAL_CODES,
   ...TEXT_PATCH_REFUSAL_CODES,
+  ...Object.keys(BASE_REFUSAL_MESSAGES),
+  ...Object.keys(WRITE_SWITCH_MESSAGES),
   ...APPLY_CONFIRMATION_REFUSAL_CODES,
   "atomic_bridge_version_unsupported",
-  "base_config_filter_invalid",
-  "base_config_last_view",
-  "base_config_name_invalid",
-  "base_config_operation_unsupported",
-  "base_config_patch_size",
-  "base_config_plan_not_found",
-  "base_config_projection_conflict",
-  "base_config_projection_mismatch",
-  "base_config_reference_invalid",
-  "base_config_result_invalid",
-  "base_config_section_invalid",
-  "base_config_source_too_large",
-  "base_config_target_missing",
-  "base_config_value_invalid",
-  "base_config_view_ambiguous",
-  "base_config_view_exists",
-  "base_config_view_invalid",
-  "base_config_view_missing",
-  "base_config_view_type_unknown",
-  "base_config_yaml_invalid",
-  "base_config_yaml_unsupported",
   "canvas_field_invalid",
   "canvas_field_unsupported",
   "canvas_node_type_invalid",
@@ -453,21 +439,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "atomic_write_status_not_sealed",
   "backend_binding_changed",
   "base_changed_during_selection",
-  "base_formula_expression_size",
-  "base_formula_layout_unsupported",
-  "base_formula_name_unsupported",
-  "base_formula_not_found",
-  "base_formula_operation_count",
-  "base_formula_plan_not_found",
-  "base_formula_projection_conflict",
-  "base_formulas_mapping_ambiguous",
-  "base_last_formula_delete_unsupported",
-  "base_mixed_line_endings",
   "base_or_selection_changed",
-  "base_yaml_extension_unsupported",
-  "base_yaml_invalid",
-  "base_yaml_reference_unsupported",
-  "base_yaml_root_not_mapping",
   "body_drift",
   "canvas_compiled_content_too_large",
   "canvas_edge_changed_before_incident_removal",
@@ -513,8 +485,6 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "create_result_identity_mismatch",
   "create_seal_mismatch",
   "date_preparation_failed",
-  "duplicate_base_formula",
-  "duplicate_base_formula_operation",
   "duplicate_frontmatter_key",
   "duplicate_patch_target",
   "empty_patch",
@@ -539,7 +509,6 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "invalid_row_key",
   "operon_recovery_blocked_by_path_scope",
   "delete_backlink_limit",
-  "delete_bridge_grant_disabled",
   "delete_domain_mismatch",
   "delete_key_intent_conflict",
   "delete_key_mismatch",
@@ -568,12 +537,10 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "native_move_reference_unavailable",
   "native_move_seal_mismatch",
   "native_move_target_mismatch",
-  "file_create_disabled",
   "file_create_failed",
   "file_create_parent_missing",
   "file_create_request_invalid",
   "file_create_target_exists",
-  "note_create_disabled",
   "note_create_failed",
   "note_create_request_invalid",
   "note_create_target_exists",
@@ -837,6 +804,7 @@ function isSafeDiagnosticValue(
   if (field === "validationIssues") return isPublicToolInputIssues(value);
   if (field === "unknownFilters") return isPublicUnknownWorkflowFilters(value);
   if (field === "formulaCheck") return isPublicFormulaCheck(value);
+  if (field === "taskCandidates") return isPublicTaskCandidates(value);
   if (typeof value === "string") return isSafeDiagnosticString(field, value);
   if (typeof value === "boolean") {
     return new Set([
@@ -849,7 +817,7 @@ function isSafeDiagnosticValue(
   if (typeof value === "number") {
     if (field === "targetBaseOffset") return Number.isInteger(value) && value >= 0 && value <= 4096;
     if (field === "declaredBaseOffset") return Number.isInteger(value) && value >= 0 && value <= 4096;
-    if (field === "affectedNoteCount") return Number.isInteger(value) && value >= 0 && value <= 1_000_000;
+    if (field === "affectedNoteCount" || field === "taskCandidateCount") return Number.isInteger(value) && value >= 0 && value <= 1_000_000;
     return (
       field === "httpStatus" &&
       Number.isInteger(value) &&
@@ -1035,18 +1003,17 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
     return "The note is linked from other notes. Inspect them with obsidian_note_links, then replan with acknowledgeBacklinks=true to delete it anyway; those links will become unresolved, they are not rewritten.";
   if (reasonCode === "delete_trash_preference_permanent")
     return "The vault's Deleted files preference is permanent deletion. This operation only moves a note to a trash and never deletes outright; ask the vault owner to change the preference.";
-  if (reasonCode === "delete_bridge_grant_disabled")
-    return `The note was not deleted. ${bridgeSettingHelp("Allow note deletion", "Autoriser les suppressions gouvernées de notes")} Then plan the deletion again.`;
-  if (reasonCode === "write_requires_full_mode")
-    return "Refused before any change. This server is not allowed to make this kind of change, such as moving, deleting or overwriting: it needs MCP_WRITE_MODE=full in its settings. Only the person decides this. Ask them; the server must then be restarted.";
   if (reasonCode === "operon_recovery_blocked_by_path_scope")
     return "Operon recovery is disabled by policy while OPERON_MUTATION_ALLOWED_PATH_PREFIXES is set; this is a refusal, not an empty list, and retrying will not change it. Do not replay the original mutation or relax the allowlist. Keep any known recoveryRef, inspect the affected task with authorized reads, and ask the vault owner to review it.";
   if (isOperonRefusalCode(reasonCode)) return OPERON_REFUSAL_MESSAGES[reasonCode];
   if (isApplyConfirmationRefusalCode(reasonCode)) return APPLY_CONFIRMATION_REFUSAL_MESSAGES[reasonCode];
   if (code === BaseErrorCode.VALIDATION_ERROR && isTextPatchRefusalCode(reasonCode))
     return TEXT_PATCH_REFUSAL_MESSAGES[reasonCode];
+  if (isBaseRefusalCode(reasonCode)) return BASE_REFUSAL_MESSAGES[reasonCode];
   if (typeof reasonCode === "string" && NATIVE_MOVE_PUBLIC_REASON_CODES.includes(reasonCode))
     return "The note move was refused. See reasonCode and hint.";
+  if (isWriteSwitchRefusalCode(reasonCode)) return WRITE_SWITCH_MESSAGES[reasonCode];
+  if (reasonCode === "write_mode_readonly" || reasonCode === "write_requires_full_mode") return serverWriteModeMessage(reasonCode);
   if (code === BaseErrorCode.VALIDATION_ERROR && isNoteNameReasonCode(reasonCode))
     return "The note path is not a valid name on every platform and in Obsidian. See hint and suggestedPath.";
   switch (code) {
@@ -1614,6 +1581,8 @@ export function publicMcpToolErrorPayload(
     mutationMayHaveApplied: publicDetails.mutationMayHaveApplied,
   });
   const instead = reasonCode === "denied_folders_tool_off" ? ` ${insteadOfTool(options.toolName)}` : "";
+  const text = publicErrorMessage(code, reasonCode, publicDetails.retryable);
+  const message = (guidance.nextAction === "retry" ? text : text.replace(/\bRetry later\./u, "Follow nextAction.")) + instead;
   return {
     ok: false,
     requestId:
@@ -1622,9 +1591,9 @@ export function publicMcpToolErrorPayload(
         : undefined,
     error: {
       code,
-      message: (guidance.nextAction === "retry"
-        ? publicErrorMessage(code, reasonCode, publicDetails.retryable)
-        : publicErrorMessage(code, reasonCode, publicDetails.retryable).replace(/\bRetry later\./u, "Follow nextAction.")) + instead,
+      // The fixed texts speak of a refusal before any write: this one came after a possible change.
+      message: guidance.mutationMayHaveApplied
+        ? message.replaceAll("Nothing was changed.", "The file may already have changed: read it again first.") : message,
       details: { ...publicDetails, ...(indexFreshness && { indexFreshness }), ...guidance },
     },
   };

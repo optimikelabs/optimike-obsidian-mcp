@@ -18,6 +18,7 @@ import type {
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { assertVisibleVaultWritePath } from "../hiddenVaultPath.js";
 import { NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED, supportedAtomicBridgeVersion } from "../atomicBridgeVersion.js";
+import { writeSwitchRefusal } from "../writeSwitchRefusals.js";
 import {
   OPERATION_RUNTIME_CONTRACT_VERSION,
   operationDigest,
@@ -66,6 +67,8 @@ export type AtomicResourceProfile = {
   backendKind: string;
   requiredExtension: string;
   targetLabel: string;
+  /** Public reason when the Bridge setting that allows these writes is off. */
+  writesDisabledReason: "note_writes_disabled" | "canvas_writes_disabled" | "base_writes_disabled";
 };
 
 const NOTE_PROFILE: AtomicResourceProfile = {
@@ -77,6 +80,7 @@ const NOTE_PROFILE: AtomicResourceProfile = {
   backendKind: "obsidian-vault-process",
   requiredExtension: ".md",
   targetLabel: "Markdown note",
+  writesDisabledReason: "note_writes_disabled",
 };
 
 const StatusSchema = z
@@ -234,6 +238,8 @@ export interface AtomicWriteBackend {
   status(): Promise<AtomicWriteStatusResponse<"obsidian-vault-process" | "headless-filesystem">>;
   read(payload: AtomicWriteReadRequest): Promise<AtomicWriteReadResponse>;
   inspectFrontmatterFormat?(yaml: string): Promise<unknown>;
+  /** The lines that replace one task line, or a refusal. Never writes. */
+  toggleTask?(payload: { path: string; line: string; done: boolean; bindingFingerprint: string }): Promise<unknown>;
   prepareDate?(payload: { contractVersion: 1; path: string; expectedSha256: string; bindingFingerprint: string;
     fence?: { contractVersion: 1; epoch: string; attemptId: string } }): Promise<AtomicWriteReadResponse>;
   resolveEffectFence?(payload: EffectFenceResolveRequest): Promise<EffectFenceResolveResponse>;
@@ -790,9 +796,7 @@ export class ObsidianNoteReplaceOperationAdapter
     if (!status.backend.writeEnabled && !this.options.headlessPlanner) {
       const replay = this.replayIfDurableWinner(input, afterSha256);
       if (replay) return replay;
-      throw new Error(
-        `Atomic ${this.profile.targetLabel} writes are disabled in the bridge settings.`,
-      );
+      throw writeSwitchRefusal(this.profile.writesDisabledReason);
     }
     let read;
     try {
@@ -938,6 +942,17 @@ export class ObsidianNoteReplaceOperationAdapter
       }
       return receipt(this.profile, plan);
     }
+    // A switch turned off since the plan leaves the plan usable. Anything else
+    // is judged by `execute`, which reads the status again once it owns the plan.
+    const before = await this.readStatus().then((status) => ({ status }), (error: unknown) => ({ error }));
+    if ("status" in before && !before.status.backend.writeEnabled &&
+        before.status.backend.bindingFingerprint === plan.bindingFingerprint) {
+      // Another caller may have taken the plan during that read: only a plan
+      // still in `planned` proves that nothing was changed.
+      const current = this.required(reference);
+      if (current.status !== "planned") return receipt(this.profile, current);
+      throw writeSwitchRefusal(this.profile.writesDisabledReason);
+    }
     let applying: ObsidianNoteReplacePlan;
     try {
       applying = this.journal.transition(
@@ -953,8 +968,12 @@ export class ObsidianNoteReplaceOperationAdapter
     }
     return receipt(
       this.profile,
-      await this.execute(applying, false, completionMode),
+      await this.execute(applying, false, completionMode, "error" in before ? before : undefined),
     );
+  }
+
+  private async readStatus() {
+    return StatusSchema.parse(await this.backend.status());
   }
 
   /**
@@ -1135,11 +1154,14 @@ export class ObsidianNoteReplaceOperationAdapter
     plan: ObsidianNoteReplacePlan,
     recoveredFromUnknown: boolean,
     completionMode: SettlementCompletionMode,
+    unreadableStatus?: { error: unknown },
   ): Promise<ObsidianNoteReplacePlan> {
     const executionAttemptId = this.requiredExecutionAttemptId(plan);
     let casDispatched = false;
     try {
-      const status = StatusSchema.parse(await this.backend.status());
+      // The Bridge just failed to answer: do not wait for it a second time.
+      if (unreadableStatus) throw unreadableStatus.error;
+      const status = await this.readStatus();
       if (status.backend.bindingFingerprint !== plan.bindingFingerprint) {
         return this.transitionOrReload(
           plan,

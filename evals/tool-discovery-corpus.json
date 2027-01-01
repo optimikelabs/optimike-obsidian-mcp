@@ -221,6 +221,16 @@
       "expectedTools": ["operon_transition_task"]
     },
     {
+      "id": "tick-checkbox",
+      "requests": {
+        "en": "Tick the box \"Water the plants\" in my note Daily.md.",
+        "fr": "Coche la case « Arroser les plantes » dans ma note Journal.md."
+      },
+      "query": "obsidian tick checkbox",
+      "expectedTools": ["obsidian_text_patch_plan"],
+      "riskyTools": ["obsidian_note_replace_plan"]
+    },
+    {
       "id": "task-create",
       "requests": {
         "en": "Add a task \"Renew passport\" due next Friday.",

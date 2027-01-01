@@ -87,6 +87,7 @@ export const BASE_FORMULA_ATOMIC_PROFILE: AtomicResourceProfile = {
   backendKind: "obsidian-vault-process-base",
   requiredExtension: ".base",
   targetLabel: "vault-relative Obsidian Base file",
+  writesDisabledReason: "base_writes_disabled",
 };
 
 export type GovernedBaseFormulaPlanInput = {

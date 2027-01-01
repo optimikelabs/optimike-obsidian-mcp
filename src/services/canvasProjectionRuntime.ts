@@ -93,6 +93,7 @@ export const CANVAS_ATOMIC_PROFILE: AtomicResourceProfile = {
   backendKind: "obsidian-vault-process-canvas",
   requiredExtension: ".canvas",
   targetLabel: "Canvas file",
+  writesDisabledReason: "canvas_writes_disabled",
 };
 
 export type GovernedCanvasPlanInput = {

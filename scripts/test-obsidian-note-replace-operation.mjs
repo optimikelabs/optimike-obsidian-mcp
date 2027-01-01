@@ -247,6 +247,14 @@ class FakeAtomicWriteBackend {
     };
   }
 
+  // An apply reads the status before it takes the plan, then again before the
+  // CAS. This runs the hook on the second read.
+  afterStatusBeforeCas(hook) {
+    this.afterStatus = async () => {
+      this.afterStatus = hook;
+    };
+  }
+
   async status() {
     const response = {
       ok: true,
@@ -595,9 +603,9 @@ try {
       nextContent: "must not reach another vault",
       idempotencyKey: "binding-conflict",
     });
-    backend.afterStatus = async () => {
+    backend.afterStatusBeforeCas(async () => {
       backend.bindingFingerprint = sha256("different-vault-instance");
-    };
+    });
     const result = await adapter.apply(planned.planRef, "binding-conflict");
     assert.equal(result.outcome, "conflict");
     assert.equal(backend.content, "before");
@@ -718,9 +726,9 @@ try {
       nextContent: expected,
       idempotencyKey: "successful-response-delayed-settlement",
     });
-    backend.afterStatus = async () => {
+    backend.afterStatusBeforeCas(async () => {
       now += 10_000;
-    };
+    });
     const result = await adapter.apply(
       planned.planRef,
       "successful-response-delayed-settlement",
@@ -1053,14 +1061,14 @@ try {
       nextContent: expected,
       idempotencyKey: "settlement-backend-binding-race",
     });
-    backend.afterStatus = async () => {
+    backend.afterStatusBeforeCas(async () => {
       backend.bindingFingerprint = sha256("replacement-vault-instance");
       backend.content = expected.replace(
         "modification: 2026-08-17T09:59",
         "modification: 2026-08-17T10:00",
       );
       now = Date.parse("2026-08-17T10:00:02.000Z");
-    };
+    });
     const result = await adapter.apply(
       planned.planRef,
       "settlement-backend-binding-race",
@@ -1102,14 +1110,14 @@ try {
       idempotencyKey: "settlement-logical-target-race",
     });
     backend.failBeforeWriteOnce = true;
-    backend.afterStatus = async () => {
+    backend.afterStatusBeforeCas(async () => {
       backend.reportedPath = "Other/Note.md";
       backend.content = expected.replace(
         "modification: 2026-08-17T09:59",
         "modification: 2026-08-17T10:00",
       );
       now = Date.parse("2026-08-17T10:00:02.000Z");
-    };
+    });
     const result = await adapter.apply(
       planned.planRef,
       "settlement-logical-target-race",

@@ -101,7 +101,7 @@ The declared tier reads the Base's global filter and the active view's filter
 in a closed grammar: `and`, `or` and `not` groups (`not` is true when no item
 is), `!`, `&&`, `||`, parentheses, `==`, `!=`, `<`, `<=`, `>`, `>=`,
 `.contains()`, `.startsWith()`, `.endsWith()`, `file.inFolder()`,
-`file.hasProperty()`, `file.name` (with its extension), `file.basename`,
+`file.hasProperty()`, `file.name` (without its extension, as in Obsidian), `file.basename`,
 `file.path`, `file.folder`, `file.ext`, `link()`, `list()` and note properties,
 bare or as `note.<name>`, including accented names. Property values come from
 the raw YAML frontmatter. Links are compared by note name, so a `#` or `[` in a
@@ -1315,6 +1315,9 @@ line. Each is named on its own, also in
 | --- | --- | --- |
 | `text-patch` | `obsidian_text_patch_apply`, `obsidian_text_patch_recover` | The body |
 | `frontmatter-patch` | `obsidian_frontmatter_patch_apply`, `obsidian_frontmatter_patch_recover` | The properties |
+
+Without Obsidian, only an ordinary checkbox can be ticked: see
+[Ticking a task](governed-text-patch-p4.md#ticking-a-task).
 
 A text patch that also carries `frontmatterOperations` needs both families. With
 one of them only, its plan has `applyAllowed: false` and its apply is refused

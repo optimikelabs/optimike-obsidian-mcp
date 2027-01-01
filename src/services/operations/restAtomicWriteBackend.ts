@@ -27,6 +27,10 @@ export class RestAtomicWriteBackend implements AtomicWriteBackend {
     return this.rest.inspectAtomicFrontmatterFormat({ contractVersion: 1, yaml }, requestContextService.createRequestContext({ operation: "AtomicFrontmatterFormat" }));
   }
 
+  toggleTask(payload: { path: string; line: string; done: boolean; bindingFingerprint: string }): Promise<unknown> {
+    return this.rest.previewAtomicTaskToggle({ contractVersion: 1, ...payload }, requestContextService.createRequestContext({ operation: "AtomicTaskToggle" }));
+  }
+
   read(payload: AtomicWriteReadRequest): Promise<AtomicWriteReadResponse> {
     return this.rest.readAtomicWriteNote(
       payload,

@@ -18,6 +18,7 @@ configuration](../../docs/vault-instructions.md#read-instruction-files-from-loca
 - `POST /extensions/obsidian-atomic-write-bridge/notes/links` (read-only semantic observation)
 - `POST /extensions/obsidian-atomic-write-bridge/notes/links/resolve` (read-only: the note each of at most 200 link paths leads to)
 - `POST /extensions/obsidian-atomic-write-bridge/notes/inspect` (read-only vault-aware check of candidate Markdown)
+- `POST /extensions/obsidian-atomic-write-bridge/tasks/toggle-preview` (read-only: the lines a click on one checkbox gives, computed by the Tasks plugin when it is active)
 - `POST /extensions/obsidian-atomic-write-bridge/notes/cas`
 - `POST /extensions/obsidian-atomic-write-bridge/canvas/read`
 - `POST /extensions/obsidian-atomic-write-bridge/canvas/cas`

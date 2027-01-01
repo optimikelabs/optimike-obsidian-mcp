@@ -1,6 +1,7 @@
 import { z } from "zod/v3";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { assertWriteAllowed } from "../writePolicy.js";
+import { WRITE_SWITCH_MESSAGES, writeSwitchRefusal } from "../writeSwitchRefusals.js";
 import { asNoteNameMcpError } from "../noteNameMcp.js";
 import { NATIVE_MOVE_REFUSALS, nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
 import {
@@ -163,7 +164,12 @@ export class NativeNoteMoveOperationAdapter {
     if (row.status !== "planned") return this.status(reference);
     this.authorize("apply", row.path);
     // Refuse an unqualified Bridge before changing the durable operation state.
-    if (this.backend.bridgeStatus) await this.backend.bridgeStatus();
+    const bridge = await this.backend.bridgeStatus?.() as { nativeMove?: { enabled?: unknown } } | undefined;
+    if (bridge?.nativeMove?.enabled === false) {
+      // Another caller may have taken the plan during that read.
+      if (this.require(reference).status !== "planned") return this.status(reference);
+      throw writeSwitchRefusal("move_bridge_grant_disabled", WRITE_SWITCH_MESSAGES.move_bridge_grant_disabled);
+    }
     try { row = this.journal.transition(row.operationId, ["planned"], "applying"); }
     catch (error) {
       if (error instanceof ObsidianNoteReplaceConcurrencyError) return this.status(reference);

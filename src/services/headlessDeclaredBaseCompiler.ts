@@ -104,6 +104,19 @@ function compileFilter(value: unknown, at: string, budget: { nodes: number }, de
   };
 }
 
+/** Whether a filter compares `file.name` with a text that ends in `.md`, which no note name does. */
+export function comparesNameWithExtension(filter: DeclaredFilter): boolean {
+  if (filter.kind !== "expression") return filter.parts.some(comparesNameWithExtension);
+  const visit = (node: TargetExpression): boolean => {
+    const parts = node.kind === "binary" ? [node.left, node.right]
+      : node.kind === "unary" ? [node.operand]
+      : node.kind === "call" ? [...(node.receiver ? [node.receiver] : []), ...node.args] : [];
+    return (parts.some(part => part.kind === "reference" && part.key === "file.name") &&
+      parts.some(part => part.kind === "literal" && /\.md["']$/iu.test(part.token))) || parts.some(visit);
+  };
+  return visit(filter.expression);
+}
+
 function normalizeColumn(value: string): string {
   if (value === "file") return "file.file";
   return /^(?:file|note|formula)\./u.test(value) ? value : "note." + value;

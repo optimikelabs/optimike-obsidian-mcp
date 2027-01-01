@@ -60,6 +60,12 @@ const { VALIDATION_ERROR, CONFLICT, FORBIDDEN, TIMEOUT, SERVICE_UNAVAILABLE, INT
     .map(([code, sites]) => `${code} (${[...sites].join(", ")})`), [], "classify these reasons in src/services/refusalGuidance.ts");
   assert.deepEqual([...unresolved].filter((expression) => !relayed.has(expression)), [], "these reasons are not a closed set");
   assert.deepEqual([...SAFE_PUBLIC_REASON_CODES].filter((code) => !REFUSAL_CLASSES.has(code)), [], "classify these public reasons");
+  // A Base refusal says what is wrong, and never names a tool the client may not have.
+  for (const code of [...codes.keys()].filter((code) => code.startsWith("base_config_"))) {
+    const { message, details } = refuse("bases_config_patch_plan", VALIDATION_ERROR, { reasonCode: code }).error;
+    assert.equal(details.reasonCode, code);
+    assert.doesNotMatch(message, /could not be validated|\b(?:bases|obsidian|operon)_[a-z_]+/u, code);
+  }
 }
 
 // The scan reads every way a reason is written. One unclassified code each.
@@ -183,11 +189,37 @@ for (const [toolName, code, details, message, released] of [
     assert.ok(refusal, reasonCode);
     const payload = publicMcpToolErrorPayload(refusal, { operation: "obsidian_update_note", toolName: "obsidian_update_note", params: {} });
     assert.equal(payload.error.code, FORBIDDEN);
-    assert.match(payload.error.message, reasonCode === "write_requires_full_mode" ? /^Refused before any change\..*MCP_WRITE_MODE=full/u : /^This request is not authorized\.$/u);
+    if (!["write_mode_readonly", "write_requires_full_mode"].includes(reasonCode)) assert.equal(payload.error.message, "This request is not authorized.");
     assert.equal(payload.error.details.reasonCode, reasonCode);
     assert.deepEqual(guidanceOf(payload), [nextAction, false, false]);
     assert.doesNotMatch(JSON.stringify(payload), /PRIVATE/u);
   }
   config.mcpWriteMode = savedMode;
+}
+
+// 7. A server that forbids the write names its setting. The setup command is
+// quoted only when that command installed this server.
+{
+  const text = (reasonCode) => refuse("obsidian_text_patch_plan", FORBIDDEN, { reasonCode }).error.message;
+  const saved = process.env.MCP_BACKEND_PID_FILE;
+  const install = "npx -y optimike-obsidian-mcp@latest setup --writes on";
+  for (const [file, installed] of [
+    [undefined, false], ["/srv/other/backend.json", false],
+    ["C:\\Users\\a\\AppData\\Local\\optimike-obsidian-mcp\\install\\backend.json", true],
+    ["/home/a/.local/state/optimike-obsidian-mcp/install/backend.json", true],
+  ]) {
+    if (file === undefined) delete process.env.MCP_BACKEND_PID_FILE;
+    else process.env.MCP_BACKEND_PID_FILE = file;
+    const readonly = text("write_mode_readonly"), full = text("write_requires_full_mode");
+    assert.match(readonly, /MCP_WRITE_MODE is readonly.*Ask the person.*only they decide/u);
+    assert.equal(readonly.includes(install), installed, file);
+    assert.equal(readonly.includes("set MCP_WRITE_MODE to guarded"), !installed, file);
+    assert.match(full, /MCP_WRITE_MODE to be full/u);
+    // The installer never sets full: its command would not help.
+    assert.ok(!full.includes(install));
+    assert.equal(full.includes("restart it"), !installed, file);
+  }
+  if (saved === undefined) delete process.env.MCP_BACKEND_PID_FILE;
+  else process.env.MCP_BACKEND_PID_FILE = saved;
 }
 console.log("PASS: public refusals are classified and say what to do next");

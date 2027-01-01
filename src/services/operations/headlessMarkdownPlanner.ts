@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { READ_ONLY_FILE } from "../readOnlyFiles.js";
 import { PUBLICATION_SCOPE } from "./headlessPublicationScope.js";
 import { constants, existsSync, type BigIntStats } from "node:fs";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { lstat, open, readdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { JSON_SCHEMA, load } from "js-yaml";
@@ -14,6 +14,7 @@ import { nativeNotePath } from "../nativeNoteMoveContract.js";
 import { assertNoFoldedSibling } from "../noteNameMcp.js";
 import { createPolicyDigest, type NoteCreatePolicy } from "../noteCreateContract.js";
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
+import { hasTasksPluginMark, isTickedStatus, parseTaskItem, toggleWithoutPlugin, type TaskToggleResult } from "../taskLine.js";
 import type { AtomicWriteReadRequest, AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
 import { checkConfiguredHeadlessSyncWrite } from "../upstreamSyncEvidence.js";
 import { syncReceiptAdmitsSeal, type SealedSyncReceipt } from "../upstreamSyncReceipt.js";
@@ -188,12 +189,34 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       limits: { markdownOnly: true },
       noteCreate: { supported: true, enabled: false, bindingFingerprint: this.authority.binding },
       frontmatterFormat: { contractVersion: 1, supported: true },
+      taskToggle: { contractVersion: 1, supported: true },
     };
   }
 
   async inspectFrontmatterFormat(yaml: string) {
     parseMapping(yaml);
     return { ok: true, contractVersion: 1, bindingFingerprint: this.authority.binding, canonicalYaml: yaml, warnings: [] };
+  }
+
+  /** Without Obsidian, only `[ ]` and `[x]`, on a line the Tasks plugin has no part in. */
+  async toggleTask({ line, done, bindingFingerprint }: { line: string; done: boolean; bindingFingerprint: string }) {
+    this.assertVault();
+    const answer = (result: TaskToggleResult) => ({ ok: true, contractVersion: 1, bindingFingerprint, ...result });
+    const status = parseTaskItem(line)?.status ?? "";
+    if (hasTasksPluginMark(line) || (status !== " " && !isTickedStatus(status)) || await this.tasksPluginEnabled()) {
+      return answer({ refusal: "task_requires_obsidian" });
+    }
+    return answer(toggleWithoutPlugin(line, done));
+  }
+
+  /** A copy without this file says nothing about plugins: the marks of the line decide. An unreadable one counts as enabled. */
+  private async tasksPluginEnabled(): Promise<boolean> {
+    try {
+      const enabled: unknown = JSON.parse(await readFile(path.join(this.authority.root, ".obsidian", "community-plugins.json"), "utf8"));
+      return !Array.isArray(enabled) || enabled.includes("obsidian-tasks-plugin");
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code !== "ENOENT";
+    }
   }
 
   async read({ path: relative }: AtomicWriteReadRequest) {

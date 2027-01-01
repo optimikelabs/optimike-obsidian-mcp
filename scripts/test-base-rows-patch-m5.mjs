@@ -34,6 +34,8 @@ const { BaseRowSelectionReader } = await import(
 const { BaseRowsPatchRuntime, BASE_ROWS_PREFIX } = await import(
   "../dist/services/baseRowsPatchRuntime.js"
 );
+const { writeSwitchRefusal } = await import("../dist/services/writeSwitchRefusals.js");
+const { publicMcpToolErrorPayload } = await import("../dist/utils/internal/errorHandler.js");
 const { registerBaseRowsPatchTools } = await import(
   "../dist/mcp-server/tools/baseRowsPatchTools/index.js"
 );
@@ -320,6 +322,19 @@ try {
         (error) => error.details.mutationMayHaveApplied === expected && Boolean(error.details.reasonCode ?? error.details.reason),
       );
     }
+    // The switch is turned off just after that: its text must not deny the change either.
+    const notes = {
+      findPlanByIdempotencyKey: () => undefined,
+      readForProjection: async () => ({ content: "---\nstatut: open\nowner: Ana\n---\n", sha256: "a".repeat(64), datePreparation: { kind: "date-manager-before-plan" } }),
+      plan: async () => { throw writeSwitchRefusal("note_writes_disabled"); },
+    };
+    const refused = await new BaseRowsPatchRuntime(notes, f.selection).plan(input).catch((error) => error);
+    const options = { operation: "bases_rows_patch_plan", toolName: "bases_rows_patch_plan", params: {} };
+    const { message, details } = publicMcpToolErrorPayload(refused, options).error;
+    assert.deepEqual([details.reasonCode, details.mutationMayHaveApplied], ["note_writes_disabled", true]);
+    assert.match(message, /may already have changed.*“Allow note edits”/u);
+    assert.doesNotMatch(message, /Nothing was changed/u);
+    assert.match(publicMcpToolErrorPayload(writeSwitchRefusal("note_writes_disabled"), options).error.message, /Nothing was changed/u);
     f.notes.close();
     cases++;
   }

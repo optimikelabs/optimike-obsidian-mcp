@@ -16,6 +16,9 @@ const required = [
   "prepend_body",
   "replace_literal",
   "replace_all",
+  "complete_task",
+  "tasks_plugin_required",
+  "operon_task_refused",
   "obsidian.note.replace",
   "Atomic Write",
   "obsidian_update_note",
@@ -100,7 +103,7 @@ for (const token of [
 const routing = await readFile("src/mcp-server/resources/toolRoutingResource.ts", "utf8");
 assert.match(routing, /obsidian_text_patch_plan/u);
 assert.match(routing, /body/u);
-assert.match(routing, /task lines/u);
+assert.match(routing, /complete_task[\s\S]*operon_transition_task/u);
 
 for (const index of ["docs/README.md", "docs/README.fr.md"]) {
   const content = await readFile(index, "utf8");

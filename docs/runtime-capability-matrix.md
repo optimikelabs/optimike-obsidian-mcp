@@ -154,7 +154,8 @@ presence does not open writes. `obsidian_note_replace_plan`,
 frontmatter, the default-off Bridge write gate, backend identity, and atomic
 SHA-256 CAS. `obsidian_text_patch_plan/apply/status/recover` projects bounded
 append, prepend and literal body changes onto that same durable authority; it
-adds no journal and refuses frontmatter, task lines, regex and ambiguous paths.
+adds no journal and refuses frontmatter, regex and ambiguous paths. On a task line it only ticks or unticks an ordinary
+checkbox (`complete_task`).
 `obsidian_list_pending_operations` is registered on the same live boundary but
 is read-only in every profile and write mode. It inventories only the journals
 owned by that process and performs no backend call or journal transition.

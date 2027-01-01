@@ -33,7 +33,7 @@ export const TOOL_SEARCH_HINTS: Readonly<Record<string, string>> = {
 
   // Notes: governed writes.
   obsidian_note_create_plan: "add new, write first version",
-  obsidian_text_patch_plan: "edit: replace, append, prepend paragraph, line",
+  obsidian_text_patch_plan: "edit: replace, append, prepend paragraph, line; tick checkbox, mark task done",
   obsidian_note_replace_plan: "rewrite everything: new full version",
   obsidian_frontmatter_patch_plan: "change, set, remove property value",
   obsidian_note_move_plan: "rename, relocate, another folder, batch",

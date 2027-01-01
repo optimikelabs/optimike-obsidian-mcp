@@ -9,7 +9,7 @@ const taskParserModule = await import(
   process.env.TASK_PARSER_MODULE ??
     "../dist/mcp-server/tools/tasksShared/TaskParser.js",
 );
-const { compileTextPatch } = compilerModule;
+const { compileTextPatch, compileTextPatchWithTasks } = compilerModule;
 const { parseTasks } = taskParserModule;
 
 function reason(operation) {
@@ -514,4 +514,115 @@ const failures = [
 ];
 for (const [expected, operation] of failures) assert.equal(reason(operation), expected);
 
-console.log("PASS: P4 text compiler patches only governed Markdown bodies, preserves frontmatter/EOL, and fails closed.");
+// Ticking a task: the compiler finds the line and puts back what the vault answers.
+const tickSelf = async ({ line, done }) => [line.replace(/\[.\]/u, done ? "[x]" : "[ ]")];
+const tick = (content, operations, toggle = tickSelf) =>
+  compileTextPatchWithTasks(content, [operations].flat().map((operation) => ({ op: "complete_task", ...operation })), "Notes/Tasks.md", toggle);
+async function tickRefusal(...args) {
+  const error = await tick(...args).then(() => assert.fail("Expected the task to be refused."), (caught) => caught);
+  return { reason: error?.details?.reason ?? error?.message, details: error?.details };
+}
+
+for (const eol of ["\n", "\r\n"]) {
+  const note = ["---", "création: 2026-01-01", "---", "# Shopping", "> 1. [ ] Buy *bread* [[Bakery]] #home  ", "- Then", "\t- [ ] Buy milk", "End", ""].join(eol);
+  for (const text of ["Buy *bread* [[Bakery]]", "1. [ ] Buy *bread* [[Bakery]] #home", "bread"]) {
+    const ticked = await tick(note, { text });
+    assert.equal(ticked.nextContent, note.replace("1. [ ]", "1. [x]"), `only the box of the named task changes: ${text}`);
+    assert.deepEqual(ticked.taskChanges.map(({ line, after }) => [line, after.length]), [[5, 1]]);
+  }
+  // Recurrence gives two lines, a deleted task gives none: the line ends of the note are kept.
+  const twoLines = await tick(note, { text: "Buy milk" }, async () => ["\t- [ ] Buy milk 2", "\t- [x] Buy milk"]);
+  assert.equal(twoLines.nextContent, note.replace("\t- [ ] Buy milk", `\t- [ ] Buy milk 2${eol}\t- [x] Buy milk`));
+  const deleted = await tick(note, { text: "Buy milk" }, async () => []);
+  assert.equal(deleted.nextContent, note.replace(`\t- [ ] Buy milk${eol}`, ""));
+}
+
+const twins = "- [ ] Call Ana\n## Monday\n- [ ] Call Ana 📅 2026-01-02\n- [x] Call Ana\n### Tuesday ##\n- [ ] Call Ana #work\n- [ ] Call Ana back\n";
+const ambiguous = await tickRefusal(twins, { text: "Call Ana" });
+assert.equal(ambiguous.reason, "task_ambiguous");
+assert.deepEqual(ambiguous.details.taskCandidates, [
+  { line: 1, heading: null, ticked: false },
+  { line: 3, heading: "Monday", ticked: false },
+  { line: 6, heading: "Tuesday", ticked: false },
+], "a done occurrence and a longer text are not candidates");
+assert.equal((await tick(twins, { text: "Call Ana", line: 6 })).nextContent, twins.replace("[ ] Call Ana #work", "[x] Call Ana #work"));
+assert.equal((await tick(twins, { text: "Call Ana", done: false })).nextContent, twins.replace("[x]", "[ ]"), "the only ticked one is meant");
+assert.equal((await tickRefusal(twins, { text: "Call Ana", line: 2 })).reason, "task_not_found");
+
+// `line` and `text` name the note as it was read, whatever the operations before.
+const several = await compileTextPatchWithTasks(twins, [
+  { op: "prepend_body", text: "Intro\n\n" },
+  { op: "complete_task", text: "Call Ana", line: 3 },
+  { op: "replace_literal", search: "## Monday", replacement: "## Lundi\nmatin" },
+  { op: "complete_task", text: "Call Ana", line: 6 },
+], "Notes/Tasks.md", async (request) => ["- [ ] Next", ...await tickSelf(request)]);
+assert.equal(several.nextContent, "Intro\n\n" + twins.replace("## Monday", "## Lundi\nmatin")
+  .replace("- [ ] Call Ana 📅", "- [ ] Next\n- [x] Call Ana 📅").replace("- [ ] Call Ana #work", "- [ ] Next\n- [x] Call Ana #work"));
+
+// Where Obsidian shows no checkbox, nothing is ticked, and a hidden twin never stands for the one that is shown.
+const long = "# Long\n\n" + "word ".repeat(4000) + "\n\n";
+for (const [before, after] of [
+  ["```\n", "\n```"], ["~~~~\n```\n", "\n~~~~"], ["> ```\n> ", "\n> ```"], ["- item\n  ```\n  ", "\n  ```"],
+  [`\`\`\`\n${long}`, "\n```"],
+  ["%%\n", "\n%%"], ["%%\n\n", ""], ["note %%\n", "\n%%"], ["$$\n", "\n$$"],
+  ["<!--\n\n", "\n-->"], ["<pre>\n\n", "\n\n</pre>"], ["<div>\n", "\n</div>"],
+  ["Text\n\n    ", ""], ["\t", ""], ["- item\n\nText\n\n\t", ""],
+  // Too far right for a list: Obsidian shows it as the rest of the line above.
+  ["- item\n\t\t", ""], ["- `item`\n      ", ""], ["> - item\n> \t\t", ""], ["Text\n    ", ""],
+]) for (const eol of ["\n", "\r\n"]) {
+  const note = `${before}- [ ] Sample${after}\n`.replaceAll("\n", eol);
+  assert.equal((await tickRefusal(note, { text: "Sample" })).reason, "task_not_shown", JSON.stringify(note));
+  await tick(`- [x] Sample${eol}${eol}Text${eol}${eol}${note}`, { text: "Sample" }, async ({ line }) => {
+    assert.equal(line, "- [x] Sample", JSON.stringify(note));
+    return [line];
+  });
+}
+assert.equal((await tickRefusal("Text\n2. [ ] Sample\n", { text: "Sample" })).reason, "task_not_shown", "only a list that starts at 1 can follow a text line");
+assert.equal((await tickRefusal("Text\n2. more\n3. [ ] Sample\n", { text: "Sample" })).reason, "task_not_shown", "nor can the numbers after it");
+assert.ok((await tick("1. [ ] a\n- [ ] b\n2. [ ] Sample\n", { text: "Sample" })).nextContent.endsWith("2. [x] Sample\n"));
+// A long list has nothing to hide, or only near its code: parsing it whole would block the server for many seconds.
+for (const [name, list] of [
+  ["numbered", "1. [ ] Numbered task\n".repeat(25_000)],
+  ["tab-indented", "- [ ] Task\n\t- [ ] Subtask\n\t\t- [ ] Detail\n".repeat(12_000)],
+  ["one inline code", "- [ ] Task\n".repeat(45_000) + "- [ ] `code`\n"],
+]) {
+  const started = performance.now();
+  assert.ok((await tick(list + "2. [ ] Sample\n", { text: "Sample" })).nextContent.endsWith("2. [x] Sample\n"));
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 4_000, `a 500 KB list (${name}) took ${Math.round(elapsed)} ms`);
+}
+// Reading the lines alone decides these: a list under a text line or a rule, under a wide marker, or two levels too deep.
+for (const before of ["Text\n\t", "* * *\n\t", "100. item\n\t", "- item\n\n\t\t\t"]) {
+  const note = `${before}- [ ] Sample\n`;
+  assert.equal((await tickRefusal(note, { text: "Sample" })).reason, "task_not_shown", JSON.stringify(note));
+}
+// These look alike, and are real tasks.
+for (const before of [
+  "```code```\n\n", "````\n```\n````\n", "> > ```\n> > x\n> ", "`$$` and `<!--`\n", "<!-- a -->\n", "<details>\n\n",
+  "%% a %%\n", "100%% sure\n\n5%% x\n\n", "costs $$\n\n", `\`\`\`\n${long}\`\`\`\n`,
+  "- item\n\t", "- item\n    ", "- item\n\n    ", "- a\n\t- b\n\n\t\t", "1. item\n\n   ",
+]) {
+  const note = `${before}- [ ] Sample %%aside%%\nEnd\n`;
+  assert.equal((await tick(note, { text: "Sample" })).nextContent, note.replace("- [ ] Sample", "- [x] Sample"), JSON.stringify(note));
+}
+
+// Operon owns its tasks, in both of its formats, and the vault is not even asked.
+const neverAsked = async () => assert.fail("an Operon task must be refused before the vault is asked");
+for (const [note, text] of [
+  ["- [ ] Ship it {{operonId:: 01ABC}} {{status:: todo}}\n", "Ship it"],
+  ["- [x] Ship it 🔁 every day {{myId:: 01ABC}}\n", "Ship it"],
+  ["---\noperonId: 01ABC\nstatus: todo\n---\nBody\n", "Ship it"],
+]) {
+  for (const done of [true, false]) {
+    assert.equal((await tickRefusal(note, { text, done }, neverAsked)).reason, "operon_task_refused", note);
+  }
+}
+
+// What the plugin answers goes into the note only as task lines.
+for (const lines of [["not a task"], ["- [x] a\n- [x] b"], ["- [x] a", "- [x] b", "- [x] c"]]) {
+  assert.equal((await tickRefusal("- [ ] a\n", { text: "a" }, async () => lines)).reason, "tasks_plugin_unusable");
+}
+assert.equal(reason(() => compileTextPatch("- [ ] a\n", [{ op: "complete_task", text: "a" }])), "task_requires_obsidian");
+assert.equal((await tickRefusal("- [ ] a\n", { text: "a\nb" })).reason, "task_text_invalid");
+
+console.log("PASS: P4 text compiler patches only governed Markdown bodies, preserves frontmatter/EOL, ticks one named task, and fails closed.");

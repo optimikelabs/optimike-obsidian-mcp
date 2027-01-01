@@ -22,15 +22,57 @@ before hash and private content, and returns only an opaque receipt.
 - `prepend_body`: prepend non-empty literal text to the Markdown body;
 - `replace_literal`: replace one exact literal occurrence by default;
 - `replace_literal` with `occurrence: all` requires the explicit sealed
-  `intent: replace_all`.
+  `intent: replace_all`;
+- `complete_task`: tick one checkbox, or untick it with `done: false`. See
+  [Ticking a task](#ticking-a-task).
 
 Operations are ordered and bounded. Regex, active-file targets, file creation,
 non-Markdown resources, malformed frontmatter and ambiguous default literal
 matches fail before a child plan is created. A body patch
 does not change a byte of the frontmatter; what an active date plugin will rewrite is
 named in [`frontmatterChanges`](governed-frontmatter-p1.md#when-something-else-must-change).
-Real Markdown task lines are protected, while task examples inside fenced code
+Real Markdown task lines are protected from every other operation, while task examples inside fenced code
 blocks remain ordinary body text.
+
+## Ticking a task
+
+`complete_task` names the task by its words, as in the note:
+
+```json
+{ "op": "complete_task", "text": "Water the plants" }
+```
+
+The plan returns `taskChanges`: the task line, and the lines that replace it.
+Nothing is written before `apply`, and a note changed since the plan is refused.
+
+| Task | Result |
+| --- | --- |
+| Ordinary checkbox, Tasks plugin not active | Obsidian's own click: `[ ]` becomes `[x]`, and no other character changes |
+| Tasks plugin active | The plugin computes the line, with the settings of the person: next occurrence, done date, action on completion, custom statuses, emoji or Dataview format |
+| Fields that only the Tasks plugin acts on (`🔁`, `📅 2026-01-31`, `⏫`, `[repeat:: …]`…), plugin not active | Refused: `tasks_plugin_required` |
+| Operon task, in a line or in a note of its own | Refused: `operon_task_refused`. Use `operon_transition_task` |
+| Checkbox in a code block, in a comment (`%%…%%` or HTML), in a formula (`$$`), in an HTML block, indented like code, or indented too far to be a list item | Refused: `task_not_shown`. Obsidian shows no checkbox there |
+
+- Bulleted and numbered lists, sub-tasks, quotes and callouts are supported. A
+  parent and its sub-tasks are independent, as in Obsidian.
+- One difference with a click: in a callout, in Live Preview, a click ticks a
+  recurring task without creating the next occurrence. This operation creates
+  it, as do Reading view and the command `Tasks: Toggle task done`.
+- An indented sub-task is a real task. After an empty line, four or more columns
+  beyond the text of its parent read as code: that is refused, not guessed.
+- With a custom status such as `[/]` or `[-]`, a click may lead to another
+  status first. The operation clicks until the task is done, or not done with
+  `done: false`. If the statuses never lead there, `task_never_done` is returned.
+- The text may be the whole line, or the words without fields, dates and final
+  tags. When several tasks still to change have it, `task_ambiguous` gives the
+  line, section title and state of each one in `taskCandidates`. Pass `line` to
+  choose. `line` is the line in the note as it was read.
+- The done date is that of the plan.
+- With Obsidian, this needs an Atomic Write Bridge that has the route
+  `/tasks/toggle-preview`. An older one gives `task_toggle_bridge_upgrade_required`.
+- Without Obsidian, only `[ ]` and `[x]` are changed, on a line without Tasks
+  fields, in a vault that does not list that plugin in
+  `.obsidian/community-plugins.json`. Otherwise: `task_requires_obsidian`.
 
 ## Text representation and task protection
 

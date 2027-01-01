@@ -29,7 +29,8 @@ surface complète et d’administration explicite. Voir
 | --------------------------------------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------- |
 | Lire, lister, rechercher, recherche sémantique                              | Profil `standard`                               | Petite surface généraliste avec routage canonique lecture/écriture.     |
 | Workflows Operon ou Markdown Tasks                                          | Profil `tasks`                                  | Contrat Operon complet + outils Markdown compatibles Tasks.             |
-| Authoring Bases, tags ou Canvas                                             | Profil `authoring`                              | Ajoute les surfaces d’authoring sans toute l’administration.            |
+| Filtres, tris, colonnes ou vues d’une Base existante | Profil `standard` | La famille gouvernée `bases_config_patch_*` est dans le profil par défaut. |
+| Nouvelles Bases, lignes de Base, tags ou Canvas                             | Profil `authoring`                              | Ajoute les surfaces d’authoring sans toute l’administration.            |
 | Lire un document explicitement configuré hors du coffre                     | `full` + outils external-roots                  | Les racines externes sont spécialisées et default-deny.                 |
 | Diagnostiquer un move externe planifié sans casser les liens ÉLYSIA         | `full` en stdio local                           | Inventaire, plan durable et reçu redacted ; mutation désactivée.        |
 | Comportement Obsidian complet, commandes, active file, Bases via plugin     | `live` ou `hybrid` avec Obsidian Desktop ouvert | Seul runtime avec sémantique Desktop/plugin.                            |
@@ -99,6 +100,7 @@ interchangeables. Appliquer cette priorité :
 | Similarité sémantique                              | `smart_semantic_search`                                   | C’est le seul nom enseigné aux nouveaux agents et exposé dans les profils modernes.                                            |
 | Lecture de tâches gérées par Operon                | `operon_list_tasks`, `operon_query_tasks`                 | `list_all_tasks` et `query_tasks` inspectent le Markdown compatible Obsidian Tasks.                                            |
 | Remplacement complet d’une note Markdown existante | `obsidian_read_note`, puis `obsidian_note_replace_plan` avec le `sha256` lu dans `expectedBeforeSha256`, puis apply/status/recover | L’overwrite de `obsidian_update_note` ne fournit ni reçu durable ni récupération du plan exact. |
+| Cocher ou décocher une case ordinaire | `obsidian_text_patch_plan` avec `complete_task` | Une tâche Operon passe par `operon_transition_task`. |
 | Append, prepend ou remplacement littéral du corps  | `obsidian_text_patch_plan`, puis son cycle associé        | L’update/search-replace direct reste un fallback de compatibilité ou création sans reçu durable.                               |
 | Set/delete du Frontmatter de premier niveau        | `obsidian_frontmatter_patch_plan`, puis son cycle associé | `obsidian_manage_frontmatter` reste utile pour la lecture, la compatibilité ou quand la projection gouvernée live est absente. |
 | Set/delete d’une formule Base nommée               | `bases_formula_patch_plan`, puis son cycle associé        | `bases_upsert_config` reste une voie whole-config de compatibilité.                                                            |

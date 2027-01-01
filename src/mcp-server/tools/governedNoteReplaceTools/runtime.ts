@@ -43,6 +43,7 @@ import { operationDigest } from "../../../services/operations/contract.js";
 import { compileFrontmatterPatch, nativeFrontmatterPatchKeys, type FrontmatterPatchOperation } from "../../../services/frontmatterPatchCompiler.js";
 import { DatePreparationPlanFailure, frontmatterEnvelope, frontmatterLoss, frontmatterValuesChange, inspectNativeFrontmatter, pluginWrittenForms, withFrontmatter } from "../../../services/obsidianFrontmatterFormat.js";
 import { DatePreparationFileStatSchema, dateMatchesFileTime, type DatePreparationCheck } from "../../../services/datePreparationProvenance.js";
+import { requestTaskToggle } from "../../../services/taskToggleBackend.js";
 import { assertVisibleVaultWritePath } from "../../../services/hiddenVaultPath.js";
 import { z } from "zod/v3";
 import { config } from "../../../config/index.js";
@@ -67,6 +68,7 @@ import {
   type PendingOperationRowsPage,
   startExecutionLeaseHeartbeat,
 } from "../../../services/operations/obsidianNoteReplaceJournal.js";
+import { writeSwitchRefusal } from "../../../services/writeSwitchRefusals.js";
 import { RestAtomicWriteBackend } from "../../../services/operations/restAtomicWriteBackend.js";
 import {
   AdministrativeClosureService,
@@ -486,6 +488,10 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     return this.delegate.inspectFrontmatterFormat(yaml);
   }
 
+  toggleTask(payload: Parameters<NonNullable<AtomicWriteBackend["toggleTask"]>>[0]) {
+    return requestTaskToggle(this.delegate, payload);
+  }
+
   async read(payload: Parameters<AtomicWriteBackend["read"]>[0]) {
     const result = await measureGovernedPhase("noteRead", () => this.delegate.read(payload));
     const context = this.callContext.getStore();
@@ -594,6 +600,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
       ...(protection.createdPropertyNames.length || !status.datePreparation?.supported ? [] : config.mcpProtectedFrontmatterKeys.filter(key => /^(création|creation|created)$/iu.test(key)))])];
     const fm = parseFrontmatter(source.content);
     if (!created.some(key => entriesForKey(fm, normalizeKey(key)).length === 0)) return source;
+    if (!status.backend.writeEnabled) throw writeSwitchRefusal("note_writes_disabled");
     const bridgeUpgradeRequired = () => new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
       "La note n'a pas encore de date de création et ce Bridge ne fournit pas la preuve nécessaire pour la vérifier. Mettez à jour Atomic Write Bridge (0.9.2 ou plus récent) ; rien n'a été modifié.",
       { reasonCode: "date_preparation_bridge_upgrade_required", mutationMayHaveApplied: false });
@@ -617,7 +624,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     // The editor invoked by native dating can silently remove the BOM.
     if (source.content.startsWith("\uFEFF")) throw fail();
     const offset = status.settlement?.modifiedTimeFrontmatter.utcOffsetMinutes;
-    if (!status.backend.writeEnabled || !this.delegate.prepareDate || protection.unsupportedIntegrations.length || !protection.createdPropertyNames.length ||
+    if (!this.delegate.prepareDate || protection.unsupportedIntegrations.length || !protection.createdPropertyNames.length ||
         !Number.isInteger(offset) || Math.abs(offset!) > 840) throw fail();
     // An added creation date is accepted only as the exact file creation time
     // observed by the Bridge. Without that proof the result could never be
@@ -1147,6 +1154,11 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
 
   inspectFrontmatter(content: string, bindingFingerprint: string) {
     return inspectNativeFrontmatter(this.backend, content, bindingFingerprint);
+  }
+
+  /** The lines a click on this task gives. Computes only; the caller seals them in a plan. */
+  toggleTask(path: string, request: { line: string; done: boolean }, bindingFingerprint: string): Promise<string[]> {
+    return this.backend.toggleTask({ path, ...request, bindingFingerprint });
   }
 
   async renderFrontmatterEntries(content: string, operations: FrontmatterPatchOperation[], bindingFingerprint: string) {

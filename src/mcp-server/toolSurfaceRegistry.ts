@@ -13,6 +13,7 @@ export const TOOL_GROUP_IDS = [
   "assets.governed",
   "admin",
   "bases.compat",
+  "bases.config",
   "bases.direct",
   "bases.governed",
   "bases.read",
@@ -539,7 +540,7 @@ export const TOOL_SURFACE_REGISTRY: readonly ToolSurfaceEntry[] = [
     "base-formula-patch",
   ),
   ...governedFamily("bases_create", "bases.governed", "base-create"),
-  ...governedFamily("bases_config_patch", "bases.governed", "base-config-patch"),
+  ...governedFamily("bases_config_patch", "bases.config", "base-config-patch"),
 
   defineTool(
     "obsidian_manage_canvas",
