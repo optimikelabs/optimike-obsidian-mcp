@@ -13,6 +13,7 @@ mcp-server/tools/tasksShared/logic.ts
 mcp-server/transports/httpObservability.ts
 runtime/localBackend.ts
 services/assets/assetPolicyDiscovery.ts
+services/bridgeUpdates.ts
 services/deniedFolders.ts
 services/deniedFoldersRest.ts
 services/externalReferences/backendVaultAdapter.ts

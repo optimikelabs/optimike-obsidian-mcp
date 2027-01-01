@@ -11,6 +11,7 @@ import {
 } from "../mcp-server/toolProfiles.js";
 import { getToolSurfaceEntry } from "../mcp-server/toolSurfaceRegistry.js";
 import { supportsNoteBomBridgeVersion } from "./atomicBridgeVersion.js";
+import { bridgeUpdates, type BridgeUpdates } from "./bridgeUpdates.js";
 import { effectiveAtomicWriteDateProtection } from "./operations/obsidianNoteReplaceOperationAdapter.js";
 import type {
   ToolRegistrationMode,
@@ -190,6 +191,8 @@ export interface CapabilityManifest {
     cancelled: number;
   };
   capabilities: readonly CapabilityManifestEntry[];
+  /** Present only when Obsidian runs a Bridge older than the one delivered with this server. */
+  bridgeUpdates?: BridgeUpdates;
   /**
    * Opt-in apply confirmation of the serving process (behind the stdio proxy:
    * the shared backend). Present only with MCP_PROTOCOL_MODE=dual, so legacy
@@ -1772,7 +1775,14 @@ export async function collectCapabilityManifest(options: {
           options.headlessMarkdownPublicationFamilies?.includes(getToolSurfaceEntry(name)?.family ?? "") === true))),
   );
   const admission = httpAdmissionController.getSnapshot();
-  return projectCapabilityManifest({
+  const pluginVersion = (observed: NormalizedProbe<{ plugin?: unknown }>) =>
+    observed.state === "ready" ? record(observed.value.plugin).version : undefined;
+  const updates = bridgeUpdates({
+    "obsidian-atomic-write-bridge": pluginVersion(atomicWrite),
+    "obsidian-bases-bridge": pluginVersion(baseAtomicWrite),
+    "optimike-operon-bridge": operon.state === "ready" ? record(record(operon.value.live).bridge).version : undefined,
+  });
+  const manifest = projectCapabilityManifest({
     profile: options.profile,
     registrationMode: options.registrationMode,
     profileToolNames,
@@ -1807,4 +1817,5 @@ export async function collectCapabilityManifest(options: {
       cancelled: admission.cancelled,
     },
   });
+  return updates ? { ...manifest, bridgeUpdates: updates } : manifest;
 }

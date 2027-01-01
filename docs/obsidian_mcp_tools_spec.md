@@ -447,7 +447,9 @@ properties, plugin-specific filters, or exact UI view semantics.
   and write-policy status plus the versioned `capabilityManifest` doctor. The
   manifest separates discoverability, backend availability, and authorization
   with closed reason/next-action codes, including exact Operon mutation
-  projections. It returns bounded modes, booleans, versions and counts only;
+  projections. When Obsidian runs a Bridge older than the one delivered with
+  this server, `bridgeUpdates` names it, gives both versions and says what to
+  do. It returns bounded modes, booleans, versions and counts only;
   never physical paths, URLs, secrets, raw configuration, binding fingerprints,
   backend errors, or local content. See
   [Runtime Capability Doctor](capability-doctor.md).
