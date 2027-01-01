@@ -12,7 +12,7 @@ This does not touch Obsidian's own history (Ctrl+Z) or File Recovery.
 | `obsidian_undo_plan` | Shows what the undo would do, step by step. Writes nothing. Takes the `planRef` of the change, or a `changeRef` from the list. |
 | `obsidian_undo_apply` | Carries out the previewed undo. If it stops or the reply is lost, call it again with the same arguments: finished steps are never repeated. |
 
-The preview lists in `affectedPaths` every note the undo moves or writes, and every file that links to a note that goes back, because Obsidian will repair those links. The rules of your vault and the closed folders apply to all of them.
+The preview lists in `affectedPaths` every note the undo moves or writes, and every file that links to a note that goes back, or by a short link to another note of the same name, because Obsidian will repair those links. The rules of your vault and the closed folders apply to all of them.
 
 A preview stays valid for 24 hours. Every step goes through the same governed operations as an ordinary write, with the same checks and the same receipts.
 

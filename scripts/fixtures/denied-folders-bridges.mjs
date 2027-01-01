@@ -103,7 +103,7 @@ export function createNoteServices(vault, index, binding, wrote) {
       subpath: link.subpath, anchor: link.subpathValidation.status === "valid" ? `valid:${link.subpathValidation.type}` : link.subpathValidation.status })) };
   }
   const absent = async (file) => !existsSync(at(file));
-  const move = new NativeNoteMoveService({ binding: () => binding, enabled: () => true, preference: () => true, clock: () => ({ epoch: "fixture", resolved }), absent, note,
+  const move = new NativeNoteMoveService({ binding: () => binding, enabled: () => true, preference: () => true, clock: () => ({ epoch: "fixture", resolved }), attracted: () => [], absent, note,
     missingFolders: (file) => file.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/")).filter((folder) => !existsSync(at(folder))),
     assertSettled: () => {},
     async rename({ sourcePath, destinationPath, notes }) {

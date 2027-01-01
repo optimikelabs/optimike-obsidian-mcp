@@ -15,7 +15,7 @@ test("M3 stale-generation conflict acknowledges the request, not the new host bi
     enabled: () => true,
     preference: () => true,
     clock: () => ({ epoch: "new", resolved: 0 }),
-    absent: async () => { reads++; return true; },
+    attracted: () => [], absent: async () => { reads++; return true; },
     missingFolders: () => [], assertSettled: () => {},
     note: async () => { reads++; throw new Error("stale request must not read a note"); },
     rename: async () => { writes++; throw new Error("stale request must not dispatch"); },

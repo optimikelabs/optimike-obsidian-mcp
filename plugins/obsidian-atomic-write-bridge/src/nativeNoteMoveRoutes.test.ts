@@ -12,7 +12,7 @@ class TFile { stat = { mtime: 1 }; constructor(public path: string) {} }
 class TFolder { constructor(public path: string) {} }
 
 /** The real routes over `A.md` and the Canvas that shows it, on disk; Obsidian is faked. */
-async function bridge() {
+async function bridge(notes: Record<string, { text?: string; links?: string[]; to?: Record<string, string> }> = {}) {
   const bundle = await build({ entryPoints: [fileURLToPath(new URL("./nativeNoteMoveRoutes.ts", import.meta.url))], bundle: true, format: "cjs",
     platform: "node", target: "node22", external: ["obsidian"], write: false, logLevel: "silent" });
   const loaded = { exports: {} as any }, load = createRequire(import.meta.url);
@@ -22,17 +22,22 @@ async function bridge() {
   const entries = new Map<string, TFile | TFolder>([["A.md", new TFile("A.md")], ["Board.canvas", new TFile("Board.canvas")]]);
   writeFileSync(at("A.md"), "a\n");
   writeFileSync(at("Board.canvas"), JSON.stringify({ nodes: [{ id: "1", type: "file", file: "A.md" }], edges: [] }));
+  for (const [name, { text }] of Object.entries(notes)) { mkdirSync(path.dirname(at(name)), { recursive: true }); writeFileSync(at(name), text ?? "x\n"); entries.set(name, new TFile(name)); }
+  const refs = (name: string) => (notes[name]?.links ?? []).map((link) => ({ link, original: `[[${link}]]` }));
+  const leads = (link: string, name: string) => notes[name]?.to?.[link] ?? null;
   const card = (): string => JSON.parse(readFileSync(at("Board.canvas"), "utf8")).nodes[0].file;
-  const obsidian = { leaves: [] as unknown[], updatesCards: true, renames: true };
+  const obsidian = { leaves: [] as unknown[], updatesCards: true, renames: true, updatesLinks: true };
   let resolved = () => {};
   const app = {
     vault: {
       adapter: { getBasePath: () => root, exists: async (name: string) => existsSync(at(name)), rmdir: async (name: string) => { rmdirSync(at(name)); entries.delete(name); } },
-      getConfig: () => true, getAbstractFileByPath: (name: string) => entries.get(name) ?? null, read: async (file: TFile) => readFileSync(at(file.path), "utf8"),
+      getConfig: () => obsidian.updatesLinks, getAbstractFileByPath: (name: string) => entries.get(name) ?? null,
+      getMarkdownFiles: () => [...entries.values()].filter((entry) => entry instanceof TFile && entry.path.endsWith(".md")), read: async (file: TFile) => readFileSync(at(file.path), "utf8"),
       createFolder: async (name: string) => { mkdirSync(at(name)); entries.set(name, new TFolder(name)); },
     },
-    metadataCache: { on: (_: string, done: () => void) => { resolved = done; return {}; }, getFileCache: () => ({}), getFirstLinkpathDest: () => null,
-      unresolvedLinks: {}, get resolvedLinks() { return { "Board.canvas": { [card()]: 1 } }; } },
+    metadataCache: { on: (_: string, done: () => void) => { resolved = done; return {}; }, getFileCache: (file: TFile) => file.path.endsWith(".md") ? { links: refs(file.path) } : {},
+      getFirstLinkpathDest: (link: string, name: string) => entries.get(leads(link, name) ?? "") ?? null, iterateRefsForFile: (file: TFile, visit: (ref: unknown) => void) => refs(file.path).forEach(visit),
+      unresolvedLinks: {}, get resolvedLinks() { return { "Board.canvas": { [card()]: 1 }, ...Object.fromEntries(Object.entries(notes).map(([name, { to }]) => [name, Object.fromEntries(Object.values(to ?? {}).map((target) => [target, 1]))])) }; } },
     workspace: { iterateAllLeaves: (visit: (leaf: unknown) => void) => obsidian.leaves.forEach(visit) },
     fileManager: { renameFile: async (file: TFile, next: string) => {
       if (!obsidian.renames) throw new Error("EPERM");
@@ -49,7 +54,7 @@ async function bridge() {
     await handlers.get(route)!({ body: { contractVersion: 1, ...body } }, { status: () => ({ json: (value: unknown) => { result = value; } }) });
     return result;
   };
-  const plan = (destinationPath: string) => call("preflight", { sourcePath: "A.md", destinationPath });
+  const plan = (destinationPath: string, sourcePath = "A.md") => call("preflight", { sourcePath, destinationPath });
   const move = async (destinationPath: string) => {
     const { preconditionDigest, bindingFingerprint } = await plan(destinationPath), operation = { operationId: randomUUID(), preconditionDigest };
     const result = await call("apply", { ...operation, sourcePath: "A.md", destinationPath, bindingFingerprint });
@@ -95,5 +100,34 @@ test("a Canvas with unsaved changes, or in front of the person, stops the move a
       b.obsidian.leaves = [{ view: { file: { path: "Board.canvas" }, dirty, containerEl: { isShown: () => shown, ownerDocument: { hasFocus: () => focused } } } }];
       assert.equal((await b.plan("B.md")).error?.blockingPath, refused ? "Board.canvas" : undefined);
     }
+  } finally { b.close(); }
+});
+test("the notes that cite another note of the name this one takes or leaves are announced, and only they", async () => {
+  const to = (link: string, target: string) => ({ links: [link], to: { [link]: target } });
+  const b = await bridge({
+    "Far/Sheet.md": {}, "Short.md": to("sheet", "Far/Sheet.md"), "Whole.md": to("Far/Sheet", "Far/Sheet.md"), "Else.md": to("Far/Other", "Far/Other.md"), "Far/Other.md": {},
+    "Far/Tab.md": {}, "Near/Tab.md": {}, "Same.md": to("Tab", "Far/Tab.md"), "Lower.md": to("tab", "Far/Tab.md"),
+    "Cards.canvas": { ...to("Sheet", "Far/Sheet.md"), text: '{"nodes":[{"id":"1","type":"text","text":"[[Sheet]]"}],"edges":[]}' },
+    "Shown.canvas": { ...to("Far/Sheet.md", "Far/Sheet.md"), text: '{"nodes":[{"id":"1","type":"file","file":"Far/Sheet.md"}],"edges":[]}' },
+  });
+  const announced = async (destination: string) => (await b.plan(destination)).notes?.map((note: { path: string }) => note.path).sort();
+  try {
+    assert.deepEqual(await announced("Sheet.md"), ["A.md", "Board.canvas", "Cards.canvas", "Short.md"]);
+    assert.deepEqual(await announced("Free.md"), ["A.md", "Board.canvas"], "a name nobody carries changes nothing");
+    // Undoing this move takes the name again: both texts must have been kept.
+    assert.deepEqual((await b.plan("Old.md", "Near/Tab.md")).notes?.map((note: { path: string }) => note.path).sort(), ["Lower.md", "Near/Tab.md", "Same.md"]);
+    b.obsidian.leaves = [{ view: { file: { path: "Short.md" }, dirty: true } }];
+    assert.equal((await b.plan("Sheet.md")).error?.blockingPath, "Short.md", "someone is typing in it");
+    b.obsidian.leaves = [];
+    b.obsidian.updatesLinks = false;
+    assert.equal((await b.plan("Sheet.md")).error?.reasonCode, "update_links_disabled_for_linked_note");
+  } finally { b.close(); }
+});
+test("too many notes cite another note of that name: refused with the existing limit", async () => {
+  const many = Object.fromEntries([...Array(16).keys()].map((i) => [`N${i}.md`, { links: ["Sheet"], to: { Sheet: "Far/Sheet.md" } }]));
+  const b = await bridge({ "Far/Sheet.md": {}, ...many });
+  try {
+    assert.equal((await b.plan("Sheet.md")).error?.reasonCode, "move_neighborhood_limit");
+    assert.equal((await b.plan("Free.md")).error, undefined);
   } finally { b.close(); }
 });

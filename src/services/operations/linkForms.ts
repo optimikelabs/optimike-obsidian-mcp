@@ -32,10 +32,10 @@ export function linkSpellingPairs(kept: string, now: string): LinkPair[] | undef
   return a.targets.flatMap((target, index) => target === b.targets[index] ? [] : [{ kept: target, now: b.targets[index] }]);
 }
 
-/** The link path as Obsidian resolves it: no brackets, no URL encoding, no table escape. */
+/** The link path as Obsidian resolves it: no brackets, no URL encoding, no table escape, accents composed. */
 export function linkPath(target: string): string {
-  const inner = target.replace(/^<|>$/gu, "").replace(/\\$/u, "").trim();
-  try { return decodeURIComponent(inner); } catch { return inner; }
+  const inner = target.replace(/^<|>$/gu, "").replace(/\\$/u, "").trim().normalize("NFC");
+  try { return decodeURIComponent(inner).normalize("NFC"); } catch { return inner; }
 }
 
 /** True when the target spells the full or relative path of the note: no other note can be meant. */

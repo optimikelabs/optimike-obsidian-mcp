@@ -10,6 +10,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { parse, stringify } from "yaml";
 import { nativeFormatFixture } from "../fixtures/native-frontmatter-format.mjs";
 import { isolatedStateDirectory, isolatedStateEnv } from "./isolated-state.mjs";
+import { choiceChanges } from "../../plugins/obsidian-atomic-write-bridge/src/attractedLinks.ts";
 import { EffectFence, EffectFenceRefused } from "../../plugins/obsidian-atomic-write-bridge/src/effectFence.ts";
 const { sealNativeMove, nativeGraphDigest } = await import("../../dist/services/nativeNoteMoveContract.js");
 const { sealNoteDelete } = await import("../../dist/services/noteDeleteContract.js");
@@ -86,8 +87,9 @@ export class UndoVault {
         anchor: link.subpath ? "valid:heading" : "not_requested" })),
       unresolved: [...unresolved].map(([linkText, count]) => ({ linkText, count })) };
   }
-  neighborhood(source) {
-    const paths = new Set([source, ...this.backlinks(source).map((link) => link.sourcePath), ...this.links(source).map((link) => link.to).filter(Boolean)]);
+  neighborhood(source, destination) {
+    const attracted = [...this.notes.keys()].filter((note) => this.links(note).some(({ target, to }) => to && to !== source && choiceChanges(target, note, to, [source, destination])));
+    const paths = new Set([source, ...this.backlinks(source).map((link) => link.sourcePath), ...attracted, ...this.links(source).map((link) => link.to).filter(Boolean)]);
     if (paths.size > 17) refuse(400, "move_neighborhood_limit");
     return [...paths].map((note) => this.semantic(note));
   }
@@ -97,7 +99,7 @@ export class UndoVault {
     if ([...this.notes.keys()].some((note) => note.toLowerCase() === destinationPath.toLowerCase())) refuse(400, "destination_not_free");
     const folders = destinationPath.split("/").slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join("/")).filter((folder) => !this.folders.has(folder));
     if (folders.length && !this.createsFolders) refuse(400, "destination_not_free");
-    return sealNativeMove({ ...(folders.length ? { createsFolders: folders } : {}), bindingFingerprint: sha256(this.binding + "move"), sourcePath, destinationPath, updateLinks: true, notes: this.neighborhood(sourcePath) });
+    return sealNativeMove({ ...(folders.length ? { createsFolders: folders } : {}), bindingFingerprint: sha256(this.binding + "move"), sourcePath, destinationPath, updateLinks: true, notes: this.neighborhood(sourcePath, destinationPath) });
   }
   form(note, source) {
     if (this.linkFormat === "absolute") return bare(note);

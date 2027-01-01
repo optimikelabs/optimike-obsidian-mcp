@@ -465,6 +465,14 @@ sections.move = async () => {
       [["move", "Archives/Idée neuve.md"], ["restore_text", "A/Idée.md"], ["restore_text", "A/Voisine.md"], ["restore_text", "B/Loin.md"]]);
   }
 
+  // The note takes, then gives back, a name that another note carries: the note citing that other one is announced and comes back too.
+  t.reset({ "Loin/Fiche.md": "loin\n", "Autre.md": "x\n", "Porte.md": '---\n# gardé\nprojet:   "[[Fiche]]" # aussi\nnuméro: 007\n---\n[[fiche#Titre|f]]\n' });
+  const shared = t.vault.bytes(), taken = await move("Autre.md", "Fiche.md");
+  assert.ok(taken.affectedPaths.includes("Porte.md"), JSON.stringify(taken.affectedPaths));
+  assert.match(t.vault.notes.get("Porte.md"), /\[\[Loin\/Fiche\]\]"\nnuméro: 7\n/u, "Obsidian wrote the properties again");
+  assert.deepEqual((await t.undo(taken.planRef)).linksRepairedOnly, []);
+  assert.deepEqual(t.vault.bytes(), shared);
+
   // Edited since: the edited neighbour and the edited note keep their new text, with links that work.
   t.reset(notes, ["Archives"]);
   const edited = await move("A/Idée.md", "Archives/Neuve.md");
@@ -1382,6 +1390,13 @@ sections["closed-later"] = async () => {
   const refusal = await t.refused(edit.planRef, "undo_note_missing");
   assert.equal(refusal.details.laterChanges, undefined, JSON.stringify(refusal));
   t.silent(refusal, "laterChanges");
+
+  // A closed note cites another note by the name this one would take: Obsidian would write in it, so nothing is planned.
+  for (const [note, text] of [["Notes/A2.md", "a2\n"], ["Notes/Loin/Fiche.md", "loin\n"], ["Privé/Porte.md", "[[Fiche]]\n"]]) t.vault.set(note, text);
+  const attracting = await t.server.call("obsidian_note_move_plan", { sourcePath: "Notes/A2.md", destinationPath: "Notes/Fiche.md", idempotencyKey: randomUUID() });
+  assert.equal(attracting.error?.details?.reasonCode, "denied_folder", JSON.stringify(attracting));
+  t.silent(attracting, "attracted");
+  for (const note of ["Notes/A2.md", "Notes/Loin/Fiche.md", "Privé/Porte.md"]) t.vault.notes.delete(note);
 
   // A batch planned by the other server with a citing note that is closed here: its path is in what the plan announces.
   const moves = batch(["Notes/A.md", "Notes/A2.md"], ["Notes/B.md", "Notes/B2.md"]), key = randomUUID();

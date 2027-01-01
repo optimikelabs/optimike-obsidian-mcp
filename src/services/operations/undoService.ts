@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
 import { config } from "../../config/index.js";
+import { askForHeldPath } from "../nativeNoteMoveRefusals.js";
 import { noteNameFoldKey } from "../noteNameRules.js";
 import { isWriteSwitchRefusalCode } from "../writeSwitchRefusals.js";
 import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
@@ -285,8 +285,7 @@ export class UndoService {
 
   /** Every file Obsidian would touch for this move. A closed one among them refuses the undo, without its name. */
   private async checkMove(from: string, to: string, held: boolean): Promise<string[]> {
-    const free = held ? `${to.slice(0, to.lastIndexOf("/") + 1)}${randomUUID()}.md` : to;
-    try { return (await this.engine.checkMove(from, free)).paths; }
+    try { return (await askForHeldPath(held, to, (free) => this.engine.checkMove(from, free))).paths; }
     catch (error) {
       if (reasonOf(error) === "note_name_case_collision") refuse("undo_path_taken", { path: to });
       // The path itself was read free just before: what is left is its folder.

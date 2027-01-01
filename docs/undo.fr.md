@@ -12,7 +12,7 @@ Cela ne touche ni à l’historique d’Obsidian (Ctrl+Z) ni à la récupératio
 | `obsidian_undo_plan` | Montre ce que ferait l’annulation, étape par étape. N’écrit rien. Prend le `planRef` du changement, ou un `changeRef` de la liste. |
 | `obsidian_undo_apply` | Exécute l’annulation prévisualisée. Si elle s’arrête ou si la réponse se perd, rappeler avec les mêmes arguments : une étape finie n’est jamais refaite. |
 
-L’aperçu donne dans `affectedPaths` chaque note que l’annulation déplace ou écrit, et chaque fichier qui cite une note qui retourne à sa place, car Obsidian réparera ces liens. Les règles du coffre et les dossiers interdits s’appliquent à tous.
+L’aperçu donne dans `affectedPaths` chaque note que l’annulation déplace ou écrit, et chaque fichier qui cite une note qui retourne à sa place, ou par un lien court une autre note du même nom, car Obsidian réparera ces liens. Les règles du coffre et les dossiers interdits s’appliquent à tous.
 
 Un aperçu reste valable 24 heures. Chaque étape passe par les mêmes opérations gouvernées qu’une écriture ordinaire, avec les mêmes contrôles et les mêmes reçus.
 

@@ -5,6 +5,7 @@ import { parseLinktext, resolveSubpath, TFile, TFolder, type App, type EventRef 
 import { fileBeingEdited } from "../../shared/openEditors";
 import { MAX_NOTE_BYTES, sha256 } from "./contract.js";
 import { hasFoldedNameCollision, noteNameFoldKey } from "../../../src/services/noteNameRules.js";
+import { choiceChanges } from "./attractedLinks.js";
 import { canvasReferences } from "./canvasReferences.js";
 import { projectNoteLinks } from "./noteLinks.js";
 import {
@@ -178,6 +179,31 @@ export function createNativeNoteMoveRoutes(
         anchor: link.subpathValidation.status === "valid" ? "valid:" + link.subpathValidation.type : link.subpathValidation.status,
       })), backlinks: links.backlinks, unresolved: links.unresolved };
   }
+  /**
+   * Files that cite another note of the name this one leaves or takes, by a link Obsidian may write again. When the name is
+   * left, a short link often stays as it is; undoing the move takes the name again and changes it, so its text is kept too.
+   */
+  function attracted(sourcePath: string, destinationPath: string): string[] {
+    const moved = [sourcePath, destinationPath], names = new Set(moved.map((item) => path.posix.basename(item).toLowerCase()));
+    const homonyms = app.vault.getMarkdownFiles().map((item) => item.path)
+      .filter((item) => item !== sourcePath && names.has(path.posix.basename(item).toLowerCase()));
+    if (!homonyms.length) return [];
+    const metadata = app.metadataCache as typeof app.metadataCache & { iterateRefsForFile?: (file: TFile, visit: (ref: { link: string }) => void) => void };
+    return Object.entries(metadata.resolvedLinks).filter(([citing, targets]) => {
+      if (citing === sourcePath || !homonyms.some((item) => targets[item])) return false;
+      const entry = app.vault.getAbstractFileByPath(citing);
+      if (!(entry instanceof TFile)) return false;
+      const links: string[] = [], cache = metadata.getFileCache(entry);
+      if (!isCanvasPath(citing) && cache) links.push(...[...cache.links ?? [], ...cache.embeds ?? [], ...cache.frontmatterLinks ?? []].map((item) => item.link));
+      // The links written in the cards of a Canvas have no public reader. Unreadable links: one file too many is announced.
+      else if (isCanvasPath(citing) && typeof metadata.iterateRefsForFile === "function") metadata.iterateRefsForFile(entry, (item) => { links.push(item.link); });
+      else return true;
+      return links.some((link) => {
+        const linkPath = parseLinktext(link).path, target = metadata.getFirstLinkpathDest(linkPath, citing)?.path;
+        return target !== undefined && target !== sourcePath && choiceChanges(linkPath, citing, target, moved);
+      });
+    }).map(([citing]) => citing);
+  }
   const host: NativeMoveHost = {
     binding: () => binding, enabled: options.enabled,
     preference: () => readNativeUpdateLinksPreference(app.vault),
@@ -187,13 +213,14 @@ export function createNativeNoteMoveRoutes(
       return app.vault.getAbstractFileByPath(logical) === null && !(await adapter.exists!(logical)) && !foldedSibling(logical);
     },
     missingFolders, assertSettled,
-    note,
+    note, attracted,
     rename: async (plan, fence) => {
       const fresh: NativeSemanticNote[] = [];
       try {
         for (const item of plan.notes) fresh.push(await note(item.path));
         const checked = sealNativeMove({ ...plan, notes: fresh, updateLinks: host.preference() as boolean });
-        if (checked.preconditionDigest !== plan.preconditionDigest || !(await host.absent(plan.destinationPath))) {
+        if (checked.preconditionDigest !== plan.preconditionDigest || !(await host.absent(plan.destinationPath)) ||
+            attracted(plan.sourcePath, plan.destinationPath).some((item) => !plan.notes.some((known) => known.path === item))) {
           throw new NativeMoveBeforeEffectConflict();
         }
       } catch { throw new NativeMoveBeforeEffectConflict(); }

@@ -5,7 +5,7 @@ import { runTrace } from "./changeTrace.js";
 import { operationDigest } from "./contract.js";
 import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
 import { diskFullRefusal } from "./diskFull.js";
-import { headerLinkFollowed, linkPath, linkSpellingPairs, maskedLinksSha256, spellsPath } from "./linkForms.js";
+import { headerLinkFollowed, linkPath, linkSpellingPairs, maskedLinksSha256, spellsPath, type LinkPair } from "./linkForms.js";
 import {
   RUN_PREFIXES, UNDO_CONTRACT_VERSION, type RunKind, type RunState, type RunView, type Step, type StepRunner, type StepState,
 } from "./undoContract.js";
@@ -416,8 +416,9 @@ export class UndoRunner implements StepRunner {
   }
 
   /**
-   * The kept text may replace the current one only if every difference is another spelling of a link to a moved note, or
-   * what Obsidian loses (comments, spacing, CRLF) when it writes a header again to repair a link there.
+   * The kept text may replace the current one only if every difference is another spelling of a link to a moved note,
+   * of a link to another note of the same name (Obsidian writes it again when the name becomes shared or unique),
+   * or what Obsidian loses (comments, spacing, CRLF) when it writes a header again to repair a link there.
    */
   private async onlyLinksDiffer(kept: string, now: string, path: string, dateKeys: readonly string[], steps: readonly StepRecord[]): Promise<boolean> {
     const current = withoutDates(now, dateKeys), moves = steps.flatMap(({ step }) => step.type === "move" ? [step] : []);
@@ -434,7 +435,12 @@ export class UndoRunner implements StepRunner {
     // Obsidian answers for itself. Without it, only a spelled-out path is certain.
     const targets = await this.engine.resolveLinks(path, spellings).catch(() => undefined);
     const leadsTo = (target: string, note: string) => targets ? targets[spellings.indexOf(linkPath(target))] === note : spellsPath(target, note, path);
-    return pairs.every((pair) => moved.some((note) => leadsTo(pair.kept, note) && leadsTo(pair.now, note)));
+    const names = moves.flatMap((step) => [step.from, step.to]).map(bareName);
+    const sameHomonym = (pair: LinkPair) => {
+      const [before, after] = [pair.kept, pair.now].map((target) => targets?.[spellings.indexOf(linkPath(target))]);
+      return !!before && before === after && names.includes(bareName(before));
+    };
+    return pairs.every((pair) => sameHomonym(pair) || moved.some((note) => leadsTo(pair.kept, note) && leadsTo(pair.now, note)));
   }
   /** A kept header that is not valid YAML is never written again by Obsidian. */
   private async rewrittenForms(kept: string): Promise<string[]> {
@@ -444,6 +450,8 @@ export class UndoRunner implements StepRunner {
     }
   }
 }
+
+const bareName = (path: string) => path.slice(path.lastIndexOf("/") + 1).toLowerCase();
 
 /** The note is still what the write left, the dates of a plugin apart. */
 export function unchangedSince(content: string, change: { afterUndatedSha256: string | null; dateKeys: readonly string[] }): boolean {

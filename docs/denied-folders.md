@@ -57,7 +57,7 @@ Some answers are computed by Obsidian or Operon over the whole vault and cannot 
 - writing a text that contains `<%`, the start of a Templater command (`denied_folders_template_code`): when it is set to run on new notes, this plugin could copy a closed note there. For the same reason, no new file is made from a text of the vault that already holds one: a note moved without Obsidian, an Operon task created from a template, converted to a note or repeated. [Undo](undo.md#with-a-folder-closed-to-the-ai) refuses in the same way to give back a deleted note that contains it;
 - reading or listing a hidden folder of the vault (`.obsidian`, `.trash`, `.smart-env`…), external roots included: Obsidian and its plugins keep titles and deleted notes there;
 - targeting the active note or a periodic note of Obsidian: name the note by its path;
-- moving or deleting an open note that is linked with a closed one, because Obsidian would rewrite or break the closed note, and changing an Operon task related to a closed one. These refusals reveal that such a link exists, not which note it is;
+- moving or deleting an open note that is linked with a closed one, or moving a note to or from a name that another note has when a closed note cites that other one by a short link, because Obsidian would rewrite or break the closed note, and changing an Operon task related to a closed one. These refusals reveal that such a link exists, not which note it is;
 - creating an Operon task without a destination when the folder configured in Operon is closed: give `targetPath`;
 - without Obsidian, every Operon task read, as with any other added exclusion.
 

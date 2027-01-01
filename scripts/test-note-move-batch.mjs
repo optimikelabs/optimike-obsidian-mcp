@@ -265,6 +265,22 @@ sections.order = async () => {
   await t.undo(one.planRef);
   assert.deepEqual(t.vault.bytes(), alone);
 
+  // A note of the batch takes the name another one leaves. A third note of that name is cited by a short link, in the properties too:
+  // Obsidian writes the citing note again, so it is announced, and undo gives back its comments and its `007`.
+  t.reset({ "Loin/Fiche.md": "loin\n", "Tas/Fiche.md": "tas\n", "Autre.md": "autre\n",
+    "Loin/Porte.md": '---\n# gardé\nprojet:   "[[Loin/Fiche]]" # aussi\nlien: "[[Fiche]]"\nnuméro: 007\n---\n[[Fiche]]\n' });
+  const shared = t.vault.bytes(), swap = await t.planned([{ sourcePath: "Autre.md", destinationPath: "Tas/Fiche.md" }, { sourcePath: "Tas/Fiche.md", destinationPath: "Tas/Vieux.md" }]);
+  assert.ok(swap.affectedPaths.includes("Loin/Porte.md"), JSON.stringify(swap.affectedPaths));
+  assert.deepEqual(swap.foldersToCreate, [], "the folder used to ask the question is not announced");
+  assert.equal((await t.apply(swap)).state, "done");
+  await t.undo(swap.planRef);
+  assert.deepEqual(t.vault.bytes(), shared);
+  // Nine notes cite the one that arrives, nine others the name it takes: too many, and said before the first note has moved.
+  const nine = (name, link) => Object.fromEntries([...Array(9).keys()].map((i) => [`Loin/${name} ${i}.md`, `[[${link}]]\n`]));
+  t.reset({ "Loin/Fiche.md": "loin\n", "Tas/Fiche.md": "tas\n", "Autre.md": "autre\n", ...nine("Nom", "Fiche"), ...nine("Cite", "Autre") });
+  const crowded = await t.plan([{ sourcePath: "Autre.md", destinationPath: "Tas/Fiche.md" }, { sourcePath: "Tas/Fiche.md", destinationPath: "Tas/Vieux.md" }]);
+  assert.deepEqual(crowded.error?.details?.items?.map((item) => [item.index, item.reasonCode]), [[0, "move_neighborhood_limit"]], JSON.stringify(crowded));
+
   // A note written since keeps its new text.
   t.reset(linked());
   const written = await t.planned(moves());

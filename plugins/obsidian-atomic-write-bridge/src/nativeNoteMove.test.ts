@@ -32,7 +32,7 @@ function fixture() {
   const host: NativeMoveHost = {
     binding: () => binding, enabled: () => enabled, preference: () => preference,
     clock: () => ({ epoch, resolved: generation }),
-    absent: async (path) => !notes.has(path), missingFolders: () => folders, assertSettled: (paths) => {
+    attracted: () => [], absent: async (path) => !notes.has(path), missingFolders: () => folders, assertSettled: (paths) => {
       if (editing && paths.includes(editing)) throw new NativeMoveBlockedByFile("note_being_edited", editing);
     },
     note: async (path) => {

@@ -60,6 +60,8 @@ export interface NativeMoveHost {
   /** Throws `NativeMoveBlockedByFile` when one of the files has changes Obsidian has not saved yet. */
   assertSettled(paths: readonly string[]): void;
   note(path: string): Promise<NativeSemanticNote>;
+  /** Files that cite another note of the name this one leaves or takes, by a link Obsidian will write again. */
+  attracted(sourcePath: string, destinationPath: string): string[];
   /** Must revalidate the source/destination/preference immediately before renameFile,
    * then admit the effect fence token in the same tick that starts the first effect. */
   rename(plan: NativeMovePreflight, fence?: NativeMoveApply["fence"]): Promise<{ afterSha256: string; barrier: NativeMoveClock }>;
@@ -114,7 +116,10 @@ export class NativeNoteMoveService {
       throw new Error("destination_not_free");
     }
     const first = await this.host.note(paths.sourcePath);
-    const incoming = [...new Set(first.backlinks.map((item) => item.sourcePath))]
+    const attracted = this.host.attracted(paths.sourcePath, paths.destinationPath);
+    // Obsidian would ask the person about these links, and the move would wait for the answer.
+    if (!updateLinks && attracted.length) throw new Error("update_links_disabled_for_linked_note");
+    const incoming = [...new Set([...first.backlinks.map((item) => item.sourcePath), ...attracted])]
       .filter((path) => path !== paths.sourcePath);
     if (incoming.length > NATIVE_MOVE_MAX_NEIGHBORS) throw new Error("move_neighborhood_limit");
     const notes = [first];

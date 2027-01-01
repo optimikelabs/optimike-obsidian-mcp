@@ -57,7 +57,7 @@ Certaines réponses sont calculées par Obsidian ou Operon sur tout le coffre et
 - écrire un texte qui contient `<%`, le début d’une commande de Templater (`denied_folders_template_code`) : réglé pour s’exécuter à la création d’une note, ce plugin pourrait y copier une note fermée. Pour la même raison, aucun nouveau fichier n’est fait à partir d’un texte du coffre qui en contient déjà : note déplacée sans Obsidian, tâche Operon créée depuis un modèle, convertie en note ou répétée. L’[annulation](undo.fr.md#avec-un-dossier-interdit-à-lia) refuse de même de rendre une note supprimée qui en contient ;
 - lire ou lister un dossier caché du coffre (`.obsidian`, `.trash`, `.smart-env`…), racines externes comprises : Obsidian et ses extensions y gardent des titres et des notes supprimées ;
 - viser la note active ou une note périodique d’Obsidian : nommer la note par son chemin ;
-- déplacer ou supprimer une note ouverte liée à une note fermée, car Obsidian réécrirait ou casserait la note fermée, et modifier une tâche Operon en relation avec une tâche fermée. Ces refus révèlent qu’un tel lien existe, pas de quelle note il s’agit ;
+- déplacer ou supprimer une note ouverte liée à une note fermée, ou déplacer une note vers ou depuis un nom que porte une autre note, quand une note fermée cite cette autre par un lien court, car Obsidian réécrirait ou casserait la note fermée, et modifier une tâche Operon en relation avec une tâche fermée. Ces refus révèlent qu’un tel lien existe, pas de quelle note il s’agit ;
 - créer une tâche Operon sans destination quand le dossier configuré dans Operon est fermé : donner `targetPath` ;
 - sans Obsidian, toute lecture de tâches Operon, comme avec n’importe quelle autre exclusion ajoutée.
 

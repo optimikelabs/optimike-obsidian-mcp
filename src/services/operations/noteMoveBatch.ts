@@ -1,7 +1,6 @@
-import { randomUUID } from "node:crypto";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { nativeMovePaths, verifyNativeMovePreflight } from "../nativeNoteMoveContract.js";
-import { NATIVE_MOVE_REFUSALS, nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
+import { askForHeldPath, NATIVE_MOVE_REFUSALS, nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
 import { asNoteNameMcpError } from "../noteNameMcp.js";
 import { isPublicReasonCode } from "../../utils/internal/errorHandler.js";
 import { noteNameFoldKey } from "../noteNameRules.js";
@@ -126,13 +125,12 @@ export class NoteMoveBatch {
       this.authorize("plan", sourcePath);
       // A destination still held by a note of this batch is free once that note has left: only the source is checked now.
       const held = sources.has(fold(destinationPath));
-      const probe = held ? `${destinationPath.slice(0, destinationPath.lastIndexOf("/") + 1)}${randomUUID()}.md` : destinationPath;
       try {
-        const sealed = verifyNativeMovePreflight(await this.backend.preflight(sourcePath, probe));
+        const sealed = verifyNativeMovePreflight(await askForHeldPath(held, destinationPath, (free) => this.backend.preflight(sourcePath, free)));
         const maskedSha256 = await this.runner.sealMove(sourcePath);
         if (maskedSha256 === undefined) { refuse(index, "move_metadata_unavailable", { hint: NATIVE_MOVE_REFUSALS.metadata_snapshot_unavailable[2] }); continue; }
         seals.set(index, maskedSha256);
-        folders.push(...sealed.createsFolders ?? []);
+        if (!held) folders.push(...sealed.createsFolders ?? []);
         affected.set(index, sealed.notes.map((note) => note.path));
       } catch (error) {
         const bridge = nativeMoveBridgeRefusal(error);
