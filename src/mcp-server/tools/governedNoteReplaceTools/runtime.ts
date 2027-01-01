@@ -1418,9 +1418,9 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
         if (proven) this.undoRecorder?.settled(planRef.slice(planRef.lastIndexOf(":") + 1), "not_applied");
         return proven;
       },
-      checkMove: async (from, to) => {
+      checkMove: async (from, free, to, names) => {
         assertWriteAllowed({ operation: "obsidian_note_move_plan", action: "plan", target: from, targetType: "filePath", destructive: true });
-        try { return { paths: verifyNativeMovePreflight(await moves.preflight(from, to)).notes.map((note) => note.path) }; }
+        try { return { paths: await names.affectedBy(moves, verifyNativeMovePreflight(await moves.preflight(from, free)), to) }; }
         catch (error) {
           const refusal = nativeMoveBridgeRefusal(error);
           if (refusal) throw new McpError(refusal[0], "The native note move was refused by the Bridge policy.", { reasonCode: refusal[1], hint: refusal[2] });

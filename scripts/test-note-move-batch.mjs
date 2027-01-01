@@ -1,5 +1,5 @@
 // Several notes moved behind one plan, on a disposable vault: `node scripts/test-note-move-batch.mjs [section...]`.
-// Sections: together-shortest, together-absolute, together-relative, stopped, cut-server-before-1 to -4, cut-server-after-1 to -4, cut-obsidian, order, refused, dates, links, changed, added, unfinished, taken-back, disk-full, damaged, edited-after-cut, said-twice. Each starts its own server.
+// Sections: together-shortest, together-absolute, together-relative, stopped, cut-server-before-1 to -4, cut-server-after-1 to -4, cut-obsidian, order, refused, dates, links, changed, added, same-name, long-path, unfinished, taken-back, disk-full, damaged, edited-after-cut, said-twice. Each starts its own server.
 import { damage } from "./test-support/damaged-database.mjs";
 import { isolatedStateDirectory } from "./test-support/isolated-state.mjs";
 import { startServer, UndoVault } from "./test-support/undo-vault.mjs";
@@ -482,6 +482,59 @@ sections.added = async () => {
   t.vault.route = route;
   assert.equal((await t.apply(cut)).state, "done");
   assert.deepEqual([t.moved().filter((note) => note === from(4)).length, t.vault.notes.has(from(1))], [1, true]);
+  await t.end();
+};
+sections["same-name"] = async () => {
+  const t = await setup("same-name");
+  // Two notes take one name a third note has been waiting for: the first leaves its link alone, the second makes Obsidian write it again.
+  const notes = { "a.md": "a\n", "b.md": "b\n", "C.md": '---\n# gardé\nk:   "[[N]]"\n---\n[[N]]\n', "Entier.md": "[[X/N]] [[Y/N]]\n" }, twice = [["a.md", "X/N.md"], ["b.md", "Y/N.md"]];
+  const lines = (pairs) => pairs.map(([sourcePath, destinationPath]) => ({ sourcePath, destinationPath }));
+  t.reset(notes);
+  const before = t.vault.bytes(), plan = await t.planned(lines(twice));
+  assert.deepEqual([plan.affectedPaths.includes("C.md"), plan.affectedPaths.includes("Entier.md")], [true, false], "a link that spells the whole path is never written again");
+  assert.equal((await t.apply(plan)).state, "done");
+  const back = await t.undo(plan.planRef);
+  assert.deepEqual([back.linksRepairedOnly, t.vault.bytes()], [[], before]);
+  await t.undo(back.planRef);
+  assert.deepEqual([t.vault.notes.has("X/N.md"), t.vault.notes.has("Y/N.md")], [true, true], "the undo of the batch, undone");
+
+  // The link was written after the batch freed the name: its undo gives it to two notes again, and says so first.
+  t.reset({ "X/N.md": "a\n", "Y/N.md": "b\n" });
+  const freed = await t.planned(lines(twice.map(([from, to]) => [to, from])));
+  assert.equal((await t.apply(freed)).state, "done");
+  t.vault.set("C.md", "[[N]]\n");
+  const told = await t.server.call("obsidian_undo_plan", { changeRef: freed.planRef, idempotencyKey: randomUUID() });
+  assert.ok(told.affectedPaths.includes("C.md"), JSON.stringify(told.affectedPaths));
+  await t.undo(freed.planRef);
+
+  // Too many wait: refused before anything moves, where the second move alone would be.
+  t.reset({ ...notes, ...Object.fromEntries([...Array(16).keys()].map((i) => [`W${i}.md`, "[[N]]\n"])) });
+  const refused = await t.plan(lines(twice));
+  assert.deepEqual(refused.error?.details?.items?.map((item) => [item.index, item.reasonCode]), [[1, "move_neighborhood_limit"]], JSON.stringify(refused));
+  // So is it when Obsidian does not update links: a single move to that name passes, the second one would not.
+  t.reset(notes);
+  t.vault.updateLinks = false;
+  const off = await t.plan(lines(twice));
+  assert.deepEqual(off.error?.details?.items?.map((item) => [item.index, item.reasonCode]), [[1, "move_update_links_disabled"]], JSON.stringify(off));
+  assert.match(off.error.details.items[0].hint, /Automatically update internal links/u);
+  const alone = await t.server.write("obsidian_note_move", { sourcePath: "a.md", destinationPath: "X/N.md" });
+  assert.equal(alone.outcome, "committed");
+  await t.end();
+};
+sections["long-path"] = async () => {
+  const t = await setup("long-path");
+  // A name that another note of the batch leaves, as long as a path may be. With and without a Bridge that creates folders.
+  const folder = `${"D".repeat(90)}/${"E".repeat(90)}`;
+  for (const length of [203, 204, 231, 232, 240]) for (const creates of [true, false]) {
+    const held = `${folder}/${"F".repeat(length - folder.length - 4)}.md`;
+    t.reset({ "Autre.md": "o\n", [held]: "h\n" });
+    t.vault.createsFolders = creates;
+    const plan = await t.planned([{ sourcePath: "Autre.md", destinationPath: held }, { sourcePath: held, destinationPath: `${folder}/V.md` }]);
+    assert.deepEqual([held.length, (await t.apply(plan)).state, t.vault.notes.get(held)], [length, "done", "o\n"]);
+  }
+  const root = `${"R".repeat(232)}.md`;
+  t.reset({ "Autre.md": "o\n", [root]: "h\n" });
+  await t.planned([{ sourcePath: "Autre.md", destinationPath: root }, { sourcePath: root, destinationPath: "V.md" }]);
   await t.end();
 };
 sections["taken-back"] = async () => {

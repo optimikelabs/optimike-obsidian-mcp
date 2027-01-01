@@ -71,6 +71,8 @@ export type NativeMovePreflight = {
   preconditionDigest: string;
   expectedGraphDigest: string;
 };
+/** A link that leads to no note yet. `path` is null for a file of a closed folder; `asked`: the path it asks for, in lower case. */
+export type WaitingLink = { path: string | null; asked: string };
 export type NativeMoveApply = {
   contractVersion: 1;
   operationId: string;

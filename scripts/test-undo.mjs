@@ -704,6 +704,54 @@ sections["neighbours-redo"] = async () => {
   await t.end();
 };
 
+// A link that leads nowhere until the moved note takes its name: the move leaves it, the way back makes Obsidian write it again.
+sections.waiting = async () => {
+  const t = await setup("waiting");
+  const citing = (link) => `---\n# gardé\nprojet:   "${link}" # aussi\nnuméro: 007\n---\n${link}\r\nfin`;
+  const move = (to) => t.server.write("obsidian_note_move", { sourcePath: "a.md", destinationPath: to });
+  const start = (link, more = {}) => { t.reset({ "a.md": "a\n", "C.md": citing(link), "D/x.md": "x\n", ...more }); return t.vault.bytes(); };
+  for (const [to, link] of [["N.md", "[[N]]"], ["N.md", "[[n#Titre|t]]"], ["D/N.md", "[[N]]"], ["D/N.md", "[[D/N]]"], ["D/N.md", "[[./D/N#^bloc]]"]]) {
+    const before = start(link), moved = await move(to), after = t.vault.bytes();
+    assert.deepEqual([moved.affectedPaths, t.vault.notes.get("C.md")], [["a.md"], citing(link)], `${link}: the move does not touch it`);
+    const plan = await t.plan(moved.planRef);
+    assert.ok(plan.affectedPaths.includes("C.md"), JSON.stringify(plan.affectedPaths));
+    const back = await t.apply(plan);
+    assert.deepEqual([back.state, back.exactNotes, back.linksRepairedOnly], ["done", 2, []], JSON.stringify(back));
+    assert.deepEqual(t.vault.bytes(), before, `${link}: to the byte`);
+    const again = await t.undo(back.planRef);
+    assert.deepEqual(t.vault.bytes(), after, `${link}: the undo undone`);
+    await t.undo(again.planRef);
+    assert.deepEqual(t.vault.bytes(), before, `${link}: and once more`);
+  }
+  // Someone wrote in it since: their text stays, and the answer says so.
+  start("[[N]]");
+  const typed = await move("N.md");
+  t.vault.set("C.md", `${citing("[[N]]")} écrite`);
+  assert.deepEqual((await t.undo(typed.planRef)).linksRepairedOnly, ["C.md"]);
+  assert.match(t.vault.notes.get("C.md"), /\[\[a\]\]\r\nfin écrite$/u);
+
+  // None of these refuses the move: too many of them, one that cannot be read, no answer about them, a Bridge that cannot tell.
+  const many = Object.fromEntries([...Array(17).keys()].map((i) => [`W${i}.md`, "[[N]]\n"]));
+  start("[[N]]", many);
+  await t.refused((await move("N.md")).planRef, "move_neighborhood_limit");
+  const route = t.vault.route;
+  for (const cut of ["/notes/read", "/native-note-move/waiting"]) {
+    start("[[N]]");
+    t.vault.route = function (method, url, body) { return url.pathname.endsWith(cut) && (cut !== "/notes/read" || body.path === "C.md") ? "drop" : route.call(this, method, url, body); };
+    const moved = await move("N.md");
+    t.vault.route = route;
+    assert.equal(moved.outcome, "committed", cut);
+    assert.ok((await t.plan(moved.planRef)).affectedPaths.includes("C.md"), cut);
+  }
+  start("[[N]]");
+  t.vault.oldBridge = true;
+  const old = await move("N.md");
+  assert.ok((await t.plan(old.planRef)).affectedPaths.includes("C.md"));
+  await t.undo(old.planRef);
+  assert.ok(t.vault.notes.has("a.md"));
+  await t.end();
+};
+
 // --- 6. Undo, redo, undo again: the same bytes each time ---------------------------------------------------------------
 sections.redo = async () => {
   const t = await setup("redo");
@@ -1433,6 +1481,28 @@ sections["closed-neighbour"] = async () => {
   assert.deepEqual([stopped.state, stopped.steps.map((step) => step.state), stopped.steps[1].reasonCode, stopped.steps[1].blockingPath], ["stopped", ["done", "refused", "pending", "pending"], "denied_folder", undefined], JSON.stringify(stopped));
   t.silent(stopped, "execution");
   assert.deepEqual([t.vault.notes.get("Privé/Journal.md"), t.vault.notes.has("Notes/A2.md")], ["[[A2]]\n", true]);
+  await t.end();
+};
+
+// A closed note waits for a name: one move leaves it alone, a batch that gives the name twice would have it rewritten.
+sections["closed-waiting"] = async () => {
+  const t = await closedSetup("closed-waiting"), notes = { "Notes/A.md": "a\n", "Notes/B.md": "b\n", "Privé/Journal.md": "intime [[N]]\n" };
+  t.reset(notes, ["Notes", "Notes/X", "Notes/Y", "Privé"]);
+  await t.close();
+  const twice = await t.server.call("obsidian_note_move_plan", { ...batch(["Notes/A.md", "Notes/X/N.md"], ["Notes/B.md", "Notes/Y/N.md"]), idempotencyKey: randomUUID() });
+  assert.deepEqual([twice.error?.details?.reasonCode, twice.error?.details?.items?.map((item) => [item.index, item.reasonCode])], ["move_batch_refused", [[1, "denied_folder"]]], JSON.stringify(twice));
+  t.silent(twice, "batch");
+  const single = await t.server.write("obsidian_note_move", { sourcePath: "Notes/A.md", destinationPath: "Notes/N.md" });
+  assert.equal(single.outcome, "committed");
+  t.silent(single, "one move");
+  assert.deepEqual(t.vault.bytes(), { "Notes/B.md": "b\n", "Notes/N.md": "a\n", "Privé/Journal.md": "intime [[N]]\n" });
+  t.silent(await t.refused(single.planRef, "denied_folder"), "undo");
+  // Written once both notes had left that name: the undo would give it to the two of them again.
+  t.reset({ "Notes/X/N.md": "a\n", "Notes/Y/N.md": "b\n" }, ["Privé"]);
+  const key = randomUUID(), { planRef } = await t.server.call("obsidian_note_move_plan", { ...batch(["Notes/X/N.md", "Notes/A.md"], ["Notes/Y/N.md", "Notes/B.md"]), idempotencyKey: key });
+  assert.equal((await t.server.call("obsidian_note_move_apply", { planRef, idempotencyKey: key })).state, "done");
+  t.vault.set("Privé/Journal.md", "intime [[N]]\n");
+  t.silent(await t.refused(planRef, "denied_folder"), "undo of a batch");
   await t.end();
 };
 

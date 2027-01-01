@@ -24,7 +24,7 @@ import {
 } from "../../utils/index.js"; // Added requestContextService
 import type { NoteCreateApply } from "../noteCreateContract.js";
 import { VAULT_FILE_CREATE_PROFILES, type VaultFileCreateApply, type VaultFileCreateKind } from "../vaultFileCreateContract.js";
-import type { NativeMoveApply } from "../nativeNoteMoveContract.js";
+import type { NativeMoveApply, WaitingLink } from "../nativeNoteMoveContract.js";
 import { NATIVE_MOVE_BLOCKING_REASONS, NATIVE_MOVE_BRIDGE_REASONS } from "../nativeNoteMoveRefusals.js";
 import type { NoteDeleteApply } from "../noteDeleteContract.js";
 import * as activeFileMethods from "./methods/activeFileMethods.js";
@@ -582,6 +582,21 @@ export class ObsidianRestApiService {
       },
       context,
       "nativeNoteMovePreflight",
+    );
+  }
+
+  nativeNoteMoveWaiting(
+    payload: { contractVersion: 1; destinationPath: string },
+    context: RequestContext,
+  ): Promise<{ links: WaitingLink[] }> {
+    return this._request(
+      {
+        method: "POST",
+        url: "/extensions/obsidian-atomic-write-bridge/native-note-move/waiting",
+        data: payload,
+      },
+      context,
+      "nativeNoteMoveWaiting",
     );
   }
 

@@ -1,6 +1,7 @@
 import type { ObsidianRestApiService } from "../obsidianRestAPI/service.js";
 import { requestContextService } from "../../utils/index.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import type { NamesTaken } from "./namesTaken.js";
 
 /** What undo needs from the governed operations: each one keeps its own plan, checks, journal and proof. */
 export type UndoReceipt = {
@@ -39,8 +40,8 @@ export interface UndoEngine {
   /** Asked when the vault does not show the effect: true once the Bridge guarantees that no attempt can still produce it. */
   proveAbsent(planRef: string): Promise<boolean>;
   /** Read-only checks of Obsidian itself. Throw its refusal. */
-  /** `paths`: the note and every file whose links Obsidian would look at or rewrite. */
-  checkMove(from: string, to: string): Promise<{ paths: string[] }>;
+  /** `paths`: the note and every file whose links Obsidian would look at or rewrite. `free` stands for `to` while a note of the group holds it. */
+  checkMove(from: string, free: string, to: string, names: NamesTaken): Promise<{ paths: string[] }>;
   checkRecreate(path: string): Promise<void>;
   checkTrash(path: string): Promise<{ backlinks: string[] }>;
   /** The note each link path leads to from `source`; `undefined` when this Bridge cannot tell. */

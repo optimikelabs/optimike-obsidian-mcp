@@ -1,4 +1,5 @@
 import type { ObsidianRestApiService } from "../obsidianRestAPI/service.js";
+import type { AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
 import type { NativeMoveApply } from "../nativeNoteMoveContract.js";
 import type { NativeNoteMoveBackend } from "./nativeNoteMoveOperationAdapter.js";
 import { requestContextService } from "../../utils/index.js";
@@ -20,6 +21,12 @@ export class RestNativeNoteMoveBackend implements NativeNoteMoveBackend {
     // Windows/macOS fold case and Unicode form: refuse a name that would collide with a sibling there.
     if (siblings) assertNoFoldedSibling(destinationPath.slice(slash + 1), siblings);
     return this.rest.nativeNoteMovePreflight({ contractVersion: 1, sourcePath, destinationPath }, context);
+  }
+  /** An older Bridge cannot tell: nothing is announced then, as before. */
+  async waiting(destinationPath: string) {
+    if ((await this.bridgeStatus() as AtomicWriteStatusResponse).nativeMove?.waitingLinks !== true) return [];
+    return (await this.rest.nativeNoteMoveWaiting({ contractVersion: 1, destinationPath },
+      requestContextService.createRequestContext({ operation: "NativeNoteMoveWaiting" }))).links;
   }
   readCanvas(path: string) {
     return this.rest.readAtomicWriteCanvas({ contractVersion: 1, path },

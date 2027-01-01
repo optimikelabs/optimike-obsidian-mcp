@@ -5,7 +5,7 @@ import { parseLinktext, resolveSubpath, TFile, TFolder, type App, type EventRef 
 import { fileBeingEdited } from "../../shared/openEditors";
 import { MAX_NOTE_BYTES, sha256 } from "./contract.js";
 import { hasFoldedNameCollision, noteNameFoldKey } from "../../../src/services/noteNameRules.js";
-import { choiceChanges } from "./attractedLinks.js";
+import { choiceChanges, waitingLinks } from "./attractedLinks.js";
 import { canvasReferences } from "./canvasReferences.js";
 import { projectNoteLinks } from "./noteLinks.js";
 import {
@@ -276,6 +276,9 @@ export function createNativeNoteMoveRoutes(
       const r = body(value, ["contractVersion", "sourcePath", "destinationPath"]);
       return service.preflight(nativeNotePath(r.sourcePath), nativeNotePath(r.destinationPath));
     });
+    // A route of its own: a field added to the preflight would be refused by the servers that check its exact shape.
+    install("/waiting", async (value) => ({ contractVersion: 1,
+      links: waitingLinks(app.metadataCache.unresolvedLinks, nativeNotePath(body(value, ["contractVersion", "destinationPath"]).destinationPath)) }));
     install("/apply", async (value) => {
       const keys = ["contractVersion", "operationId", "sourcePath", "destinationPath", "bindingFingerprint", "preconditionDigest"];
       const fenced = !!value && typeof value === "object" && (value as Record<string, unknown>).fence !== undefined;
@@ -294,5 +297,5 @@ export function createNativeNoteMoveRoutes(
   }
   return { mount, capabilities: () => ({ supported: true, enabled: host.enabled(),
     preferenceReadable: host.preference() !== null, bindingFingerprint: binding,
-    createsFolders: true, movesCanvasCards: true, persistentBackendReceipts: false, graphScope: "sealed_neighborhood_only" }) };
+    createsFolders: true, movesCanvasCards: true, waitingLinks: true, persistentBackendReceipts: false, graphScope: "sealed_neighborhood_only" }) };
 }

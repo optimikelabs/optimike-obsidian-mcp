@@ -5,7 +5,7 @@ import { runTrace } from "./changeTrace.js";
 import { operationDigest } from "./contract.js";
 import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
 import { diskFullRefusal } from "./diskFull.js";
-import { headerLinkFollowed, linkPath, linkSpellingPairs, maskedLinksSha256, spellsPath, type LinkPair } from "./linkForms.js";
+import { asksFor, headerLinkFollowed, linkPath, linkSpellingPairs, maskedLinksSha256, spellsPath, type LinkPair } from "./linkForms.js";
 import {
   RUN_PREFIXES, UNDO_CONTRACT_VERSION, type RunKind, type RunState, type RunView, type Step, type StepRunner, type StepState,
 } from "./undoContract.js";
@@ -418,6 +418,7 @@ export class UndoRunner implements StepRunner {
   /**
    * The kept text may replace the current one only if every difference is another spelling of a link to a moved note,
    * of a link to another note of the same name (Obsidian writes it again when the name becomes shared or unique),
+   * of a link that led nowhere until a moved note took the name it asks for,
    * or what Obsidian loses (comments, spacing, CRLF) when it writes a header again to repair a link there.
    */
   private async onlyLinksDiffer(kept: string, now: string, path: string, dateKeys: readonly string[], steps: readonly StepRecord[]): Promise<boolean> {
@@ -440,7 +441,9 @@ export class UndoRunner implements StepRunner {
       const [before, after] = [pair.kept, pair.now].map((target) => targets?.[spellings.indexOf(linkPath(target))]);
       return !!before && before === after && names.includes(bareName(before));
     };
-    return pairs.every((pair) => sameHomonym(pair) || moved.some((note) => leadsTo(pair.kept, note) && leadsTo(pair.now, note)));
+    const ledNowhere = (pair: LinkPair) => targets?.[spellings.indexOf(linkPath(pair.kept))] === null &&
+      moves.some((step) => asksFor(pair.kept, step.from, path) && leadsTo(pair.now, step.to));
+    return pairs.every((pair) => sameHomonym(pair) || ledNowhere(pair) || moved.some((note) => leadsTo(pair.kept, note) && leadsTo(pair.now, note)));
   }
   /** A kept header that is not valid YAML is never written again by Obsidian. */
   private async rewrittenForms(kept: string): Promise<string[]> {

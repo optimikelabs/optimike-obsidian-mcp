@@ -37,7 +37,7 @@ async function bridge(notes: Record<string, { text?: string; links?: string[]; t
     },
     metadataCache: { on: (_: string, done: () => void) => { resolved = done; return {}; }, getFileCache: (file: TFile) => file.path.endsWith(".md") ? { links: refs(file.path) } : {},
       getFirstLinkpathDest: (link: string, name: string) => entries.get(leads(link, name) ?? "") ?? null, iterateRefsForFile: (file: TFile, visit: (ref: unknown) => void) => refs(file.path).forEach(visit),
-      unresolvedLinks: {}, get resolvedLinks() { return { "Board.canvas": { [card()]: 1 }, ...Object.fromEntries(Object.entries(notes).map(([name, { to }]) => [name, Object.fromEntries(Object.values(to ?? {}).map((target) => [target, 1]))])) }; } },
+      get unresolvedLinks() { return Object.fromEntries(Object.entries(notes).map(([name, { links, to }]) => [name, Object.fromEntries((links ?? []).filter((link) => !to?.[link]).map((link) => [link, 1]))])); }, get resolvedLinks() { return { "Board.canvas": { [card()]: 1 }, ...Object.fromEntries(Object.entries(notes).map(([name, { to }]) => [name, Object.fromEntries(Object.values(to ?? {}).map((target) => [target, 1]))])) }; } },
     workspace: { iterateAllLeaves: (visit: (leaf: unknown) => void) => obsidian.leaves.forEach(visit) },
     fileManager: { renameFile: async (file: TFile, next: string) => {
       if (!obsidian.renames) throw new Error("EPERM");
@@ -55,12 +55,13 @@ async function bridge(notes: Record<string, { text?: string; links?: string[]; t
     return result;
   };
   const plan = (destinationPath: string, sourcePath = "A.md") => call("preflight", { sourcePath, destinationPath });
-  const move = async (destinationPath: string) => {
-    const { preconditionDigest, bindingFingerprint } = await plan(destinationPath), operation = { operationId: randomUUID(), preconditionDigest };
-    const result = await call("apply", { ...operation, sourcePath: "A.md", destinationPath, bindingFingerprint });
+  const move = async (destinationPath: string, sourcePath = "A.md") => {
+    const { preconditionDigest, bindingFingerprint } = await plan(destinationPath, sourcePath), operation = { operationId: randomUUID(), preconditionDigest };
+    const result = await call("apply", { ...operation, sourcePath, destinationPath, bindingFingerprint });
     return { result, status: () => call("status", operation) };
   };
-  return { obsidian, plan, move, card, writeCanvas: (content: string) => writeFileSync(at("Board.canvas"), content), exists: (name: string) => existsSync(at(name)), close: () => rmSync(root, { recursive: true, force: true }) };
+  const waiting = (destinationPath: string) => call("waiting", { destinationPath });
+  return { obsidian, plan, move, waiting, card, writeCanvas: (content: string) => writeFileSync(at("Board.canvas"), content), exists: (name: string) => existsSync(at(name)), close: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 test("a rename that fails leaves none of the folders created for it", async () => {
@@ -129,5 +130,19 @@ test("too many notes cite another note of that name: refused with the existing l
   try {
     assert.equal((await b.plan("Sheet.md")).error?.reasonCode, "move_neighborhood_limit");
     assert.equal((await b.plan("Free.md")).error, undefined);
+  } finally { b.close(); }
+});
+test("files that wait for the name are told by their own route, and never stop or enter the move", async () => {
+  // More than sixteen of them, one someone types in, an unreadable Canvas, and the repair of links switched off.
+  const many = Object.fromEntries([...Array(17).keys()].map((i) => [`W${i}.md`, { links: ["Sheet"] }]));
+  const b = await bridge({ "Free.md": {}, ...many, "Broken.canvas": { links: ["Sheet"], text: "{" } });
+  try {
+    b.obsidian.updatesLinks = false;
+    b.obsidian.leaves = [{ view: { file: { path: "W0.md" }, dirty: true } }];
+    assert.deepEqual(await b.waiting("Far/Sheet.md"), { contractVersion: 1, links: [...Object.keys(many), "Broken.canvas"].map((path) => ({ path, asked: "sheet.md" })) });
+    assert.deepEqual((await b.waiting("Other.md")).links, []);
+    assert.deepEqual((await b.plan("Sheet.md", "Free.md")).notes?.map((note: { path: string }) => note.path), ["Free.md"]);
+    assert.equal((await b.move("Sheet.md", "Free.md")).result.outcome, "committed");
+    await new Promise((resolve) => setTimeout(resolve, 150)); // No card to wait for: the links are indexed after the answer.
   } finally { b.close(); }
 });

@@ -48,15 +48,20 @@ export function spellsPath(target: string, note: string, source: string): boolea
   return written.replace(/^\/+/u, "") === wanted || path.join(path.dirname(plain(source)), written) === wanted;
 }
 
+const bare = (note: string) => `/${note.normalize("NFC").toLowerCase().replace(/\.md$/u, "")}`;
+/** True when the path of the note ends like the link: alone to do so, it is the note the link leads to. */
+const endsLike = (target: string, note: string) => bare(note).endsWith(bare(linkPath(target).replace(/^\/+/u, "")));
+/** True when a link that leads nowhere would lead to a note at this path. */
+export const asksFor = (target: string, note: string, source: string) => endsLike(target, note) || spellsPath(target, note, source);
+
 /**
  * True when Obsidian had to write the header of the note at `source` again while a linked note was away: a link there is
  * spelled otherwise since, or spells the very path the note had left. The two texts differ only by their links.
  */
 export function headerLinkFollowed(kept: string, now: string, source: string, moves: readonly { from: string; to: string }[]): boolean {
   const targets = (text: string) => { const header = frontmatterEnvelope(text); return header ? split(text.slice(0, header.end)).targets : []; };
-  const current = targets(now), bare = (note: string) => `/${note.normalize("NFC").toLowerCase().replace(/\.md$/u, "")}`;
+  const current = targets(now);
   // A note that moved along may keep its relative links: only a full path is certain there.
   const from = moves.some(({ to }) => to === source) ? "" : source;
-  return targets(kept).some((target, index) => target !== current[index] || moves.some((move) => spellsPath(target, move.to, from) &&
-    !bare(move.from).endsWith(bare(linkPath(target).replace(/^\/+/u, "")))));
+  return targets(kept).some((target, index) => target !== current[index] || moves.some((move) => spellsPath(target, move.to, from) && !endsLike(target, move.from)));
 }

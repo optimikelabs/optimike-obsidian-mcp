@@ -8,6 +8,9 @@ function askedPath(linkPath: string, citing: string): string {
   return (/^\.\.?\//u.test(asked) ? path.join(path.dirname(citing.toLowerCase()), asked) : asked).replace(/^(?:\.\.\/)*\/?/u, "");
 }
 
+/** A note at this path is one Obsidian may choose for the link: same name, path ending like the link. */
+const fits = (asked: string, note: string) => nameOf(note.toLowerCase()) === nameOf(asked) && note.toLowerCase().endsWith(asked);
+
 /**
  * After a rename, Obsidian writes a link again when the list of notes it could lead to has changed, even if it leads to
  * another note than the one that moved (`getLinkpathDest` in 1.16: same name, path ending like the link). A link that
@@ -15,6 +18,14 @@ function askedPath(linkPath: string, citing: string): string {
  */
 export function choiceChanges(linkPath: string, citing: string, target: string, moved: readonly string[]): boolean {
   const asked = askedPath(linkPath, citing);
-  return target.toLowerCase() !== asked &&
-    moved.map((item) => item.toLowerCase()).some((item) => nameOf(item) === nameOf(asked) && item.endsWith(asked));
+  return target.toLowerCase() !== asked && moved.some((item) => fits(asked, item));
+}
+
+/**
+ * The links that lead to no note today and would lead to one at `destination`. The note that takes this name changes none
+ * of them; a second note of the same name, or the first one leaving, makes Obsidian write them again.
+ */
+export function waitingLinks(unresolved: Readonly<Record<string, Readonly<Record<string, number>>>>, destination: string): { path: string; asked: string }[] {
+  return Object.entries(unresolved).flatMap(([citing, links]) =>
+    [...new Set(Object.keys(links).map((link) => askedPath(link.replace(/#.*$/u, ""), citing)))].filter((asked) => fits(asked, destination)).map((asked) => ({ path: citing, asked })));
 }

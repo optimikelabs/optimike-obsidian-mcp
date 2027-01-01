@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BaseErrorCode } from "../types-global/errors.js";
+import { NOTE_NAME_MAX_PATH_UNITS } from "./noteNameRules.js";
 import { writeSwitchMessage } from "./writeSwitchRefusals.js";
 
 /** Bridge native-move refusals that mean something to the caller: [public code, reasonCode, fixed hint]. */
@@ -55,15 +56,20 @@ export function isPlainVaultPath(value: string): boolean {
 
 /**
  * Asks about a destination that another note of the same group still holds. The files Obsidian would touch depend on the
- * name, so it is asked for under a folder that does not exist. A Bridge that creates no folder is asked with a random name.
+ * name, so it is asked for under a folder that does not exist, in place of the first folders when the path would be too
+ * long. A name too long even so, and a Bridge that creates no folder, are asked with a random name.
  */
 export async function askForHeldPath<T>(held: boolean, destination: string, ask: (path: string) => Promise<T>): Promise<T> {
   if (!held) return ask(destination);
-  try { return await ask(`${randomUUID()}/${destination}`); }
+  const tag = randomUUID().slice(0, 8), parts = destination.split("/"), other = `${parts.slice(0, -1).map((part) => `${part}/`).join("")}${tag}.md`;
+  while (parts.length > 1 && parts.join("/").length + tag.length >= NOTE_NAME_MAX_PATH_UNITS) parts.shift();
+  const free = [tag, ...parts].join("/");
+  if (free.length > NOTE_NAME_MAX_PATH_UNITS) return ask(other);
+  try { return await ask(free); }
   catch (error) {
     const reason = (error as { details?: { reasonCode?: unknown } }).details?.reasonCode;
     if (reason !== "destination_not_free" && reason !== "move_destination_not_free") throw error;
-    return ask(`${destination.slice(0, destination.lastIndexOf("/") + 1)}${randomUUID()}.md`);
+    return ask(other);
   }
 }
 

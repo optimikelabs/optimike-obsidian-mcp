@@ -5,6 +5,7 @@ import { asNoteNameMcpError } from "../noteNameMcp.js";
 import { isPublicReasonCode } from "../../utils/internal/errorHandler.js";
 import { noteNameFoldKey } from "../noteNameRules.js";
 import { assertWriteAllowed } from "../writePolicy.js";
+import { NamesTaken } from "./namesTaken.js";
 import type { NativeNoteMoveBackend } from "./nativeNoteMoveOperationAdapter.js";
 import { MOVE_BATCH_PREFIX, type RunView, type Step } from "./undoContract.js";
 import { isUnavailable, reasonOf } from "./undoEngine.js";
@@ -70,7 +71,7 @@ const UNKNOWN = "This batch does not exist, has expired, or was in a file that w
 
 /** Two to twenty-five moves behind one plan. Not a transaction: note by note, stopping at the first refusal. */
 export class NoteMoveBatch {
-  constructor(private readonly runner: UndoRunner, private readonly backend: Pick<NativeNoteMoveBackend, "preflight">,
+  constructor(private readonly runner: UndoRunner, private readonly backend: Pick<NativeNoteMoveBackend, "preflight" | "waiting">,
     private readonly undo: UndoService | undefined,
     private readonly authorize: (phase: "plan" | "apply", sourcePath: string) => void = (phase, sourcePath) =>
       assertWriteAllowed({ operation: phase === "plan" ? "obsidian_note_move_plan" : "obsidian_note_move_apply",
@@ -118,7 +119,7 @@ export class NoteMoveBatch {
     }
 
     const sources = new Set(moves.map((move) => fold(move.sourcePath)));
-    const folders: string[] = [], affected = new Map<number, string[]>(), seals = new Map<number, string>();
+    const folders: string[] = [], affected = new Map<number, string[]>(), seals = new Map<number, string>(), names = new NamesTaken();
     for (const index of order) {
       if (refused.has(index)) continue;
       const { sourcePath, destinationPath } = moves[index];
@@ -131,7 +132,7 @@ export class NoteMoveBatch {
         if (maskedSha256 === undefined) { refuse(index, "move_metadata_unavailable", { hint: NATIVE_MOVE_REFUSALS.metadata_snapshot_unavailable[2] }); continue; }
         seals.set(index, maskedSha256);
         if (!held) folders.push(...sealed.createsFolders ?? []);
-        affected.set(index, sealed.notes.map((note) => note.path));
+        affected.set(index, await names.affectedBy(this.backend, sealed, destinationPath));
       } catch (error) {
         const bridge = nativeMoveBridgeRefusal(error);
         // The switch in Obsidian is off: no line is at fault. Said like the refusal of a single move.

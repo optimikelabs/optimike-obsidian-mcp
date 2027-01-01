@@ -5,8 +5,8 @@ import { writeSwitchMessage, writeSwitchRefusal } from "../writeSwitchRefusals.j
 import { asNoteNameMcpError } from "../noteNameMcp.js";
 import { NATIVE_MOVE_REFUSALS, nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
 import {
-  NATIVE_MOVE_PREFIX, nativeDigest, nativeMovePaths, verifyNativeMovePreflight,
-  type NativeMoveApply, type NativeMoveObservation, type NativeMovePreflight,
+  NATIVE_MOVE_MAX_NEIGHBORS, NATIVE_MOVE_PREFIX, nativeDigest, nativeMovePaths, verifyNativeMovePreflight,
+  type NativeMoveApply, type NativeMoveObservation, type NativeMovePreflight, type WaitingLink,
 } from "../nativeNoteMoveContract.js";
 import {
   ObsidianNoteReplaceConcurrencyError, ObsidianNoteReplaceJournal,
@@ -47,6 +47,8 @@ export interface NativeNoteMoveBackend {
   /** Atomic Write Bridge status; its effect-fence epoch is sealed before dispatch. */
   bridgeStatus?(): Promise<unknown>;
   preflight(sourcePath: string, destinationPath: string): Promise<unknown>;
+  /** Links that lead nowhere today and would lead to a note at this path. */
+  waiting?(destinationPath: string): Promise<WaitingLink[]>;
   apply(request: NativeMoveApply): Promise<unknown>;
   status(operationId: string, preconditionDigest: string): Promise<unknown>;
   /** Text of a Canvas that cites the moved note, kept for undo like the other citing files. */
@@ -168,6 +170,15 @@ export class NativeNoteMoveOperationAdapter {
     } catch { /* No longer there, or the destination is taken: another cause. */ }
     return "native_move_precondition_conflict";
   }
+  /** Files this move leaves as they are, and that the way back would rewrite. They never stop it: unknown or too many, they are left out. */
+  private async waitingNotes(plan: NativeMovePreflight): Promise<string[]> {
+    if (!this.undo?.enabled) return [];
+    try {
+      const links = await this.backend.waiting?.(plan.destinationPath) ?? [];
+      const paths = [...new Set(links.map((link) => link.path))].filter((path): path is string => path !== null && !plan.notes.some((note) => note.path === path));
+      return paths.length > NATIVE_MOVE_MAX_NEIGHBORS ? [] : paths;
+    } catch { return []; }
+  }
   async apply(reference: string, idempotencyKey: string) {
     let row = this.require(reference, idempotencyKey);
     if (row.status !== "planned") return this.status(reference);
@@ -190,7 +201,7 @@ export class NativeNoteMoveOperationAdapter {
       this.authorize("apply", row.path);
       const plan = this.sealed(row);
       const refused = await this.undo?.before(row, { kind: "move", changeRef: NATIVE_MOVE_PREFIX + row.operationId, tool: "obsidian_note_move",
-        newPath: plan.destinationPath }, plan.notes);
+        newPath: plan.destinationPath }, plan.notes, await this.waitingNotes(plan));
       if (refused) return this.receipt(this.journal.transition(row.operationId, ["applying"], refused.outcome, refused.reason, attemptId));
       // Durable effect-fence token before the request exists; a stale owner stops here.
       const fenceEpoch = this.backend.bridgeStatus ? effectFenceEpoch(await this.backend.bridgeStatus()) : undefined;

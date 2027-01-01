@@ -4,6 +4,7 @@ import { noteNameFoldKey } from "../noteNameRules.js";
 import { isWriteSwitchRefusalCode } from "../writeSwitchRefusals.js";
 import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
 import { maskedLinksSha256 } from "./linkForms.js";
+import { NamesTaken } from "./namesTaken.js";
 import { MOVE_BATCH_PREFIX, RUN_PREFIXES, UNDO_CONTRACT_VERSION, UNDO_PREFIX, type RunView, type Step, type UndoReasonCode } from "./undoContract.js";
 import { isUnavailable, reasonOf, type UndoEngine } from "./undoEngine.js";
 import { EARLIER_CHANGES_LOST, type UndoRecorder } from "./undoRecorder.js";
@@ -228,7 +229,7 @@ export class UndoService {
   private async steps(changes: readonly StoredChange[], status: unknown, warnings: UndoWarning[]): Promise<Step[]> {
     const steps: Step[] = [], last = Math.max(...changes.map((change) => change.seq));
     const moves = changes.filter((change) => change.kind === "move").reverse();
-    const texts = new Map<string, Step>(), created: string[] = [];
+    const texts = new Map<string, Step>(), created: string[] = [], names = new NamesTaken();
     // A note the group had already moved has its first text under its first name.
     const movedHere = (path: string, change: StoredChange) => moves.some((move) => move.newPath === path && move.seq < change.seq);
     for (const change of changes) if (change.kind === "move")
@@ -247,7 +248,7 @@ export class UndoService {
       if (kept === undefined) warnings.push({ code: "links_repaired_not_exact" });
       else if (maskedLinksSha256(withoutDates(kept, change.dateKeys)) !== await this.runner.sealMove(from)) warnings.push({ code: "content_changed_since_move", paths: [from] });
       created.push(...await this.engine.createdFolders(change.changeRef!));
-      const affects = await this.checkMove(from, to, held);
+      const affects = await this.checkMove(from, to, held, names);
       steps.push({ type: "move", from, to, maskedSha256: maskedSha256!, affects });
     }
     if (created.length) warnings.push({ code: "created_folders_stay", paths: unique(created) });
@@ -284,8 +285,8 @@ export class UndoService {
   }
 
   /** Every file Obsidian would touch for this move. A closed one among them refuses the undo, without its name. */
-  private async checkMove(from: string, to: string, held: boolean): Promise<string[]> {
-    try { return (await askForHeldPath(held, to, (free) => this.engine.checkMove(from, free))).paths; }
+  private async checkMove(from: string, to: string, held: boolean, names: NamesTaken): Promise<string[]> {
+    try { return (await askForHeldPath(held, to, (free) => this.engine.checkMove(from, free, to, names))).paths; }
     catch (error) {
       if (reasonOf(error) === "note_name_case_collision") refuse("undo_path_taken", { path: to });
       // The path itself was read free just before: what is left is its folder.

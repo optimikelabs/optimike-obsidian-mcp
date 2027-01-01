@@ -179,7 +179,7 @@ export class UndoCapture {
   }
 
   async before(row: ObsidianNoteReplacePlan, change: Pick<PreparedChange, "kind" | "changeRef" | "tool" | "newPath" | "afterText">,
-    sealed: ReadonlyArray<{ path: string; sha256: string; byteLength?: number }>): Promise<CaptureRefusal> {
+    sealed: ReadonlyArray<{ path: string; sha256: string; byteLength?: number }>, waiting: readonly string[] = []): Promise<CaptureRefusal> {
     if (!this.enabled) return undefined;
     try {
       const unavailableReason = change.kind === "delete" ? this.tooLarge(sealed[0].byteLength ?? 0) : undefined;
@@ -196,8 +196,13 @@ export class UndoCapture {
           }
         }
       }
-      this.recorder.prepare({ operationId: row.operationId, path: row.path, bindingFingerprint: row.bindingFingerprint,
-        dateKeys: await this.dateKeys(), ...change, ...(unavailableReason ? { unavailableReason } : {}) }, images);
+      const prepared = { operationId: row.operationId, path: row.path, bindingFingerprint: row.bindingFingerprint,
+        dateKeys: await this.dateKeys(), ...change, ...(unavailableReason ? { unavailableReason } : {}) };
+      // The operation does not touch these: one that cannot be read or kept is no reason to stop it.
+      const more: ChangeImage[] = [];
+      for (const path of waiting) try { more.push({ path, text: (await this.read(path)).content, role: "neighbour" }); } catch { /* Left out. */ }
+      if (more.length) try { this.recorder.prepare(prepared, [...images, ...more]); return undefined; } catch { /* Without them, below. */ }
+      this.recorder.prepare(prepared, images);
       return undefined;
     } catch (error) {
       return { outcome: "rejected", reason: undoCaptureFailure(error) ?? UNDO_CAPTURE_FAILED };

@@ -2,6 +2,7 @@ import type { AxiosRequestConfig } from "axios";
 import { parse as parseYaml } from "yaml";
 import { deniedFolderRefusal, deniedFolders } from "./deniedFolders.js";
 import { isHiddenVaultPath } from "./hiddenVaultPath.js";
+import type { WaitingLink } from "./nativeNoteMoveContract.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type {
   BaseConfigResponse, BaseSchemaResponse, BasesListResponse,
@@ -190,6 +191,12 @@ export async function guardObsidianRequest<T>(request: AxiosRequestConfig, send:
   }
   if (/\/(?:native-note-move|note-delete)\/(?:preflight|apply|status)$/u.test(pathname) && pathname.startsWith(ATOMIC))
     return neighbourhood<T>(request, send);
+  if (pathname === `${ATOMIC}/native-note-move/waiting`) {
+    // A closed file with a link to this name only counts: a batch that would have it rewritten is refused.
+    assertAllowed(data?.destinationPath);
+    const answer = await send<{ links: WaitingLink[] }>(request);
+    return { ...answer, links: answer.links.map(link => link.path !== null && visible(link.path) ? link : { ...link, path: null }) } as T;
+  }
   const base = /^(?:\/extensions\/obsidian-bases-bridge)?\/bases\/(.+)\/(schema|config|upsert)$/u.exec(pathname);
   if (base) {
     const id = decodeURIComponent(base[1]!);
