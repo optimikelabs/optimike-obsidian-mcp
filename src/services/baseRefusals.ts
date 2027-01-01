@@ -1,4 +1,4 @@
-import { WRITE_SWITCH_MESSAGES } from "./writeSwitchRefusals.js";
+import { writeSwitchMessage } from "./writeSwitchRefusals.js";
 
 /**
  * What each Base refusal means, for the caller. Closed texts: they never quote
@@ -10,7 +10,7 @@ const REREAD = "Read the Base again, then plan again.";
 
 export const BASE_REFUSAL_MESSAGES = {
   // Settings of the Bases Bridge.
-  base_writes_disabled: WRITE_SWITCH_MESSAGES.base_writes_disabled,
+  base_writes_disabled: writeSwitchMessage("base_writes_disabled"),
   legacy_base_config_writes_enabled:
     "The Bases Bridge still allows ungoverned writes, which blocks governed Base edits. Nothing was changed. Ask the person to open Settings → Community plugins → Bases Bridge (REST) and turn off “Legacy config writes” (in French: “Compatibilité : écritures de configuration historiques”), then plan again.",
   // The Base after the edit.

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { nativeMovePaths, verifyNativeMovePreflight } from "../nativeNoteMoveContract.js";
-import { bridgeSettingHelp, NATIVE_MOVE_REFUSALS, nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
+import { NATIVE_MOVE_REFUSALS, nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
 import { asNoteNameMcpError } from "../noteNameMcp.js";
 import { isPublicReasonCode } from "../../utils/internal/errorHandler.js";
 import { noteNameFoldKey } from "../noteNameRules.js";
@@ -10,7 +10,7 @@ import type { NativeNoteMoveBackend } from "./nativeNoteMoveOperationAdapter.js"
 import { MOVE_BATCH_PREFIX, type RunView, type Step } from "./undoContract.js";
 import { isUnavailable, reasonOf } from "./undoEngine.js";
 import { refuseUndo } from "./undoRefusal.js";
-import { BRIDGE_SETTINGS } from "./undoPermission.js";
+import { writeSwitchMessage } from "../writeSwitchRefusals.js";
 import type { UndoRunner } from "./undoRunner.js";
 import type { UndoService } from "./undoService.js";
 
@@ -41,7 +41,7 @@ const REASONS: Readonly<Record<string, string>> = {
   undo_step_refused: "move_step_refused", undo_step_uncertain: "move_step_uncertain",
 };
 /** A batch stopped by its switch goes on with the same call; a new plan would refuse the notes already moved. */
-const SWITCHED_OFF = `This note was not moved. ${bridgeSettingHelp(...BRIDGE_SETTINGS.move)} Then make the same call again.`;
+const SWITCHED_OFF = writeSwitchMessage("move_bridge_grant_disabled", { state: "This note was not moved.", next: "make the same call again" });
 const OUTDATED: ReadonlySet<string> = new Set(["undo_note_changed", "undo_note_missing", "move_unannounced_file"]);
 const fold = (path: string) => noteNameFoldKey(path);
 const unique = (values: readonly string[]) => [...new Set(values)];

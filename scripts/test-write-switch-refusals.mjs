@@ -67,7 +67,7 @@ try {
     assert.equal(details.reasonCode, reasonCode, label);
     assert.deepEqual([details.nextAction, details.retryable, details.mutationMayHaveApplied], ["ask_person", false, false], label);
     const text = `${message} ${details.hint ?? ""}`;
-    for (const part of ["Settings → Community plugins", plugin, `“${english}”`, `“${french}”`, "only they decide"]) assert.ok(text.includes(part), `${label}: ${part}\n${text}`);
+    for (const part of ["Settings → Community plugins", `Paramètres → Modules complémentaires → ${plugin}`, plugin, `“${english}”`, `“${french}”`, "only they decide"]) assert.ok(text.includes(part), `${label}: ${part}\n${text}`);
     assert.doesNotMatch(text, /PRIVATE|\b(?:obsidian|bases|operon)_[a-z_]+/u, label);
   };
 

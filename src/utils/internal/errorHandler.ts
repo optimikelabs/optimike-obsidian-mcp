@@ -17,7 +17,7 @@ import { DECLARED_BASE_FEATURES } from "../../services/headlessDeclaredBaseFeatu
 import {
   NOTE_NAME_REASON_CODES, checkNoteName, isNoteNameHint, isNoteNameReasonCode,
 } from "../../services/noteNameRules.js";
-import { bridgeSettingHelp, NATIVE_MOVE_PUBLIC_REASON_CODES, isNativeMoveHint, isPlainVaultPath } from "../../services/nativeNoteMoveRefusals.js";
+import { NATIVE_MOVE_PUBLIC_REASON_CODES, isNativeMoveHint, isPlainVaultPath } from "../../services/nativeNoteMoveRefusals.js";
 import { insteadOfTool } from "../../mcp-server/deniedFoldersGate.js";
 import { refusalGuidance } from "../../services/refusalGuidance.js";
 import { isDatePreparationCheck } from "../../services/datePreparationProvenance.js";
@@ -32,7 +32,7 @@ import {
   OPERON_REFUSAL_CODES, OPERON_REFUSAL_MESSAGES, isOperonRefusalCode,
 } from "../../services/operon/refusalCodes.js";
 import { BASE_REFUSAL_MESSAGES, isBaseRefusalCode } from "../../services/baseRefusals.js";
-import { isWriteSwitchRefusalCode, serverWriteModeMessage, WRITE_SWITCH_MESSAGES } from "../../services/writeSwitchRefusals.js";
+import { isWriteSwitchRefusalCode, serverWriteModeMessage, WRITE_SWITCHES, writeSwitchMessage } from "../../services/writeSwitchRefusals.js";
 import {
   TEXT_PATCH_REFUSAL_CODES, TEXT_PATCH_REFUSAL_MESSAGES, isPublicTaskCandidates, isTextPatchRefusalCode, type PublicTaskCandidates,
 } from "../../services/textPatchRefusals.js";
@@ -401,7 +401,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   ...OPERON_REFUSAL_CODES,
   ...TEXT_PATCH_REFUSAL_CODES,
   ...Object.keys(BASE_REFUSAL_MESSAGES),
-  ...Object.keys(WRITE_SWITCH_MESSAGES),
+  ...Object.keys(WRITE_SWITCHES),
   ...APPLY_CONFIRMATION_REFUSAL_CODES,
   "atomic_bridge_version_unsupported",
   "canvas_field_invalid",
@@ -1012,7 +1012,7 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (isBaseRefusalCode(reasonCode)) return BASE_REFUSAL_MESSAGES[reasonCode];
   if (typeof reasonCode === "string" && NATIVE_MOVE_PUBLIC_REASON_CODES.includes(reasonCode))
     return "The note move was refused. See reasonCode and hint.";
-  if (isWriteSwitchRefusalCode(reasonCode)) return WRITE_SWITCH_MESSAGES[reasonCode];
+  if (isWriteSwitchRefusalCode(reasonCode)) return writeSwitchMessage(reasonCode);
   if (reasonCode === "write_mode_readonly" || reasonCode === "write_requires_full_mode") return serverWriteModeMessage(reasonCode);
   if (code === BaseErrorCode.VALIDATION_ERROR && isNoteNameReasonCode(reasonCode))
     return "The note path is not a valid name on every platform and in Obsidian. See hint and suggestedPath.";

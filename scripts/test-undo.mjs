@@ -14,9 +14,12 @@ import { pathToFileURL } from "node:url";
 const wanted = process.argv.slice(2);
 const sections = {};
 const patch = (search, replacement) => ({ operations: [{ op: "replace_literal", search, replacement }] });
-const inBridge = (english, french) => `This needs a setting that only the person can turn on, in Obsidian: Settings → Community plugins → Optimike Atomic Write Bridge → "${english}" (in French: Paramètres → Modules complémentaires → Optimike Atomic Write Bridge → "${french}"). Ask them.`;
-const missing = (english, french) => `Nothing was changed. ${inBridge(english, french)} Then plan the undo again.`;
-const stoppedFor = (english, french) => `This step changed nothing. ${inBridge(english, french)} Then call obsidian_undo_apply again with the same arguments.`;
+const WHERE = "Settings → Community plugins → Optimike Atomic Write Bridge (in French: Paramètres → Modules complémentaires → Optimike Atomic Write Bridge)";
+const ASK = "Ask the person whether they want to allow it: only they decide, do not change the setting for them. If they do, they";
+const TRASH = "Undoing this creation puts the note in the trash. This setting also allows other deletions of notes, not only this one. ";
+const turnedOff = (what, english, french, state, next, why = "") => `${what} is turned off in Obsidian. This is the default setting. ${state} ${why}${ASK} open ${WHERE} and turn on “${english}” (in French: “${french}”). Then ${next}.`;
+const missing = (what, english, french, why) => turnedOff(what, english, french, "Nothing was changed.", "plan the undo again", why);
+const stoppedFor = (what, english, french, why) => turnedOff(what, english, french, "This step changed nothing.", "call obsidian_undo_apply again with the same arguments", why);
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A vault, its server, and the calls every section needs. */
@@ -59,31 +62,40 @@ async function setup(name, env) {
 
 // --- The names given to the person are those the Bridge shows; the mode of the server is told the same way ---------------------
 sections.permission = async () => {
-  const { BRIDGE_SETTINGS } = await import("../dist/services/operations/undoPermission.js"), { bridgeSettingHelp, NATIVE_MOVE_REFUSALS } = await import("../dist/services/nativeNoteMoveRefusals.js");
-  const bridge = path.join(import.meta.dirname, "../plugins/obsidian-atomic-write-bridge"), source = readFileSync(path.join(bridge, "src/main.ts"), "utf8");
-  assert.equal(bridgeSettingHelp("a", "b").split(` → ${JSON.parse(readFileSync(path.join(bridge, "manifest.json"), "utf8")).name} → `).length, 3, "the name of the plugin, in both languages");
-  const switches = { edit: "allowWrites", create: "allowNoteCreates", move: "allowNativeMoves", delete: "allowNoteDeletes" };
-  assert.deepEqual(Object.keys(BRIDGE_SETTINGS).sort(), Object.keys(switches).sort());
-  // Each switch of the settings screen: the name in both languages, and the grant it turns on.
-  const shown = new Map(source.split("new Setting(").slice(1).flatMap((block) => {
-    const name = /\.setName\(t\(\s*"([^"]+)",\s*"([^"]+)",?\s*\)\)/u.exec(block), field = /\.setValue\(this\.bridge\.(\w+)\)/u.exec(block);
-    return name && field ? [[field[1], [name[1], name[2]]]] : [];
-  }));
-  for (const [grant, field] of Object.entries(switches)) assert.deepEqual(BRIDGE_SETTINGS[grant], shown.get(field), grant);
-  assert.ok(NATIVE_MOVE_REFUSALS.native_moves_disabled[2].includes(bridgeSettingHelp(...BRIDGE_SETTINGS.move)));
+  // Each switch a refusal names: the name in both languages, and the grant it turns on, as the settings screen of its plugin shows them.
+  const { WRITE_SWITCHES } = await import("../dist/services/writeSwitchRefusals.js");
+  const plugins = path.join(import.meta.dirname, "../plugins"), shown = new Map(), names = new Set();
+  for (const plugin of ["obsidian-atomic-write-bridge", "obsidian-bases-bridge"]) {
+    const { name } = JSON.parse(readFileSync(path.join(plugins, plugin, "manifest.json"), "utf8")), source = readFileSync(path.join(plugins, plugin, "src/main.ts"), "utf8");
+    names.add(name);
+    for (const block of source.split("new Setting(").slice(1)) {
+      const label = /\.setName\(\s*t\(\s*"([^"]+)",\s*"([^"]+)",?\s*\),?\s*\)/u.exec(block), field = /\.setValue\(this\.\w+\.(?:settings\.)?(\w+)\)/u.exec(block);
+      if (label && field) shown.set(`${name}: ${field[1]}`, [label[1], label[2]]);
+    }
+  }
+  const fields = { note_writes_disabled: ["allowWrites"], note_create_disabled: ["allowNoteCreates"], move_bridge_grant_disabled: ["allowNativeMoves"], delete_bridge_grant_disabled: ["allowNoteDeletes"],
+    canvas_writes_disabled: ["allowCanvasWrites"], file_create_disabled: ["allowBaseCreates", "allowCanvasCreates"], base_writes_disabled: ["allowAtomicBaseWrites"] };
+  assert.deepEqual(Object.keys(WRITE_SWITCHES).sort(), Object.keys(fields).sort());
+  for (const [code, { plugin, settings }] of Object.entries(WRITE_SWITCHES)) {
+    assert.ok(names.has(plugin), plugin);
+    assert.deepEqual(settings.map(([english, french]) => [english, french]), fields[code].map((field) => shown.get(`${plugin}: ${field}`)), `${code}: ${[...shown.keys()].join(", ")}`);
+  }
 
   const t = await setup("permission");
   t.reset({ "Note.md": "ancien\n", "Partie.md": "x\n" }, ["Archives"]);
   const edit = await t.server.write("obsidian_text_patch", { path: "Note.md", ...patch("ancien", "nouveau") });
   const moved = await t.server.write("obsidian_note_move", { sourcePath: "Partie.md", destinationPath: "Archives/Partie.md" });
   assert.equal(moved.outcome, "committed", JSON.stringify(moved));
-  const server = "Nothing was changed. This needs a setting that only the person can change, in the configuration of this MCP server: MCP_WRITE_MODE=full, then a restart of the server. Ask them. Then plan the undo again.";
+  const server = {
+    guarded: `This operation needs the server setting MCP_WRITE_MODE to be full. Nothing was changed. ${ASK} set MCP_WRITE_MODE to full in the configuration of this server, then restart it. Then plan the undo again.`,
+    readonly: `This server is read-only: its setting MCP_WRITE_MODE is readonly. Nothing was changed. ${ASK} set MCP_WRITE_MODE to guarded (or to full, which moves and deletions need) in the configuration of this server, then restart it. Then plan the undo again.`,
+  };
   for (const [mode, refused, allowed] of [["guarded", [moved], [edit]], ["readonly", [moved, edit], []]]) {
     await t.server.close();
     await t.start({ MCP_WRITE_MODE: mode });
     for (const change of refused) {
       const refusal = await t.refused(change.planRef, "undo_permission_missing");
-      assert.deepEqual([refusal.message, refusal.details.setting, refusal.details.nextAction], [server, "MCP_WRITE_MODE=full", "ask_person"], mode);
+      assert.deepEqual([refusal.message, refusal.details.setting, refusal.details.nextAction], [server[mode], "MCP_WRITE_MODE=full", "ask_person"], mode);
     }
     for (const change of allowed) assert.equal((await t.plan(change.planRef)).state, "planned", mode);
   }
@@ -145,7 +157,7 @@ sections.edit = async () => {
   t.vault.allow.edit = false;
   const permission = await t.refused(gone.planRef, "undo_permission_missing");
   assert.deepEqual([permission.message, permission.details.setting, permission.details.nextAction],
-    [missing("Allow note edits", "Autoriser les écritures atomiques"), "Allow note edits", "ask_person"]);
+    [missing("Editing notes", "Allow note edits", "Autoriser les écritures atomiques"), "Allow note edits", "ask_person"]);
   t.vault.allow.edit = true;
   // Taken back between the preview and the execution: the answer still says which setting, and the same plan finishes later.
   const tardy = await t.server.write("obsidian_note_create", { path: "Tard.md", content: "a\n" });
@@ -154,7 +166,7 @@ sections.edit = async () => {
   t.vault.allow.edit = false;
   const blocked = await t.apply(latePlan);
   assert.deepEqual([blocked.state, blocked.steps[0].reasonCode, blocked.steps[0].setting, blocked.guidance],
-    ["stopped", "undo_permission_missing", "Allow note edits", stoppedFor("Allow note edits", "Autoriser les écritures atomiques")]);
+    ["stopped", "undo_permission_missing", "Allow note edits", stoppedFor("Editing notes", "Allow note edits", "Autoriser les écritures atomiques")]);
   assert.equal(t.vault.notes.get("Tard.md"), "b\n");
   t.vault.allow.edit = true;
   const finished = await t.apply(latePlan);
@@ -337,7 +349,7 @@ sections.create = async () => {
   t.vault.notes.set("Dossier/Gardée.md", "a\n");
   t.vault.allow.delete = false;
   const permission = await t.refused(kept.planRef, "undo_permission_missing");
-  assert.equal(permission.message, missing("Allow note deletion", "Autoriser les suppressions gouvernées de notes"));
+  assert.equal(permission.message, missing("Deleting notes", "Allow note deletion", "Autoriser les suppressions gouvernées de notes", TRASH));
   assert.equal(permission.details.setting, "Allow note deletion");
   assert.equal(permission.details.nextAction, "ask_person");
   t.vault.allow.delete = true;
@@ -352,7 +364,7 @@ sections.create = async () => {
   t.vault.allow.delete = false;
   const stopped = await t.apply(plan);
   assert.deepEqual([stopped.state, stopped.steps[0].reasonCode, stopped.guidance],
-    ["stopped", "undo_permission_missing", stoppedFor("Allow note deletion", "Autoriser les suppressions gouvernées de notes")]);
+    ["stopped", "undo_permission_missing", stoppedFor("Deleting notes", "Allow note deletion", "Autoriser les suppressions gouvernées de notes", TRASH)]);
   assert.equal(t.vault.notes.get("Dossier/Gardée.md"), "a\n");
   t.vault.allow.delete = true;
   assert.equal((await t.apply(plan)).state, "done");

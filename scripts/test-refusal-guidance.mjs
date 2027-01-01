@@ -215,9 +215,25 @@ for (const [toolName, code, details, message, released] of [
     assert.equal(readonly.includes(install), installed, file);
     assert.equal(readonly.includes("set MCP_WRITE_MODE to guarded"), !installed, file);
     assert.match(full, /MCP_WRITE_MODE to be full/u);
-    // The installer never sets full: its command would not help.
-    assert.ok(!full.includes(install));
+    // The installer gives both: the same command, and the same question in Obsidian.
+    assert.equal(full.includes(install), installed, file);
     assert.equal(full.includes("restart it"), !installed, file);
+  }
+  // No tool of an installed server deletes a note: only undoing a creation may ask for that right, and it says why.
+  const { permissionMessage } = await import("../dist/services/operations/undoPermission.js");
+  process.env.MCP_BACKEND_PID_FILE = "/home/a/.local/state/optimike-obsidian-mcp/install/backend.json";
+  const installedDeletion = text("delete_bridge_grant_disabled");
+  assert.match(installedDeletion, /^Deleting notes is turned off in Obsidian.*Nothing was changed\. The person can delete the note in Obsidian\.$/u);
+  assert.doesNotMatch(installedDeletion, /Allow note deletion|turn on/u);
+  for (const undoing of [permissionMessage("Allow note deletion"), permissionMessage("Allow note deletion", true)])
+    assert.match(undoing, /Undoing this creation puts the note in the trash\. This setting also allows other deletions of notes.*Settings → Community plugins → Optimike Atomic Write Bridge .*Paramètres → Modules complémentaires → Optimike Atomic Write Bridge.*“Allow note deletion”/u);
+  delete process.env.MCP_BACKEND_PID_FILE;
+  assert.match(text("delete_bridge_grant_disabled"), /“Allow note deletion”/u);
+  // A change that may have been applied never reads "Nothing was changed.", whatever the tool.
+  for (const tool of ["obsidian_undo_apply", "obsidian_note_move_apply", "obsidian_text_patch_apply"]) {
+    const { error } = refuse(tool, FORBIDDEN, { reasonCode: "move_bridge_grant_disabled", mutationMayHaveApplied: true });
+    assert.equal(error.details.mutationMayHaveApplied, true, tool);
+    assert.doesNotMatch(error.message, /Nothing was changed/u, tool);
   }
   if (saved === undefined) delete process.env.MCP_BACKEND_PID_FILE;
   else process.env.MCP_BACKEND_PID_FILE = saved;

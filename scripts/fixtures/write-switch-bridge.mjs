@@ -91,7 +91,7 @@ export class WriteSwitchBridge {
     const create = (kind, allowed, disabled) => allowed
       ? send(200, { contractVersion: 1, path: body.path, bindingFingerprint: this.binding, absent: true, enabled: true, ...kind })
       : refuse(403, disabled);
-    const note = { path: body.sourcePath ?? body.path, sha256: sha256("First line\n") };
+    const note = { path: body.sourcePath ?? body.path, sha256: sha256(this.files[body.sourcePath ?? body.path] ?? "") };
 
     switch (pathname) {
       case "/": return send(200, { service: "Obsidian Local REST API", authenticated: true, versions: { obsidian: "fixture", self: "5.0.2" } });
@@ -110,7 +110,7 @@ export class WriteSwitchBridge {
           updateLinks: true, notes: [{ ...note, references: [], backlinks: [], unresolved: [] }] }))
         : refuse(400, "native_moves_disabled");
       case `${WRITE}/note-delete/preflight`: return this.on.delete
-        ? send(200, sealNoteDelete({ ...note, bindingFingerprint: this.binding, byteLength: 11, backlinks: [], acknowledgeBacklinks: body.acknowledgeBacklinks, trashOption: "local" }))
+        ? send(200, sealNoteDelete({ ...note, bindingFingerprint: this.binding, byteLength: Buffer.byteLength(this.files[body.path] ?? ""), backlinks: [], acknowledgeBacklinks: body.acknowledgeBacklinks, trashOption: "local" }))
         : refuse(400, "note_delete_disabled");
       case `${BASES}/status`: return send(200, {
         ...common, plugin: { id: "obsidian-bases-bridge", version: "1.4.0" },

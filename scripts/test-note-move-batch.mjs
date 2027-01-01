@@ -317,7 +317,7 @@ sections.refused = async () => {
   t.vault.allow.move = false;
   const stopped = await t.apply(plan);
   assert.deepEqual([stopped.state, stopped.steps[0].reasonCode, t.moved()], ["stopped", "move_bridge_grant_disabled", []]);
-  const setting = (hint) => assert.match(hint ?? "", /not moved\. .*Settings → Community plugins → Optimike Atomic Write Bridge → "Allow note moves and renames" .*Paramètres → Modules complémentaires → .*"Autoriser les déplacements natifs gouvernés".* the same call again\./u);
+  const setting = (hint) => assert.match(hint ?? "", /not moved\. .*Settings → Community plugins → Optimike Atomic Write Bridge .*Paramètres → Modules complémentaires → .*“Allow note moves and renames” .*“Autoriser les déplacements natifs gouvernés”.* the same call again\./u);
   setting(stopped.steps[0].hint);
   assert.deepEqual(stopped.steps.slice(1).map((step) => step.hint), repeat(undefined, 9));
   // Refused at the plan: the same words as a single move, not a request to correct.
@@ -341,7 +341,7 @@ sections.refused = async () => {
   await t.start({ MCP_WRITE_MODE: "guarded" });
   for (const answer of [await t.plan(back), await t.apply(later)]) {
     assert.equal(answer.error.details.reasonCode, "write_requires_full_mode", JSON.stringify(answer));
-    assert.match(answer.error.message, /^Refused before any change\. .*MCP_WRITE_MODE=full.* Only the person decides this\./u);
+    assert.match(answer.error.message, /MCP_WRITE_MODE to be full\. Nothing was changed\. .*only they decide/u);
   }
   await t.end();
 

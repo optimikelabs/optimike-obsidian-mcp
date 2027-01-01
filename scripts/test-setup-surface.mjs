@@ -157,15 +157,8 @@ test("a move refused by its switch: the AI reads the setting, in English and Fre
   const { ai, seen } = await installed(t, "full");
   const error = await refusal(ai, "obsidian_note_move_plan", { sourcePath: "A.md", destinationPath: "B.md", idempotencyKey: "one" });
   const text = JSON.stringify(error);
-  assert.match(text, /The note was not moved\./u, `${text} ${seen.join(", ")}`);
-  assert.match(text, /Settings → Community plugins → Optimike Atomic Write Bridge → .{1,2}Allow note moves and renames/u);
-  assert.match(text, /Paramètres → Modules complémentaires → Optimike Atomic Write Bridge → .{1,2}Autoriser les déplacements natifs gouvernés/u);
+  assert.match(text, /Moving and renaming notes is turned off in Obsidian\..*Nothing was changed\./u, `${text} ${seen.join(", ")}`);
+  assert.match(text, /Settings → Community plugins → Optimike Atomic Write Bridge .*“Allow note moves and renames”/u);
+  assert.match(text, /Paramètres → Modules complémentaires → Optimike Atomic Write Bridge.*“Autoriser les déplacements natifs gouvernés”/u);
   assert.match(text, /ask_person/u);
-});
-
-test("the settings named in the refusals are the ones the plugin shows", () => {
-  const shown = fs.readFileSync(path.join(root, "plugins", "obsidian-atomic-write-bridge", "src", "main.ts"), "utf8");
-  const said = ["services/nativeNoteMoveRefusals.ts", "utils/internal/errorHandler.ts"].flatMap((file) => [...fs.readFileSync(path.join(root, "src", file), "utf8").matchAll(/bridgeSettingHelp\("([^"]+)", "([^"]+)"\)/gu)]);
-  assert.equal(said.length, 2);
-  for (const [, english, french] of said) assert.ok(shown.includes(`t("${english}", "${french}")`), english);
 });

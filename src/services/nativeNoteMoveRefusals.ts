@@ -1,9 +1,5 @@
 import { BaseErrorCode } from "../types-global/errors.js";
-import { WRITE_SWITCH_MESSAGES } from "./writeSwitchRefusals.js";
-
-/** Where the person turns on a write setting, with the words Obsidian shows in English and in French. */
-export const bridgeSettingHelp = (english: string, french: string): string =>
-  `This needs a setting that only the person can turn on, in Obsidian: Settings → Community plugins → Optimike Atomic Write Bridge → "${english}" (in French: Paramètres → Modules complémentaires → Optimike Atomic Write Bridge → "${french}"). Ask them.`;
+import { writeSwitchMessage } from "./writeSwitchRefusals.js";
 
 /** Bridge native-move refusals that mean something to the caller: [public code, reasonCode, fixed hint]. */
 export const NATIVE_MOVE_REFUSALS = {
@@ -22,7 +18,7 @@ export const NATIVE_MOVE_REFUSALS = {
   metadata_snapshot_unavailable: [BaseErrorCode.CONFLICT, "move_metadata_unavailable",
     "Obsidian could not give a stable metadata snapshot of the source or of a note linking to it (note missing, cache not ready or vault changing). Check the source path, wait a moment, then replan."],
   native_moves_disabled: [BaseErrorCode.FORBIDDEN, "move_bridge_grant_disabled",
-    WRITE_SWITCH_MESSAGES.move_bridge_grant_disabled],
+    writeSwitchMessage("move_bridge_grant_disabled")],
   native_preference_unavailable: [BaseErrorCode.SERVICE_UNAVAILABLE, "move_preference_unavailable",
     "Obsidian's Automatically update internal links preference could not be read, and a move never assumes it. Retry once Obsidian is fully loaded."],
   update_links_disabled_for_linked_note: [BaseErrorCode.FORBIDDEN, "move_update_links_disabled",

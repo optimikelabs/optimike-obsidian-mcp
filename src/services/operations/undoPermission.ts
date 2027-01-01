@@ -1,11 +1,10 @@
-import { bridgeSettingHelp } from "../nativeNoteMoveRefusals.js";
+import { config } from "../../config/index.js";
+import { serverWriteModeMessage, WRITE_SWITCHES, writeSwitchMessage, type WriteSwitchRefusalCode } from "../writeSwitchRefusals.js";
 import type { Step } from "./undoContract.js";
 
 export type Grant = "edit" | "create" | "move" | "delete";
-/** The settings of the Bridge under the names its screen shows, in English and in French. A test compares them with its source. */
-export const BRIDGE_SETTINGS: Readonly<Record<Grant, readonly [string, string]>> = {
-  edit: ["Allow note edits", "Autoriser les écritures atomiques"], create: ["Allow note creation", "Autoriser la création exclusive de notes"],
-  move: ["Allow note moves and renames", "Autoriser les déplacements natifs gouvernés"], delete: ["Allow note deletion", "Autoriser les suppressions gouvernées de notes"],
+const SWITCHES: Readonly<Record<Grant, WriteSwitchRefusalCode>> = {
+  edit: "note_writes_disabled", create: "note_create_disabled", move: "move_bridge_grant_disabled", delete: "delete_bridge_grant_disabled",
 };
 export const SERVER_SETTING = "MCP_WRITE_MODE=full";
 /** Refusals that come from the mode of the server, not from Obsidian. */
@@ -13,15 +12,17 @@ export const isServerModeRefusal = (reason: string | undefined) => reason === "w
 
 const STEP_GRANTS: Partial<Record<Step["type"], Grant>> = { restore_text: "edit", move: "move", trash: "delete", recreate: "create" };
 export const grantOf = (step: Step): Grant | undefined => STEP_GRANTS[step.type];
-export const settingName = (grant: Grant | "server"): string => grant === "server" ? SERVER_SETTING : BRIDGE_SETTINGS[grant][0];
+export const settingName = (grant: Grant | "server"): string => grant === "server" ? SERVER_SETTING : WRITE_SWITCHES[SWITCHES[grant]].settings[0][0];
+
+/** A grant the person may refuse for what else it opens: the request says undo, not deletion. */
+const TRASH = "Undoing this creation puts the note in the trash. This setting also allows other deletions of notes, not only this one.";
 
 /** Where the person finds the setting an undo misses. `stopped`: an undo already under way, whose earlier steps may have written. */
 export function permissionMessage(setting: string, stopped = false): string {
-  const bridge = Object.values(BRIDGE_SETTINGS).find(([english]) => english === setting);
-  const [opening, next] = stopped ? ["This step changed nothing.", "call obsidian_undo_apply again with the same arguments"] : ["Nothing was changed.", "plan the undo again"];
-  const help = bridge ? bridgeSettingHelp(...bridge)
-    : `This needs a setting that only the person can change, in the configuration of this MCP server: ${SERVER_SETTING}, then a restart of the server. Ask them.`;
-  return `${opening} ${help} Then ${next}.`;
+  const wording = stopped ? { state: "This step changed nothing.", next: "call obsidian_undo_apply again with the same arguments" } : { next: "plan the undo again" };
+  const grant = (Object.keys(SWITCHES) as Grant[]).find((name) => settingName(name) === setting);
+  return grant ? writeSwitchMessage(SWITCHES[grant], { ...wording, ...(grant === "delete" ? { why: TRASH } : {}) })
+    : serverWriteModeMessage(config.mcpWriteMode === "readonly" ? "write_mode_readonly" : "write_requires_full_mode", wording);
 }
 
 type Capability = { bindingFingerprint?: unknown; enabled?: unknown; supported?: unknown; restore?: unknown } | undefined;
