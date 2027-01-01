@@ -44,6 +44,12 @@ requête peuvent utiliser les tables de propriétés JSON du Bridge sur les cham
 de fichier et sur certaines valeurs YAML. Les comparaisons enregistrées
 impliquant des dates ou des liens exigent Desktop.
 
+`props` contient aussi les colonnes de la vue, comme avec Obsidian. Elles sont
+lues pour la page rendue seulement et ne causent jamais de refus : `warnings`
+nomme les colonnes qui ne sont pas rendues (taille et dates du fichier, noms de
+propriété inhabituels) et compte les notes dont l’en-tête ne peut pas être lu
+exactement comme Obsidian le lit.
+
 Dans les filtres enregistrés, les séparateurs reconnus sont l’espace ASCII,
 la tabulation et les sauts de ligne LF et CR. Les autres séparateurs Unicode,
 caractères de format et caractères de contrôle hors des chaînes exigent
