@@ -377,6 +377,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "headless_markdown_plan_protected_key",
   "headless_note_path_spelling",
   "headless_date_policy_unavailable",
+  "headless_date_key_unsupported",
   "upstream_sync_write_blocked",
   "proposal_input_invalid",
   "proposal_authority_mismatch",
@@ -975,6 +976,8 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
     return "La note n'a pas encore de date de création, et la faire dater par le plugin de dates supprimerait les commentaires de ses propriétés. Rien n'a été modifié. Demandez au propriétaire du coffre d'ajouter cette date dans Obsidian ou de déplacer ces commentaires dans le corps de la note, puis relancez le plan. Ne réessayez pas avant.";
   if (reasonCode === "date_preparation_would_change_values")
     return "La note n'a pas encore de date de création, et la faire dater par le plugin de dates changerait le texte d'une valeur de ses propriétés, comme 1.50 qui devient 1.5 ou 007 qui devient 7. Rien n'a été modifié. Demandez au propriétaire du coffre d'ajouter lui-même la date de création dans Obsidian, en mode source, puis relancez le plan : il nommera avant l'accord ce que le plugin de dates réécrira. Les guillemets transforment un nombre en texte : ne les conseillez que pour un code ou un numéro de téléphone, comme 007 ou 0612345678. Ne réessayez pas avant.";
+  if (reasonCode === "headless_date_key_unsupported")
+    return "Nothing was written. This note has a date property whose name is between quotes, or written in another unusual way, and without Obsidian this server cannot update that date. Remove the quotes around the name of that property with obsidian_note_replace_plan, keeping its value, then plan this change again; or make the change while Obsidian is open.";
   if (reasonCode === "create_dates_require_frontmatter")
     return "La note n'a pas été créée. Un plugin de dates est actif dans ce coffre et le contenu n'a aucune propriété : ajoutez au moins une propriété en tête de la note, puis relancez le plan.";
   if (reasonCode === "date_preparation_fdm_pending")

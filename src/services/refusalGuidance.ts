@@ -54,7 +54,7 @@ const REFUSED_BEFORE_ANY_WRITE: ReasonCodesByAction = {
     "note_name_invisible_character", "note_name_invalid_unicode", "note_name_leading_dot", "note_name_edge_space",
     "note_name_trailing_dot", "note_name_reserved_name", "note_name_extension", "note_name_segment_too_long",
     "note_name_too_long", "note_name_case_collision",
-    "headless_note_path_spelling", "headless_markdown_invalid_path", "headless_markdown_plan_protected_key",
+    "headless_note_path_spelling", "headless_markdown_invalid_path", "headless_markdown_plan_protected_key", "headless_date_key_unsupported",
     "move_destination_not_free", "move_path_invalid", "move_same_or_case_only_path", "delete_path_invalid",
     // Text and frontmatter patches.
     "task_line_touched", "operon_task_refused", "task_text_invalid", "task_ambiguous", "literal_not_unique", "frontmatter_touched", "replace_all_intent_required",

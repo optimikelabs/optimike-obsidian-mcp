@@ -20,7 +20,7 @@ import { checkConfiguredHeadlessSyncWrite } from "../upstreamSyncEvidence.js";
 import { syncReceiptAdmitsSeal, type SealedSyncReceipt } from "../upstreamSyncReceipt.js";
 import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
-import { addsCreationDate, describeDateRewrite, normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates, undatedSha256, type DateRewrite, type SealedDates } from "./filesystemDatePolicy.js";
+import { addsCreationDate, describeDateRewrite, normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates, stampSealedDates, undatedSha256, type DateRewrite, type SealedDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import type { FilesystemWriteAuthority, FilesystemWriteCommand } from "./headlessWriteAuthority.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
@@ -282,12 +282,21 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
         datePolicy.digest !== (await this.datePolicy()).digest) changed();
     const { receipt } = await this.requireFreshSync();
     const undated = undatedSha256(datePolicy, content);
+    const dateRewrite = describeDateRewrite(datePolicy, proposed, content);
+    // The application's own check, at a time that dates the note: a date line it does not recognize, such as one under
+    // a quoted name, would stop every application of this plan.
+    const application = stampSealedDates(datePolicy, { policyDigest: datePolicy.digest, undatedSha256: undated, rewrite: dateRewrite, maxBytes: Infinity },
+      relative, content, source, Date.now() + 600_000);
+    if ("refusal" in application && application.refusal === "seal") {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The date property of this note is written in a form that cannot be dated without Obsidian.",
+        { reasonCode: "headless_date_key_unsupported" });
+    }
     const seal = {
       family, composedFrontmatter, intentDigest, basis, policyDigest: operationDigest({ permissions, datePolicy: datePolicy.digest }),
       syncReceiptFingerprint: receipt!.fingerprint,
       syncReceipt: { vaultBinding: receipt!.vaultBinding, clientBinding: receipt!.clientBinding, pullStartedAt: receipt!.pullStartedAt },
       projectedSha256: hash(proposed),
-      dateRewrite: describeDateRewrite(datePolicy, proposed, content),
+      dateRewrite,
       undatedSha256: undated,
     };
     return { content, proof: { ...seal, digest: this.sealDigest(seal, undated) } };

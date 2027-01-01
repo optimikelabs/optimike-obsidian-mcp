@@ -22,6 +22,8 @@ const accentNote = accentDirectory + "/Note.md";
 const dates = ".obsidian/plugins/frontmatter-date-manager/data.json";
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const original = "\uFEFF---\r\nlabel: old\r\n---\r\n\r\nOriginal body.\r\n";
+// Its modification date is under a quoted name: the application does not recognize that line.
+const quoted = '---\n"updated_at": 2026-01-02T00:00:00\nlabel: old\n---\n\nOriginal body.\n';
 const next = original.replace("Original body.", "Changed body.");
 const dateConfig = {
   enableAutoUpdate: true, enableCreateTime: true, headerCreated: "created_at", headerUpdated: "updated_at",
@@ -117,6 +119,7 @@ try {
   await writeFile(path.join(vault, "Allowed/Tasks.md"), "---\nlabel: old\n---\n- [ ] Plain\n- [ ] Recurring 🔁 every day\n- [/] Custom\n"
     + "- [ ] Dated 📅 2026-01-02\n- [ ] Operon {{operonId:: 01ABC}}\n");
   await writeFile(path.join(vault, "Allowed/Invalid.md"), "---\na: [\n---\n\nOriginal body.\n");
+  await writeFile(path.join(vault, "Allowed/Quoted.md"), quoted);
   await writeFile(path.join(vault, "Allowed/Null.md"), "---\nnull\n---\n\nOriginal body.\n");
   // Space and NBSP are distinct physical names even on normalization-insensitive APFS.
   await writeFile(path.join(vault, "Allowed/café note.md"), original);
@@ -250,6 +253,8 @@ try {
       ["note_create", create("create-collision", "Allowed/CAFÉ NOTE.md"), "note_name_case_collision"],
       ["text_patch", patch("yaml", "Allowed/Invalid.md"), "invalid_frontmatter"],
       ["text_patch", patch("yaml-null", "Allowed/Null.md"), "invalid_frontmatter"],
+      ["text_patch", patch("quoted-date", "Allowed/Quoted.md"), "headless_date_key_unsupported"],
+      ["frontmatter_patch", fm("quoted-date-fm", "Allowed/Quoted.md"), "headless_date_key_unsupported"],
       ["frontmatter_patch", fm("protected", note, "created_at"), "headless_markdown_plan_protected_key"],
       ["note_replace", { ...replace("stale-cas"), expectedBeforeSha256: "0".repeat(64) }, "note_replace_base_changed"],
       ["text_patch", { ...patch("optimike:proposal:v1:stale"), proposal: { ...proposal, baseSha256: "0".repeat(64) } }, "proposal_base_changed"],
@@ -262,6 +267,9 @@ try {
     }
     assert.equal((await rows()).length, 8, "target or policy refusals must publish no journal row");
     assert.deepEqual(await snapshot(), before, "refusals must preserve every vault entry");
+    const unquoted = await call(enabled, "note_replace_plan", { path: "Allowed/Quoted.md", idempotencyKey: "unquote", expectedBeforeSha256: sha(quoted),
+      nextContent: quoted.replace('"updated_at"', "updated_at") });
+    assert.equal(unquoted.phase, "planned", "the way out that the refusal gives");
   } finally { await enabled.close(); }
 
   // Inspect the same durable rows handed to a future effect implementation.

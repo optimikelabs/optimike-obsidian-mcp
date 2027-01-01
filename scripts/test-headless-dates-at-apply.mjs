@@ -288,6 +288,9 @@ try {
     assert.equal(refusal(sealed, { maxBytes: 10 }), "size");
     assert.equal(refusal(sealed, { rewrite: { ...seal.rewrite, rewrittenFields: ["created_at", "updated_at"] } }), "dates",
       "a field the seal dated and the policy does not date now");
+    const quoted = text => text.replace("updated_at:", '"updated_at":');
+    assert.equal(dates.stampSealedDates(live, { ...seal, undatedSha256: dates.undatedSha256(live, quoted(sealed)), rewrite: undefined },
+      "Allowed/U7.md", quoted(sealed), { content: quoted(before) }, now).refusal, "seal", "a date under a quoted name, which the plan now refuses");
   });
 
   await check("U8 every plan transition, the commit included, is refused when the plan changed since the revision it was decided on", () => {
