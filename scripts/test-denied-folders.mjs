@@ -186,6 +186,7 @@ const parts = {
   async "headless-bases"() {
     const table = (extra) => ({ views: [{ type: "table", name: "Table", ...extra }] });
     const bases = [table(), table({ limit: 1 }), table({ order: ["file.name", "humeur"], sort: [{ property: "file.name", direction: "DESC" }] }), table({ sort: [{ property: "note.krypte", direction: "ASC" }] }),
+      table({ groupBy: { property: "note.krypte", direction: "ASC" } }),
       ...['file.name == "Zorglub"', 'file.hasLink("Zorglub")', 'file.folder == "Journal intime"', 'humeur == "calme"', "krypte == 1", "file.backlinks.length > 0", 'file("Zorglub").properties.krypte == 1']
         .map((filter) => ({ filters: { and: [filter] }, ...table() })), ...LEAKING_BASES];
     const requests = [{}, { filter: { "file.name": { contains: "Zorglub" } } }, { filter: { krypte: 1 } }, { sort: [{ prop: "file.name", dir: "desc" }], limit: 1 }];

@@ -2,7 +2,8 @@ import type { BaseQueryRow } from "./obsidianRestAPI/types.js";
 
 /**
  * What Obsidian's screen shows for a view and the returned rows do not. Each sentence names only what the .base file
- * itself says, never the content of a note.
+ * itself says, never the content of a note. A property the rows do not carry is not named: with a folder closed to the
+ * AI, its name could be one that only closed notes use.
  */
 type View = Readonly<Record<string, unknown>>;
 type Rows = ReadonlyArray<Pick<BaseQueryRow, "props">>;
@@ -20,8 +21,9 @@ function missingGroups({ groupBy }: View, rows: Rows): string | undefined {
   if (!record(groupBy) || typeof groupBy.property !== "string" || !groupBy.property) return undefined;
   const name = groupBy.property, bare = name.replace(/^(?:note|formula)\./u, "");
   const key = [name, bare, `note.${bare}`].find((candidate) => rows.some(({ props }) => props[candidate] !== undefined));
-  return `Obsidian shows this view in groups, by ${name} (${String(groupBy.direction ?? "ASC")}). These rows are not grouped; ${
-    key ? `the group of a row is its "${key}".` : "they do not carry the group."}`;
+  const order = String(groupBy.direction ?? "ASC");
+  return key ? `Obsidian shows this view in groups, by ${name} (${order}). These rows are not grouped; the group of a row is its "${key}".`
+    : `Obsidian shows this view in groups (${order}). These rows are not grouped and do not carry the group; the .base file names its property.`;
 }
 
 /** The Bridge returns seven file columns and drops the others. A note column may be absent because every note lacks it. */
@@ -32,9 +34,24 @@ export function missingFileColumns(view: View | undefined, rows: Rows): string |
   return rows.length && missing.length ? `Obsidian shows this view with columns that are not returned here: ${missing.join(", ")}.` : undefined;
 }
 
-export function baseViewGaps(view: View | undefined, rows: Rows): string[] {
+const qualified = (property: string) => property === "file" ? "file.file" : /^(?:file|note|formula)\./u.test(property) ? property : `note.${property}`;
+
+/** The screen sorts on a hidden property; `base:query`, which selects the rows, skips it. A limit then keeps other rows. */
+function hiddenSort({ sort, order, limit }: View, ordered: boolean): string | undefined {
+  if (!Array.isArray(sort)) return undefined;
+  const shown = new Set((Array.isArray(order) ? order : ["file.name"]).filter((name) => typeof name === "string").map(qualified));
+  const hidden = sort.some((item) => record(item) && typeof item.property === "string" && item.property &&
+    (item.direction === "ASC" || item.direction === "DESC") && !shown.has(qualified(item.property)));
+  const limited = typeof limit === "number" && limit > 0;
+  if (!hidden || (ordered && !limited)) return undefined;
+  return `Obsidian sorts this view by a property that no column shows. That sort is not applied here: ${
+    limited ? `the view is limited to ${limit}, and these rows may not be the ones Obsidian shows.` : "the .base file names it, and `sort` takes it."}`;
+}
+
+/** `ordered`: the request gave its own sort, which replaces the order of the view but not the rows its limit keeps. */
+export function baseViewGaps(view: View | undefined, rows: Rows, ordered: boolean): string[] {
   if (!view || !rows.length) return [];
-  return [missingGroups(view, rows)].filter((gap): gap is string => gap !== undefined);
+  return [missingGroups(view, rows), hiddenSort(view, ordered)].filter((gap): gap is string => gap !== undefined);
 }
 
 export const VIEW_GAPS_UNKNOWN = "The settings of this view could not be read, so what Obsidian shows and these rows lack is not known.";

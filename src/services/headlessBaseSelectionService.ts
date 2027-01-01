@@ -349,7 +349,7 @@ export class HeadlessBaseSelectionService {
       } catch { unreadable++; }
     }
     if (unreadable) warnings.push(`Without Obsidian, the columns of the view could not be read in ${unreadable} note(s) of this page.`);
-    warnings.push(...baseViewGaps(selection.view, pageRows));
+    warnings.push(...baseViewGaps(selection.view, pageRows, sort.length > 0));
 
     const after = await reader.readBase(definition.diskPath);
     for (const [diskPath, digest] of observed) {

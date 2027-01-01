@@ -86,7 +86,7 @@ async function bridgeViewGaps(obsidianService: ObsidianRestApiService, params: B
     const { yaml, json } = await obsidianService.getBaseConfig(params.base_id, context);
     if (baseSnapshot && baseSnapshot.sha256 !== createHash("sha256").update(yaml, "utf8").digest("hex")) return [VIEW_GAPS_UNKNOWN];
     const view = queriedView(json, params.view), columns = missingFileColumns(view, rows);
-    return [...baseViewGaps(view, rows), ...(columns ? [columns] : [])];
+    return [...baseViewGaps(view, rows, !!params.sort?.length), ...(columns ? [columns] : [])];
   } catch {
     return [VIEW_GAPS_UNKNOWN];
   }

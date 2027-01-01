@@ -395,8 +395,10 @@ for counting, timestamp fallbacks and hash limits.
   `props` holds the configured `properties`, then the note and file columns of
   the requested view under the names written in the Base (Bases Bridge 1.3.5).
   A column already returned under another name is not repeated. The saved sort
-  is followed when the view shows the sorted column. Rows come back as one
-  list: `warnings` names the property a grouped view is grouped by, and the
+  is followed when the view shows the sorted column; otherwise `warnings` says
+  which sort was not applied, and whether the view limit then keeps other rows
+  than Obsidian. Rows come back as one
+  list: `warnings` says when the view is grouped, and names the
   columns Obsidian shows that are not returned, such as `file.tags`.
 - The optional `bases_query.filter` is a JSON object. A property table such as
   `{"status":"open","priority":{"gte":2}}` requires all its conditions.

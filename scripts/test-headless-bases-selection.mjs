@@ -237,7 +237,8 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
       assert.ok(!entry.path.endsWith("/formula-column.base"), "native formula output was omitted: " + name);
       const expectedRows = eligibleSort ? ["Data/Alpha.md"] : markdownRows;
       const { warnings, baseSnapshot, ...resultCore } = JSON.parse(JSON.stringify(result));
-      assert.deepEqual(warnings, [], name);
+      assert.deepEqual(warnings, entry.path.endsWith("/native-sort.base")
+        ? ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the .base file names it, and `sort` takes it."] : [], name);
       assert.deepEqual(baseSnapshot, {
         contractVersion: 1, path: entry.path,
         sha256: createHash("sha256").update(yaml).digest("hex"),
@@ -612,12 +613,15 @@ test("the columns of the view are returned under the names of the Base, for the 
 
 test("without Obsidian too, what a view shows and the rows lack is said", async t => {
   const root = await vault(t, {
-    "Views.base": `filters: 'file.inFolder("Data")'\nviews:\n  - type: table\n    name: Grouped\n    order: [file.name, status]\n    groupBy: {property: note.status, direction: DESC}\n`,
+    "Views.base": `filters: 'file.inFolder("Data")'\nviews:\n  - type: table\n    name: Grouped\n    order: [file.name, status]\n    groupBy: {property: note.status, direction: DESC}\n` +
+      "  - type: table\n    name: Sorted\n    order: [file.name]\n    sort: [{property: note.score, direction: DESC}]\n    limit: 1\n",
     "Data/a.md": "---\nstatus: open\nscore: 1\n---\n", "Data/b.md": "---\nstatus: done\nscore: 2\n---\n",
   });
   const read = view => new HeadlessBaseSelectionService(root).queryBase("Views.base", { view, evaluate: false });
   assert.deepEqual((await read("Grouped")).warnings,
     ['Obsidian shows this view in groups, by note.status (DESC). These rows are not grouped; the group of a row is its "status".']);
+  assert.deepEqual((await read("Sorted")).warnings,
+    ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the view is limited to 1, and these rows may not be the ones Obsidian shows."]);
 });
 
 test("settings exclusions match normalized paths and ambiguous configuration is refused", async t => {

@@ -89,6 +89,10 @@ const viewsBase = [
   { type: "table", name: "Plain", order: ["file.name", "note.status"] },
   { type: "table", name: "Group shown", order: ["file.name", "status"], groupBy: { property: "note.status", direction: "DESC" } },
   { type: "table", name: "Group hidden", order: ["file.name"], groupBy: { property: "note.status", direction: "ASC" } },
+  { type: "table", name: "Sort shown", order: ["file.name", "rank"], sort: [{ property: "note.rank", direction: "DESC" }] },
+  { type: "table", name: "Sort hidden", order: ["file.name", "rank"],
+    sort: [{ property: "note.rank", direction: "ASC" }, { property: "note.status", direction: "DESC" }, { property: "formula.x", direction: "ASC" }] },
+  { type: "table", name: "Sort hidden, limit", sort: [{ property: "rank", direction: "DESC" }], limit: 2 },
   { type: "table", name: "File columns", order: ["file", "file.name", "file.size", "file.tags", "file.links", "note.absent"] },
 ];
 const viewsYaml = JSON.stringify({ views: viewsBase });
@@ -96,12 +100,18 @@ const viewRows = {
   Plain: [viewRow("A", { "file.name": "A", "note.status": "open" }), viewRow("B", { "file.name": "B" })],
   "Group shown": [viewRow("A", { "file.name": "A", status: "open" }), viewRow("B", { "file.name": "B" })],
   "Group hidden": [viewRow("A", { "file.name": "A" }), viewRow("B", { "file.name": "B" })],
+  "Sort shown": [viewRow("A", { "file.name": "A", rank: 2 })],
+  "Sort hidden": [viewRow("A", { "file.name": "A", rank: 2 })],
+  "Sort hidden, limit": [viewRow("A", {}), viewRow("B", {})],
   "File columns": [viewRow("A", { "file.name": "A", "file.size": 12 }), viewRow("B", { "file.name": "B", "file.size": 0 })],
 };
 const viewWarnings = {
   Plain: [],
   "Group shown": ['Obsidian shows this view in groups, by note.status (DESC). These rows are not grouped; the group of a row is its "status".'],
-  "Group hidden": ["Obsidian shows this view in groups, by note.status (ASC). These rows are not grouped; they do not carry the group."],
+  "Group hidden": ["Obsidian shows this view in groups (ASC). These rows are not grouped and do not carry the group; the .base file names its property."],
+  "Sort shown": [],
+  "Sort hidden": ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the .base file names it, and `sort` takes it."],
+  "Sort hidden, limit": ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the view is limited to 2, and these rows may not be the ones Obsidian shows."],
   "File columns": ["Obsidian shows this view with columns that are not returned here: file.tags, file.links."],
 };
 const server = http.createServer((req, res) => {
@@ -346,14 +356,17 @@ try {
     assert.equal(payload.rows, undefined);
   }
   // What the screen shows and the rows lack is said, never left to be guessed.
-  const warningsOf = async (view) => {
-    const result = await client.callTool({ name: "bases_query", arguments: { base_id: "Canary/Views.base", view } });
+  const warningsOf = async (view, request = {}) => {
+    const result = await client.callTool({ name: "bases_query", arguments: { base_id: "Canary/Views.base", view, ...request } });
     assert.equal(result.isError, false);
     const { rows, warnings } = parsed(result);
     assert.deepEqual(rows, viewRows[view], "the rows are returned as the Bridge gave them");
     return warnings;
   };
   for (const [view, warnings] of Object.entries(viewWarnings)) assert.deepEqual(await warningsOf(view), warnings, view);
+  const sort = [{ prop: "note.status", dir: "desc" }];
+  assert.deepEqual(await warningsOf("Sort hidden", { sort }), [], "the request gives its own order");
+  assert.deepEqual(await warningsOf("Sort hidden, limit", { sort }), viewWarnings["Sort hidden, limit"], "which does not change the rows a limit keeps");
   for (configAnswer of ["none", "edited"]) {
     assert.deepEqual(await warningsOf("Plain"), ["The settings of this view could not be read, so what Obsidian shows and these rows lack is not known."]);
   }
