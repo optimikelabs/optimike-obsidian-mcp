@@ -48,6 +48,7 @@ import {
 import { APPLY_CONFIRMATION_INPUT_KEY } from "./services/applyConfirmation.js";
 import {
   Client,
+  DEFAULT_REQUEST_TIMEOUT_MSEC,
   ProtocolError,
   ProtocolErrorCode,
   StreamableHTTPClientTransport,
@@ -249,9 +250,10 @@ function boundedDurationFromEnvironment(
     : fallbackMs;
 }
 
+// Longer than one backend call, so a live call reaches its own timeout first.
 const retiredDrainTimeoutMs = boundedDurationFromEnvironment(
   "MCP_PROXY_RETIRED_DRAIN_TIMEOUT_MS",
-  30_000,
+  DEFAULT_REQUEST_TIMEOUT_MSEC + 5_000,
 );
 
 function canonicalJson(value: unknown): string {

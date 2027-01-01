@@ -480,8 +480,10 @@ const backend = createServer(async (request, response) => {
     calls.push(message.params.name);
     response.writeHead(200, { "content-type": "text/event-stream" });
     response.write(": open\n\n");
-    if (calls.length > 1 || args.cutStream === "slow") {
-      if (args.cutStream === "slow") await new Promise((resolve) => setTimeout(resolve, 2_000));
+    const slow = args.cutStream.startsWith("slow");
+    if (slow) backend.emit("slowCall");
+    if (calls.length > 1 || slow) {
+      if (slow) await new Promise((resolve) => setTimeout(resolve, 2_000));
       const answer = rpcResult(message.id, { content: [{ type: "text", text: "answered" }] });
       response.end(`event: message\ndata: ${JSON.stringify(answer)}\n\n`);
     } else if (args.cutStream.startsWith("ended")) {
@@ -569,6 +571,23 @@ try {
     new URL("../dist/stdio-proxy.js", import.meta.url),
   );
 
+  const proxyEnv = {
+    ...isolatedStateEnv(),
+    OBSIDIAN_RUNTIME_MODE: "headless-readonly",
+    OBSIDIAN_VAULT: fixtureVault,
+    OBSIDIAN_ENABLE_CACHE: "false",
+    MCP_WRITE_MODE: "readonly",
+    SEMANTIC_SEARCH_PREWARM: "false",
+    MCP_TRANSPORT_TYPE: "stdio",
+    MCP_HTTP_HOST: "127.0.0.1",
+    MCP_HTTP_PORT: String(address.port),
+    MCP_TOOL_PROFILE: "full",
+    MCP_LOG_LEVEL: "error",
+    MCP_PROXY_START_TIMEOUT_MS: "5000",
+    MCP_PROXY_RETIRED_DRAIN_TIMEOUT_MS: "1000",
+    MCP_PROXY_REQUIRE_EXISTING_BACKEND: "true",
+  };
+
   transport = new StdioClientTransport({
     command: process.execPath,
     args: [proxyEntryPath, "--tool-profile", "full"],
@@ -576,22 +595,7 @@ try {
     // checkout. The proxy still targets the explicit fixture backend below.
     cwd: fixtureVault,
     stderr: "pipe",
-    env: {
-      ...isolatedStateEnv(),
-      OBSIDIAN_RUNTIME_MODE: "headless-readonly",
-      OBSIDIAN_VAULT: fixtureVault,
-      OBSIDIAN_ENABLE_CACHE: "false",
-      MCP_WRITE_MODE: "readonly",
-      SEMANTIC_SEARCH_PREWARM: "false",
-      MCP_TRANSPORT_TYPE: "stdio",
-      MCP_HTTP_HOST: "127.0.0.1",
-      MCP_HTTP_PORT: String(address.port),
-      MCP_TOOL_PROFILE: "full",
-      MCP_LOG_LEVEL: "error",
-      MCP_PROXY_START_TIMEOUT_MS: "5000",
-      MCP_PROXY_RETIRED_DRAIN_TIMEOUT_MS: "1000",
-      MCP_PROXY_REQUIRE_EXISTING_BACKEND: "true",
-    },
+    env: proxyEnv,
   });
   transport.stderr?.on("data", (chunk) => {
     const output = String(chunk);
@@ -1108,6 +1112,36 @@ try {
   assert.equal(slow.result.content?.[0].text, "answered");
   assert.ok(slow.elapsedMs >= 1_900);
   assert.equal(state.cutStream.slow.length, 1);
+
+  // Another call's cut stream retires the connection of a live write. With the
+  // default drain that write still gets its answer. The long delays of this
+  // proxy run 20 times faster, so the 2 s answer stands for 40 s: after a 30 s
+  // drain, before the 60 s request timeout.
+  fixtureStage = "live write on a retired connection, default drain";
+  const fasterDelays = `const real = globalThis.setTimeout;
+    globalThis.setTimeout = (run, ms, ...rest) => real(run, ms >= 30_000 ? ms / 20 : ms, ...rest);`;
+  const { MCP_PROXY_RETIRED_DRAIN_TIMEOUT_MS: _, ...defaultDrainEnv } = proxyEnv;
+  const defaultDrainClient = new Client({ name: "stdio-proxy-default-drain", version: "0" });
+  try {
+    await defaultDrainClient.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: ["--import", `data:text/javascript,${encodeURIComponent(fasterDelays)}`, proxyEntryPath, "--tool-profile", "full"],
+      cwd: fixtureVault,
+      stderr: "ignore",
+      env: defaultDrainEnv,
+    }));
+    const call = (name, cutStream) => defaultDrainClient.callTool({ name, arguments: { cutStream } });
+    const initializeBeforeCut = state.initializeCount;
+    const writeArrived = once(backend, "slowCall");
+    const liveWrite = call("mutation_probe", "slow-retired").catch((error) => error);
+    await writeArrived;
+    assert.equal((await call("read_probe", "ended-sibling")).content[0].text, "answered");
+    assert.equal(state.initializeCount, initializeBeforeCut + 1, "the cut stream retired the connection");
+    assert.equal((await liveWrite).content?.[0].text, "answered", "the live write was cut by the drain");
+    assert.equal(state.cutStream["slow-retired"].length, 1);
+  } finally {
+    await defaultDrainClient.close().catch(() => undefined);
+  }
 
   // Bootstrap failures must not dump the caught error, which can contain a
   // private configured path. The deliberately missing config path is the
