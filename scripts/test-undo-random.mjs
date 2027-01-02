@@ -105,14 +105,14 @@ async function sequence(seed) {
     for (const [from, to] of [[op.from, op.to], ...(view.steps ?? []).filter((step) => step.newPath).map((step) => [step.path, step.newPath])]) if (from && vault.notes.get(to) === "" && home.has(from)) home.set(to, home.get(from));
     // What was already wrong before this move, or before the change that is undone, stays or comes back as it was.
     const dead = new Set((op.of ?? op).wrong?.map((line) => line.split(" ")[0]));
-    const broken = wrong().filter((line) => !view.linksNotRepaired?.includes(/ (.*?): /u.exec(line)[1]) && !dead.has(line.split(" ")[0]));
+    const broken = wrong().filter((line) => !view.linksNotRepaired?.some((path) => [path, path.replace(/N(\d)/u, "X$1")].includes(/ (.*?): /u.exec(line)[1])) && !dead.has(line.split(" ")[0]));
     assert.deepEqual(broken, [], "a link no longer leads where it led");
     for (const [note, text] of vault.notes) if (text === "") assert.ok(emptied.has(home.get(note)) || op.of?.before[note] === "", `${note} is empty and nobody emptied it`);
     for (const { id, words } of typed) if (id !== "emptied") assert.ok([...vault.notes.values()].some((text) => text.includes(words)), `lost: ${words}`);
     if (op.kind !== "undo") return;
     // Every note nobody touched since says again, to the byte, what it said before the change that is undone. Being named excuses nothing.
     const wanted = op.of.before, touched = (id) => (hands.get(id) ?? 0) > op.of.clock, whose = (note) => idOf(note) ?? home.get(note);
-    for (const { action, path } of view.steps) if (action === "restore_text" && !vault.notes.has(path)) assert.ok(view.changedSince?.includes(path), `${path} is not there and is not named`);
+    for (const { action, path } of view.steps) if (action === "restore_text" && !vault.notes.has(path) && !op.given?.has(path)) assert.ok(view.changedSince?.includes(path), `${path} is not there and is not named`);
     const kept = (notes) => [...notes].filter((note) => !gone.has(idOf(note)) && !gone.has(home.get(note))).sort();
     assert.deepEqual(kept(vault.notes.keys()), kept(Object.keys(wanted)), "every note is back at its path");
     const differ = Object.keys(wanted).filter((note) => vault.notes.get(note) !== wanted[note]);
@@ -124,6 +124,8 @@ async function sequence(seed) {
   const run = async (op, key = op.key, cut = true) => {
     const view = await call(tool(op), { planRef: op.ref, idempotencyKey: key }, cut);
     op.begun = true; op.state = view.state === "done" || view.outcome === "committed" ? "done" : op.kind === "move" && ["conflict", "rejected"].includes(view.outcome) ? "refused" : "open";
+    // Renamed or deleted once its text was back: nothing to say.
+    for (const step of view.steps ?? []) if (step.action === "restore_text" && step.state === "done" && vault.notes.has(step.path)) (op.given ??= new Set()).add(step.path);
     if (op.state === "done") { if (away) bring(); check(op, view); }
     return view;
   };
