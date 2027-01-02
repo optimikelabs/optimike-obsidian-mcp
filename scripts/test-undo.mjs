@@ -836,6 +836,20 @@ sections.waiting = async () => {
     }
   }
 
+  // A full path Obsidian would not have written there was chosen by someone: it follows the note they chose, and the answer names the note that holds it.
+  for (const [moves, written, chosen, back] of [
+    [[["a.md", "D/NB.md"], ["b.md", "E/NB.md"]], "[[D/NB]]", "[[E/NB]]", "[[b]]"],
+    [[["a.md", "D/NB.md"]], "[[NB]]", "[[D/NB]]", "[[a]]"],
+  ]) {
+    start("[[NB]]", { "b.md": "b\n", "E/x.md": "x\n" });
+    const steps = moves.map(([sourcePath, destinationPath]) => ({ sourcePath, destinationPath }));
+    const made = await t.server.write("obsidian_note_move", steps.length > 1 ? { moves: steps } : steps[0]);
+    t.vault.set("C.md", citing(written));
+    t.vault.set("C.md", citing(chosen));
+    const view = await t.undo(made.planRef);
+    assert.deepEqual([view.state, view.linksRepairedOnly, t.vault.notes.get("C.md").match(/\[\[[^\]]*\]\]/gu)], ["done", ["C.md"], [back, back]], `${chosen}: ${JSON.stringify(view)}`);
+  }
+
   // None of these refuses the move: too many of them, one that cannot be read, no answer about them, a Bridge that cannot tell.
   const many = Object.fromEntries([...Array(17).keys()].map((i) => [`W${i}.md`, "[[N]]\n"]));
   start("[[N]]", many);

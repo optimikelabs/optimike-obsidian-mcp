@@ -704,12 +704,15 @@ export class UndoRunner implements StepRunner {
     const answers = await this.engine.resolveLinks(source, asked).catch(() => undefined), leads = (link: string) => answers?.[asked.indexOf(link)];
     // The moved note may be away for now: a link that leads nowhere and asks for its place means it.
     const leadsTo = (link: string, note: string) => answers ? leads(link) === note || (leads(link) === null && asksFor(link, note, source)) : spellsPath(link, note, source);
+    // Obsidian writes in full a link that waited for a name only when a second note takes that name, and it writes the first one that took it
+    // (the moves are undone last first). Any other full path was chosen by someone.
+    const waited = (link: string, at: number) => leads(link) === null && moves.some((move, other) => other < at && asksFor(link, move.from, former)) && !moves.some((move, other) => other > at && asksFor(link, move.from, former));
     return pairs.every(({ index, ...pair }) => {
       const wanted = linkPath(pair.kept), link = linkPath(pair.now), there = leads(link), had = earlier.map((links) => links[index]);
       // The very path of another note: someone chose that note after the move, Obsidian never writes it for the moved one.
       const chosen = (move: MoveStep) => !!there && there !== move.from && there.toLowerCase() === `${link.replace(/\.md$/iu, "")}.md`.toLowerCase();
       return (!!there && there === leads(wanted)) || (former !== source && /^\.\.?\//u.test(link) && !!leads(place(link)) && leads(place(link)) === leads(wanted)) ||
-        moves.some((move) => (leadsTo(wanted, move.to) || ((had.includes(wanted) || leads(wanted) === null) && asksFor(wanted, move.from, former))) && (leadsTo(link, move.to) || (had.includes(link) && asksFor(link, move.from, former) && !chosen(move)))) ||
+        moves.some((move, at) => (leadsTo(wanted, move.to) || ((had.includes(wanted) || waited(wanted, at)) && asksFor(wanted, move.from, former))) && (leadsTo(link, move.to) || (had.includes(link) && asksFor(link, move.from, former) && !chosen(move)))) ||
         (!!there && (cut || had.includes(wanted)) && asksFor(wanted, there, source));
     });
   }
