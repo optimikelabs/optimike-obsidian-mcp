@@ -29,6 +29,8 @@ export const ENGINE_SAMPLE_ROWS = 100;
  * every row of the Base: smaller chunks keep each call short.
  */
 export const ENGINE_VALUE_CHUNK_ROWS = 100;
+/** The same when a formula of the Base reads backlinks: each one reads the links of the whole vault, for each row. */
+const BACKLINK_CHUNK_ROWS = 20;
 /** Most rows a request filter or sort on `formula.*` computes; past it, it is not evaluated. */
 export const ENGINE_MAX_FORMULA_FILTER_ROWS = 1000;
 /**
@@ -784,8 +786,8 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
 
 /**
  * Computes every formula of a stored Base for the given rows only, in chunks
- * of ENGINE_VALUE_CHUNK_ROWS rows. Each chunk is one engine call, and Obsidian
- * handles its own work between chunks, so it is never blocked for more than
+ * of ENGINE_VALUE_CHUNK_ROWS rows, or BACKLINK_CHUNK_ROWS when one reads
+ * backlinks. Each chunk is one engine call, and Obsidian handles its own work between chunks, so it is never blocked for more than
  * one chunk.
  *
  * Returns { available: true, values: Map<path, { [formula]: string | null }> }
@@ -795,9 +797,16 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
 export async function evaluateRowsWithEngine(deps, { path, text, paths }) {
   const values = new Map();
   const unique = Array.from(new Set(paths));
-  for (let start = 0; start < unique.length; start += ENGINE_VALUE_CHUNK_ROWS) {
+  let size = ENGINE_VALUE_CHUNK_ROWS;
+  try {
+    const formulas = Object.values(declaredFormulas(parseBaseDocument(deps.parseYaml, text)));
+    if (formulas.some((formula) => /backlinks/iu.test(formula))) size = BACKLINK_CHUNK_ROWS;
+  } catch {
+    // The first call below reports a Base that cannot be read.
+  }
+  for (let start = 0; start < unique.length; start += size) {
     if (start > 0) await new Promise((resolve) => setTimeout(resolve, 0));
-    const chunk = unique.slice(start, start + ENGINE_VALUE_CHUNK_ROWS);
+    const chunk = unique.slice(start, start + size);
     const result = await runExclusive(async () => {
       try {
         const { engine, doc, names } = prepareQuery(deps, path, text);

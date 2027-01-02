@@ -226,8 +226,8 @@ début finit par `[2]`.
 - `evaluate: false` omet ces champs et évite le calcul des colonnes de résultat.
 
 Dans les deux modes, un `filter` ou un `sort` de la requête sur `formula.*`
-nécessite les valeurs de toutes les lignes, par lots de 100 jusqu’à 1 000
-lignes. Au-delà, le Bridge ignore les conditions et tris sur formule et émet
+nécessite les valeurs de toutes les lignes, par lots de 100 (20 si une formule
+lit des rétroliens) jusqu’à 1 000 lignes. Au-delà, le Bridge ignore les conditions et tris sur formule et émet
 `formula_filter_not_evaluated:too_many_rows:<lignes>:1000`. Les autres critères
 s’appliquent toujours.
 

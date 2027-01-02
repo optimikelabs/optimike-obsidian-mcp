@@ -666,6 +666,13 @@ test("a request filter on a formula computes every row in chunks of 100", async 
   assert.equal(calls.length, 5);
 });
 
+test("formulas that read backlinks are computed for 20 rows at a time", async () => {
+  const notes = MANY.slice(0, 50), text = (formula, order = []) => JSON.stringify({ formulas: { f: formula }, views: [{ type: "table", name: "All", order: ["file.name", ...order] }] });
+  const calls = async (...base) => (await (await queryRoute({ baseText: text(...base), notes }))({ view: "All", evaluate: true, limit: 50 })).calls.length;
+  assert.equal(await calls("file.backlinks.length"), 5, "the rows, the check of the engine, 20 + 20 + 10 rows");
+  assert.equal(await calls("rank * 2", ["file.backlinks"]), 3, "a backlinks column is not a formula");
+});
+
 test("past 1,000 rows a formula filter is not evaluated, and says so", async () => {
   const { counts, table } = countingTable();
   const notes = Array.from({ length: 1001 }, (_, i) => `Notes/m${String(i).padStart(4, "0")}.md`);

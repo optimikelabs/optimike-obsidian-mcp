@@ -385,7 +385,7 @@ for counting, timestamp fallbacks and hash limits.
   (`source: "engine"`). The saved view sort requires Bases Bridge 1.3.3. `evaluate: false` omits formula columns and
   `computed`. Obsidian still evaluates formulas needed by the view. Request
   filters and sorts on `formula.*` also use computed values in both modes,
-  in chunks of 100 up to 1,000 rows. Above that cap the Bridge skips the formula
+  in chunks of 100 (20 when a formula reads backlinks) up to 1,000 rows. Above that cap the Bridge skips the formula
   criteria and emits `formula_filter_not_evaluated:too_many_rows:<rows>:1000`.
   `evaluate: true` (default) returns the engine's rendered formula values for
   the requested page. If the engine cannot select rows, the query returns
