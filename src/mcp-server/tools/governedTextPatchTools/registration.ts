@@ -1,4 +1,5 @@
 import {
+  CompletionModeField,
   GovernedResponseFields,
   governedResponse,
 } from "../../../services/governedResponse.js";
@@ -40,6 +41,12 @@ const OperationSchema = z.discriminatedUnion("op", [
     occurrence: z.enum(["unique", "all"]).optional(),
     intent: z.literal("replace_all").optional(),
   }),
+  z.object({
+    op: z.literal("complete_task"),
+    text: z.string().min(1).max(4096).describe("Words of the task, as in the note."),
+    done: z.boolean().optional().describe("Default true; false unticks."),
+    line: z.number().int().min(1).optional().describe("Line in the file; only to choose between identical tasks."),
+  }).describe("Tick one checkbox as a click in Obsidian does (Tasks plugin recurrence and dates included). Not for Operon tasks."),
 ]);
 
 const PlanSchema = z.object({
@@ -62,7 +69,7 @@ const PlanSchema = z.object({
     .min(1)
     .max(32)
     .describe(
-      "Ordered body-only append_body, prepend_body, or replace_literal intentions. All-occurrence replacement needs occurrence=all and intent=replace_all. Literal values are sealed privately and never returned.",
+      "Ordered body-only append_body, prepend_body, replace_literal, or complete_task intentions. All-occurrence replacement needs occurrence=all and intent=replace_all. Literal values are sealed privately and never returned.",
     ),
   idempotencyKey: z
     .string()
@@ -73,12 +80,7 @@ const PlanSchema = z.object({
 
 const ApplySchema = z.object({
   ...GovernedResponseFields,
-  completionMode: z
-    .enum(["deferred", "verified"])
-    .optional()
-    .describe(
-      "Default deferred: return after the CAS attempt, with postflight.checkAfter when date settlement is pending. Call status at or after that time; only committed/verified certifies success. verified waits within the sealed observation window and can exceed client timeouts; a still-pending completion signal returns applying for later status.",
-    ),
+  completionMode: CompletionModeField,
   planRef: z
     .string()
     .min(1)
@@ -151,7 +153,7 @@ export async function registerGovernedTextPatchTools(
     {
       description:
         noteRuntime.planningOnly ? "Seal a bounded Markdown text patch against the exact path and base. Dates are prepared in the sealed bytes. The vault is unchanged." :
-        "Plan one bounded body text patch, optionally combined with frontmatterOperations, of an existing Markdown note. Noncanonical existing frontmatter is normalized in the sealed plan and announced in frontmatterFormat.normalization; type issues are warnings. After normalization the plan preserves bytes outside authorized body and frontmatter ranges, binds the before proof and vault identity, and does not apply the requested patch. Templates and date-manager-excluded paths are never dated. Otherwise missing creation dates may be prepared by the active vault date manager and any preparation normalization is reported. If preparation is unavailable or fails its preconditions, the plan is refused; ask the vault owner to resolve the missing date. A Bridge that cannot prove the added creation date refuses with date_preparation_bridge_upgrade_required before any change (ask the vault owner to update the Atomic Write Bridge); date_preparation_unverified names the failed check in preparationCheck.",
+        "Plan one bounded body text patch (append, prepend, replace, tick a checkbox), optionally combined with frontmatterOperations, of an existing Markdown note. The plan preserves bytes outside authorized body and frontmatter ranges; frontmatterChanges names any other text that will change, such as comments an active date plugin removes: show it before approval. Type issues are warnings. It binds the before proof and vault identity, and does not apply the requested patch. Templates and date-manager-excluded paths are never dated. Otherwise missing creation dates may be prepared by the active vault date manager and any preparation normalization is reported. If preparation is unavailable or fails its preconditions, the plan is refused; ask the vault owner to resolve the missing date.",
       inputSchema: mcpSchema(noteRuntime.planningOnly ? {
         ...PlanSchema.shape,
         proposal: TextPatchProposalSchema.optional().describe(
@@ -163,7 +165,7 @@ export async function registerGovernedTextPatchTools(
     async (params: GovernedTextPatchPlanInput) =>
       runTool("obsidian_text_patch_plan", params, () => runtime.plan(params)),
   );
-  if (!noteRuntime.planningOnly) {
+  if (noteRuntime.applies("text-patch")) {
     server.registerTool(
       "obsidian_text_patch_apply",
       {
@@ -216,12 +218,13 @@ export async function registerGovernedTextPatchTools(
         runtime.status(params.planRef),
       ),
   );
-  if (!noteRuntime.planningOnly) {
+  if (noteRuntime.applies("text-patch")) {
     server.registerTool(
       "obsidian_text_patch_recover",
       {
-        description:
-          "Recover the exact same sealed text patch after an uncertain outcome. Recovery is not undo and accepts no new patch intent; it reconciles the existing plan under its original fencing.",
+        description: noteRuntime.planningOnly
+          ? "Settle the exact same sealed text patch after an uncertain outcome (a lost response or a stopped worker): under the vault lock, the worker's recovery reads the note and its staging file and settles from them with the save journal's proof, without writing the note again. It is not undo; obsidian_text_patch_status only reads."
+          : "Recover the exact same sealed text patch after an uncertain outcome. Recovery is not undo and accepts no new patch intent; it reconciles the existing plan under its original fencing.",
         inputSchema: mcpSchema(ApplySchema.shape),
         annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
       },

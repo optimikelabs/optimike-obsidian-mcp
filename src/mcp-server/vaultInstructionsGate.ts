@@ -31,6 +31,7 @@ import {
   type VaultInstructionsMode,
 } from "../services/vaultInstructionsNames.js";
 import type { VaultInstructionsSealJournal } from "../services/vaultInstructionsSeal.js";
+import { affectedPathsOf, shortList } from "./shortAnswer.js";
 import {
   activeHttpRequestId,
   activeHttpVaultInstructionsHints,
@@ -105,6 +106,7 @@ const GOVERNED_FAMILIES = new Set([
   "obsidian_canvas_patch",
   "obsidian_canvas_create",
   "asset_import",
+  "obsidian_undo",
 ]);
 
 type TargetSpec =
@@ -156,8 +158,13 @@ function planTargets(
   runtime: VaultInstructionsRuntime,
 ): TargetSpec {
   switch (family) {
-    case "obsidian_note_move":
-      return explicit([...file(p.sourcePath), ...file(p.destinationPath)], 2);
+    case "obsidian_note_move": {
+      const moves: Params[] = Array.isArray(p.moves) ? p.moves : [p];
+      return explicit(moves.flatMap((move) => [...file(move?.sourcePath), ...file(move?.destinationPath)]), moves.length * 2);
+    }
+    case "obsidian_undo":
+      // The arguments name a change, not a note: the plan reveals every note it would write.
+      return { kind: "targets", targets: [] };
     case "asset_import":
       return runtime.assetFolder
         ? explicit(folder(runtime.assetFolder), 1)
@@ -329,6 +336,10 @@ function directTargets(
   }
 }
 
+/** A direct write tool called in one of its reading or checking forms. */
+export const isReadOnlyWriteCall = (name: string, params: Record<string, any>): boolean =>
+  directTargets(name, params, {} as VaultInstructionsRuntime)?.kind === "read";
+
 type ToolRole =
   | { kind: "read-proof" }
   | { kind: "plan"; family: string }
@@ -492,9 +503,9 @@ const MESSAGES = {
   applyUnread: (tool: string) =>
     `This vault has agent instructions that apply to this plan. Nothing was applied by this call. Read each file listed with state unread or changed using ${READ_TOOL}, then call ${tool} again with the same arguments.`,
   planNeighborhoodUnread: (family: string) =>
-    `This move would also rewrite links in notes covered by agent instructions you have not read in their current version. The plan was recorded but not sealed, so it cannot be applied; nothing was moved. Read each file listed with state unread or changed using ${READ_TOOL}, then call ${family}_plan again with the same arguments (the same idempotencyKey returns the same plan, which is then sealed).`,
+    `This ${family === "obsidian_undo" ? "undo would write notes" : "move would also rewrite links in notes"} covered by agent instructions you have not read in their current version. The plan was recorded but not sealed, so it cannot be applied; nothing was ${family === "obsidian_undo" ? "undone" : "moved"}. Read each file listed with state unread or changed using ${READ_TOOL}, then call ${family}_plan again with the same arguments (the same idempotencyKey returns the same plan, which is then sealed).`,
   planNeighborhoodUnknown: (family: string) =>
-    `The notes this move would rewrite could not be determined from its plan, so their agent instructions cannot be checked. The plan was not sealed and cannot be applied while instructions are enforced; nothing was moved. Check it with ${family}_status.`,
+    `The notes this ${family === "obsidian_undo" ? "undo" : "move"} would rewrite could not be determined from its plan, so their agent instructions cannot be checked. The plan was not sealed and cannot be applied while instructions are enforced; nothing was ${family === "obsidian_undo" ? "undone" : "moved"}. Check it with ${family}_status.`,
   changedSincePlan: (family: string) =>
     `The instructions that apply to this plan changed after it was made. Nothing was applied by this call. ${statusSentence(family)} read each file listed with state changed or added using ${READ_TOOL}, then plan again with ${family}_plan, reusing your previous arguments only if the new instructions do not change your intent. ${statusTail(family)}`,
   planUnsealed: (family: string) =>
@@ -586,7 +597,7 @@ function report(
     ...(fields.changedSincePlan ? { changedSincePlan: true } : {}),
     ...(fields.sealed !== undefined ? { sealed: fields.sealed } : {}),
     ...(fields.files ? { files: fields.files } : {}),
-    ...(fields.targets ? { targets: fields.targets } : {}),
+    ...(fields.targets ? shortList("targets", fields.targets) : {}),
     ...(actions.length > 0 ? { nextActions: actions } : {}),
     ...(fields.message ? { message: fields.message } : {}),
   };
@@ -825,10 +836,9 @@ async function resolveTargets(
  */
 function planRevealedTargets(
   family: string,
-  receipt: Record<string, any> | undefined,
+  affected: unknown,
 ): VaultInstructionsTarget[] | "indeterminate" {
-  if (family !== "obsidian_note_move") return [];
-  const affected = receipt?.affectedPaths;
+  if (family !== "obsidian_note_move" && family !== "obsidian_undo") return [];
   if (!Array.isArray(affected)) return "indeterminate";
   const targets: VaultInstructionsTarget[] = [];
   for (const entry of affected) {
@@ -954,7 +964,7 @@ async function gateWrite(
   if (role.kind === "plan" && result?.isError !== true && targetResolved) {
     const receipt = parsedResult(result);
     // A plan may reveal more notes it will write (a move rewrites links).
-    const revealed = planRevealedTargets(role.family, receipt);
+    const revealed = planRevealedTargets(role.family, affectedPathsOf(result) ?? receipt?.affectedPaths);
     if (revealed === "indeterminate") {
       if (mode === "enforce") {
         return refusal(

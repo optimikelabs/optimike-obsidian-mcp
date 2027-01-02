@@ -22,18 +22,65 @@ before hash and private content, and returns only an opaque receipt.
 - `prepend_body`: prepend non-empty literal text to the Markdown body;
 - `replace_literal`: replace one exact literal occurrence by default;
 - `replace_literal` with `occurrence: all` requires the explicit sealed
-  `intent: replace_all`.
+  `intent: replace_all`;
+- `complete_task`: tick one checkbox, or untick it with `done: false`. See
+  [Ticking a task](#ticking-a-task).
 
 Operations are ordered and bounded. Regex, active-file targets, file creation,
 non-Markdown resources, malformed frontmatter and ambiguous default literal
-matches fail before a child plan is created. Existing noncanonical frontmatter
-is normalized as an announced part of the plan; canonical frontmatter is preserved.
-Real Markdown task lines are protected, while task examples inside fenced code
+matches fail before a child plan is created. A body patch
+does not change a byte of the frontmatter; what an active date plugin will rewrite is
+named in [`frontmatterChanges`](governed-frontmatter-p1.md#when-something-else-must-change).
+Real Markdown task lines are protected from every other operation, while task examples inside fenced code
 blocks remain ordinary body text.
+
+## Ticking a task
+
+`complete_task` names the task by its words, as in the note:
+
+```json
+{ "op": "complete_task", "text": "Water the plants" }
+```
+
+The plan returns `taskChanges`: the task line, and the lines that replace it.
+Nothing is written before `apply`, and a note changed since the plan is refused.
+
+| Task | Result |
+| --- | --- |
+| Ordinary checkbox, Tasks plugin not active | Obsidian's own click: `[ ]` becomes `[x]`, and no other character changes |
+| Tasks plugin active | The plugin computes the line, with the settings of the person: next occurrence, done date, action on completion, custom statuses, emoji or Dataview format |
+| Fields that only the Tasks plugin acts on (`🔁`, `📅 2026-01-31`, `⏫`, `[repeat:: …]`…), plugin not active | Refused: `tasks_plugin_required` |
+| Operon task, in a line or in a note of its own | Refused: `operon_task_refused`. Use `operon_transition_task` |
+| Checkbox in a code block, in a comment (`%%…%%` or HTML), in a formula (`$$`), in an HTML block, indented like code, or indented too far to be a list item | Refused: `task_not_shown`. Obsidian shows no checkbox there |
+
+- Bulleted and numbered lists, sub-tasks, quotes and callouts are supported. A
+  parent and its sub-tasks are independent, as in Obsidian.
+- One difference with a click: in a callout, in Live Preview, a click ticks a
+  recurring task without creating the next occurrence. This operation creates
+  it, as do Reading view and the command `Tasks: Toggle task done`.
+- An indented sub-task is a real task. After an empty line, four or more columns
+  beyond the text of its parent read as code: that is refused, not guessed.
+- With a custom status such as `[/]` or `[-]`, a click may lead to another
+  status first. The operation clicks until the task is done, or not done with
+  `done: false`. If the statuses never lead there, `task_never_done` is returned.
+- The text may be the whole line, or the words without fields, dates and final
+  tags. When several tasks still to change have it, `task_ambiguous` gives the
+  line, section title and state of each one in `taskCandidates`. Pass `line` to
+  choose. `line` is the line in the note as it was read.
+- The done date is that of the plan.
+- With Obsidian, this needs an Atomic Write Bridge that has the route
+  `/tasks/toggle-preview`. An older one gives `task_toggle_bridge_upgrade_required`.
+- Without Obsidian, only `[ ]` and `[x]` are changed, on a line without Tasks
+  fields, in a vault that does not list that plugin in
+  `.obsidian/community-plugins.json`. Otherwise: `task_requires_obsidian`.
 
 ## Text representation and task protection
 
-LF, CRLF, and mixed line endings are supported. A bare CR is refused before
+LF, CRLF, and mixed line endings are supported. In a note whose every line
+ends with CRLF, the text of every operation sent with plain LF is read as CRLF:
+a multi-line `replace_literal` search finds its lines, and no replacement or
+added text mixes the note's line endings. The receipt keeps the operation as it
+was sent. A bare CR is refused before
 planning. The patch preserves an existing UTF-8 BOM and refuses to add one.
 The plan requires Atomic Write Bridge 0.10.1 or later. A BOM-bearing note that
 needs a creation date must be dated in Obsidian before planning.
@@ -101,6 +148,7 @@ decline or cancel. Because the message names one plan, a host that remembers an
 | missing, expired, tampered or other-plan answer, or an accept without the declared capability | `apply_confirmation_invalid`, nothing written |
 | client error, relay error or timeout | `apply_confirmation_unavailable`, nothing written |
 | note changed since planning | `apply_confirmation_target_changed`, not asked, nothing written |
+| without Obsidian, Sync is running or its evidence is stale | `headless_markdown_sync_running_retry` or `upstream_sync_write_blocked`, not asked, nothing written |
 
 Refusals are errors with `mutationMayHaveApplied: false`, never successes. The
 plan stays `planned`: applying it again asks again. After
@@ -189,16 +237,15 @@ See the [shared completion contract](governed-note-replacement.md#completion-mod
 
 `obsidian_text_patch_plan` optionally accepts `frontmatterOperations` using
 the structured frontmatter `set` / `delete` compiler. Body compilation runs
-first, followed by announced native frontmatter normalization and YAML compilation. ONE sealed child plan,
+first, followed by YAML compilation. ONE sealed child plan,
 ONE CAS and ONE date-settlement observation cover both intentions. Both
 write policies and dynamic date protections apply. YAML failure or a conflict
 rejects the whole change; there is no partial body/frontmatter commit.
 
 The body proof keeps its operation-input coordinates. Frontmatter proof
-coordinates refer to the normalized body-patch output. `composition` binds intermediate and
-final content hashes; normalization hashes bind the extra step. Bytes outside
-authorized body and announced frontmatter changes remain identical. Even without
-`frontmatterOperations`, an old noncanonical frontmatter is normalized and announced.
+coordinates refer to the body-patch output. `composition` binds intermediate and
+final content hashes. Bytes outside the authorized body and frontmatter ranges
+remain identical.
 
 ## Receipt size and diagnostics
 
@@ -238,7 +285,7 @@ When the Bridge advertises `datePreparation.fileStatProvenance` but the proof is
 
 A Bridge that does not advertise `fileStatProvenance` (0.9.1 or earlier) cannot prove an added creation. A note that needs a preparation is then refused before any lock or dispatch with `date_preparation_bridge_upgrade_required` and `mutationMayHaveApplied: false`: nothing changed and the note is not locked. The calling agent asks the vault owner to update the Atomic Write Bridge to 0.9.2 or later, then plans again; it does not retry before. Notes that already have their creation date and notes outside date management keep working with an older Bridge.
 
-When the Bridge reports that no date plugin is active, no date is required, prepared or promised: the note is edited as it is. An active date plugin that cannot date the note, or an absent command, fails closed with `atomic_write_creation_property_missing`. Settings that cannot be verified after a write are refused with `unsupported_date_property_configuration` before the note changes, and `obsidian_runtime_status` reports note writes as `blocked`. A Bridge that does not report the date plugins cannot rule out a date added after the write: a note without a protected creation date is refused with `date_preparation_bridge_upgrade_required`. Once preparation has been dispatched, a timeout, lost response or unverifiable effect returns `date_preparation_unverified` and `mutationMayHaveApplied: true`. When the Bridge answered and a verification failed, the public error also carries `preparationCheck`, a closed sub-cause without path or value: `fresh_read_mismatch`, `non_date_drift`, `created_drift`, `created_missing_or_duplicate`, `created_provenance_mismatch`, `modified_provenance_mismatch`, `provenance_missing_or_invalid`, `format_unqualified` or `unclassified`. The agent reports it to the user and follows the [procedure for notes locked by a date preparation](administrative-closure.md#notes-locked-by-a-date-preparation); it never replans in a loop. The server logs the same sub-cause as a warning, without path or value. A durable target fence prevents another preparation or patch plan even after restart: no automatic replay is allowed. After review, `obsidian_operation_close` with `datePreparationPaths` can release the lock when the Bridge proves that no effect can still occur. No patch is sealed on uncertain evidence. If preparation normalized an existing noncanonical frontmatter, `datePreparation.frontmatterNormalization` announces the effect and binds its source and prepared hashes. The fresh read must match the native canonical source outside qualified date lines, with the separately reported editor line-ending exception.
+When the Bridge reports that no date plugin is active, no date is required, prepared or promised: the note is edited as it is. An active date plugin that cannot date the note, or an absent command, fails closed with `atomic_write_creation_property_missing`. Settings that cannot be verified after a write are refused with `unsupported_date_property_configuration` before the note changes, and `obsidian_runtime_status` reports note writes as `blocked`. A Bridge that does not report the date plugins cannot rule out a date added after the write: a note without a protected creation date is refused with `date_preparation_bridge_upgrade_required`. Once preparation has been dispatched, a timeout, lost response or unverifiable effect returns `date_preparation_unverified` and `mutationMayHaveApplied: true`. When the Bridge answered and a verification failed, the public error also carries `preparationCheck`, a closed sub-cause without path or value: `fresh_read_mismatch`, `non_date_drift`, `created_drift`, `created_missing_or_duplicate`, `created_provenance_mismatch`, `modified_provenance_mismatch`, `provenance_missing_or_invalid`, `format_unqualified` or `unclassified`. The agent reports it to the user and follows the [procedure for notes locked by a date preparation](administrative-closure.md#notes-locked-by-a-date-preparation); it never replans in a loop. The server logs the same sub-cause as a warning, without path or value. A durable target fence prevents another preparation or patch plan, even after a restart, while that preparation could still act. The next plan sent once the Bridge proves that no effect can still occur (one minute after the effect settled, or Obsidian restarted) releases it; `obsidian_operation_close` with `datePreparationPaths` does the same in the `operational` and `full` profiles. No patch is sealed on uncertain evidence. If the date plugin reformatted the frontmatter, `datePreparation.frontmatterNormalization` lists what changed (`reformattedProperties`, `movedProperties`, `removedBlankLines`, `lineEndings`) and binds the source and prepared hashes. When dating would remove comments or change the text of a value, the plan is refused first with `date_preparation_would_remove_comments` or `date_preparation_would_change_values` and the note is untouched. The fresh read must match the native canonical source outside qualified date lines, with the separately reported editor line-ending exception.
 
 The fence remains held until the requested plan is sealed. If verified preparation
 completed but later compilation or admission fails, the tool returns

@@ -47,6 +47,13 @@ test('deferred, failed and dirty work never acknowledges; unload/rename invalida
   f.plugin.getWriteBlock=async()=> {f.emit('modify');return null;};assert.equal((await f.api.observe(key)).state,'pending');
   f.emit('rename');assert.equal((await f.api.observe(key)).state,'pending');f.cleanup.forEach(fn=>fn());assert.equal(f.api.begin(f.file.path),null);
 });
+test('a pass that finds nothing to date acknowledges; any other ignored pass does not',async()=>{
+  for(const [reason,state] of [['unchanged','complete'],['automatic-dates-off','pending'],['invalid-file-times','pending'],['not-a-file','pending']]) {
+    const f=fixture();f.cleanup.forEach(fn=>fn());f.plugin.processFileWithLock=async()=>({status:'ignored',reason});
+    const api=installFdmSettlementSignal(f.plugin),key=api.begin(f.file.path);api.activate(key);f.emit('modify');await f.plugin.processFileWithLock(f.file);
+    assert.equal((await api.observe(key)).state,state,reason);
+  }
+});
 test('settings, pause, bulk, rename and pre-lock file-open work block completion',async()=>{
   const f=fixture(),key=f.api.begin(f.file.path);f.emit('modify');await f.plugin.processFileWithLock(f.file);
   f.plugin.settings.changed=true;assert.equal((await f.api.observe(key)).state,'pending');delete f.plugin.settings.changed;
@@ -80,4 +87,9 @@ test('only initial modify debounce on a live checkpoint is shortened; proof/canc
   assert.equal(f.api.modifyDebounceMs(f.file),2000);
   f.api.begin(f.file.path);f.cleanup.forEach(fn=>fn());assert.equal(f.api.modifyDebounceMs(f.file),2000);
 });
-
+test('the epoch carries the version of the add-on, and changes at each load',()=>{
+  const {api}=fixture();
+  assert.equal(api.version,3);
+  assert.match(api.epoch,/^[0-9a-f]{8}-[0-9a-f]{4}-8003-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(api.epoch,fixture().api.epoch);
+});

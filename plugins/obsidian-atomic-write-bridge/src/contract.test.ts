@@ -12,12 +12,14 @@ import {
   parseCanvasReadRequest,
   parseNoteLinksRequest,
   parseReadRequest,
+  parseResolveLinksRequest,
   sha256,
   validateVaultMarkdownPath,
   validateVaultCanvasPath,
   MAX_CANVAS_BYTES,
   NOTE_LINKS_DEFAULT_LIMIT,
   NOTE_LINKS_MAX_LIMIT,
+  RESOLVE_LINKS_MAX,
 } from "./contract.js";
 
 test("validates bounded vault-relative Markdown paths", () => {
@@ -211,6 +213,20 @@ test("note-links request is strict, bounded and versioned", () => {
       parseNoteLinksRequest({ contractVersion: 1, path: "Test.md", limit }),
     );
   }
+});
+
+test("resolve-links request is strict, bounded and versioned", () => {
+  const request = { contractVersion: 1, path: "Notes/Test.md", links: ["Ada", "People/Ada"] };
+  assert.deepEqual(parseResolveLinksRequest(request), request);
+  for (const wrong of [
+    { ...request, contractVersion: 2 },
+    { ...request, path: "../Test.md" },
+    { ...request, links: "Ada" },
+    { ...request, links: [1] },
+    { ...request, links: ["a".repeat(4097)] },
+    { ...request, links: Array.from({ length: RESOLVE_LINKS_MAX + 1 }, () => "a") },
+    { ...request, extra: true },
+  ]) assert.throws(() => parseResolveLinksRequest(wrong));
 });
 
 test("read and CAS bodies are strict and versioned", () => {

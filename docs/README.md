@@ -41,6 +41,7 @@ French operator guides are linked alongside their English equivalents.
 | How do I test Desktop metadata with synthetic data?                 | [Desktop oracle](native-oracle.md)                                                |
 | How do agents that only see the vault through MCP get its AGENTS.md? | [Vault agent instructions](vault-instructions.md)                                     |
 | How do external reads, handoff, move and link repair work?           | [External Roots Setup](external-roots-setup.md)                                       |
+| How do I close some folders of my vault to AI access?                | [Closing folders to AI access](denied-folders.md)                                     |
 | What is the supported HTTP security boundary?                        | [Security](../SECURITY.md) and [HTTP ADR](adr/ADR-HTTP-External-Artifact-Delivery.md) |
 | Which OSS gateway profile has been proven end to end?                | [OSS Gateway Compatibility](gateway-compatibility.md)                                 |
 | How are Operon reads and mutations governed?                         | [Operon MCP Contract](operon-mcp-contract.md)                                         |
@@ -48,6 +49,7 @@ French operator guides are linked alongside their English equivalents.
 | How do I find a lost pending governed operation?                     | [Pending Operation Cockpit P5](operation-cockpit-p5.md)                               |
 | How do I close an uncertain operation that nothing can settle?       | [Administrative Closure](administrative-closure.md)                                   |
 | How is a note deleted safely, and how is deletion enabled?           | [Governed Note Deletion](governed-note-delete.md)                                     |
+| How do I undo a change made by an agent?                             | [Undo](undo.md)                                                                       |
 | Which note names does the MCP accept?                                | [Note Name Rules](note-name-rules.md)                                                 |
 | How do I keep the shared HTTP backend running?                       | [Backend Supervision](backend-supervision.md)                                         |
 | How do I append, prepend or replace body text without a lost update? | [Governed Text Patch P4](governed-text-patch-p4.md)                                   |

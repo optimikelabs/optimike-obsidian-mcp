@@ -81,6 +81,24 @@ try {
     await assert.rejects(rest.noteDeletePreflight({ contractVersion: 1, path: "Projects/Old.md", acknowledgeBacklinks: false }, { requestId: "test", timestamp: new Date().toISOString(), operation: "test" }), (error) => error.details?.reasonCode === reason);
   }
 
+  // The Bridge gives one reason for every outdated seal: only a changed text asks to read the note again.
+  for (const [cause, now, expected] of [
+    ["text", async () => seal({ sha256: noteDeleteDigest("typed since") }), "content_changed_since_plan"],
+    ["links", async () => seal(), undefined],
+    ["gone", async () => { throw bridgeRefusal("note_not_found"); }, undefined],
+  ]) for (const learnt of ["apply", "status"]) {
+    const c = setup(`conflict-${cause}-${learnt}`), planned = await c.adapter.plan(request);
+    c.backend.preflight = now;
+    const answer = async (operationId, preconditionDigest) => ({ contractVersion: 1, operationId, bindingFingerprint: BINDING, preconditionDigest,
+      outcome: "conflict", reason: "precondition_failed_replan_required", trashOption: "local", trashPostflight: "indeterminate", replayAllowed: false });
+    c.backend.status = answer;
+    c.backend.apply = async (sent) => { if (learnt === "status") throw new Error("connection reset"); return answer(sent.operationId, sent.preconditionDigest); };
+    await c.adapter.apply(planned.planRef, request.idempotencyKey);
+    const refused = await c.adapter.status(planned.planRef);
+    assert.equal(refused.outcome, "conflict", cause);
+    assert.equal(refused.refusal?.reasonCode, expected, `${cause}, learnt by ${learnt}`);
+  }
+
   // Nominal: plan seals the hash, apply dispatches once, replay and status never dispatch again.
   const f = setup("nominal");
   const planned = await f.adapter.plan(request);

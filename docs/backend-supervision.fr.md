@@ -49,11 +49,13 @@ Codes de sortie avec `-Once` : `0` sain, ou démarré puis sain ; `1` le démarr
    ```powershell
    $action = New-ScheduledTaskAction -Execute 'pwsh.exe' -Argument '-NoProfile -WindowStyle Hidden -File "<chemin>\supervise-backend.ps1" -WorkingDirectory "<racine-runtime>" -Port <port>'
    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
+   $settings = New-ScheduledTaskSettingsSet -Priority 4 -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
    Register-ScheduledTask -TaskName 'Backend Supervisor' -Action $action -Trigger $trigger -Settings $settings
    ```
 
    La tâche exécute le mode boucle : un processus de longue durée qui est aussi le parent du backend qu’il démarre. Laisser inchangée toute tâche de démarrage de tunnel ou de client existante.
+
+   Garder `-Priority 4`. Sans lui, le planificateur utilise le niveau 7 : la tâche et le backend qu’elle démarre reçoivent une priorité basse pour le processeur, le disque et la mémoire, et sur un ordinateur chargé le serveur cesse de répondre pendant de longs moments. Pour une tâche enregistrée sans lui, exécuter `$task = Get-ScheduledTask -TaskName 'Backend Supervisor'; $task.Settings.Priority = 4; Set-ScheduledTask -InputObject $task`, puis redémarrer la tâche et le backend.
 4. Vérifier le chemin de relance : arrêter le processus du backend, puis lire `supervisor.log`. En environ `FailureThreshold × IntervalSeconds` plus le temps de démarrage, il montre `healthz failed (1/2)`, `healthz failed (2/2)`, `starting backend`, `backend healthy after start`.
 
 ## Exploitation

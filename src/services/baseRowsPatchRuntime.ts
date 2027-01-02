@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod/v3";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { BaseRowSelectionSchema, baseRowTarget, type BaseRowSelectionReader, type BaseRowTarget } from "./baseRowSelection.js";
+import { requestedPropertyChange } from "./obsidianFrontmatterFormat.js";
 import { canonicalizeFrontmatterPatchOperations, compileFrontmatterPatch, frontmatterCanonicalDigest, type FrontmatterPatchOperation } from "./frontmatterPatchCompiler.js";
 import { operationDigest, type OperationReceipt } from "./operations/contract.js";
 import { assertWriteAllowed } from "./writePolicy.js";
@@ -100,7 +101,7 @@ export class BaseRowsPatchRuntime {
         changedKeys: compiled.proof.changedKeys, sourcePreservation: compiled.proof.sourcePreservation } });
     const child = await this.notes.plan({ path: target.path, nextContent: compiled.nextContent,
       idempotencyKey: internalKey, idempotencyIdentity: intentDigest,
-      expectedBeforeSha256: source.sha256,
+      expectedBeforeSha256: source.sha256, frontmatterChanges: requestedPropertyChange(compiled.removedComments),
       datePreparation: source.datePreparation, expectedBindingFingerprint: source.bindingFingerprint, projection });
     const view = this.notes.inspect(child.planRef);
     stored(view, input.idempotencyKey, intentDigest);

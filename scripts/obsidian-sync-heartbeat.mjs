@@ -112,10 +112,13 @@ async function main() {
     await publish("running", startedAt);
     ({ refusal, detail } = rootChanged ? { refusal: "vault_root_changed" }
       : await serverCopyRefusal(vault, stateDirectory(client.vaultId), client, { limit, newLimit, accepted, fresh })
-        .catch(error => ({ refusal: error.refusal ?? (UNREADABLE.includes(error.code) ? "vault_unreadable" : "sync_state_unknown") })) ?? {});
+        .catch(error => error.refusal ? { refusal: error.refusal }
+          : { refusal: UNREADABLE.includes(error.code) ? "vault_unreadable" : "sync_state_unknown", detail: cause(error) }) ?? {});
   } else {
-    refusal = await guardRefusal(vault, client, rootChanged)
-      .catch(error => error.vaultUnreadable ? "vault_unreadable" : "sync_state_unknown");
+    refusal = await guardRefusal(vault, client, rootChanged).catch(error => {
+      detail = cause(error);
+      return error.vaultUnreadable ? "vault_unreadable" : "sync_state_unknown";
+    });
   }
   if (refusal) {
     await publish("error", startedAt, refusal);
@@ -189,6 +192,11 @@ async function main() {
 
 const UNREADABLE = ["EACCES", "EPERM", "EIO"];
 
+// What failed, for the log, by code only: a message can hold a path or a title.
+function cause({ name, code, errcode, details }) {
+  return [details?.reasonCode ?? code ?? name, details?.cause ?? errcode].filter(part => part !== undefined).join(" ");
+}
+
 // The state location of obsidian-headless 0.0.14, under the environment it inherits.
 function stateDirectory(vaultId) {
   const home = process.platform === "linux"
@@ -215,13 +223,13 @@ async function guardRefusal(vault, { vaultId, excluded }, rootChanged) {
   const sample = [];
   try {
     database = new DatabaseSync(path.join(state, "state.db"), { readOnly: true });
+    // An earlier ob that closes the state holds it for a moment.
+    database.exec("PRAGMA busy_timeout = 2000");
     for (const { path: file } of database.prepare(`SELECT path FROM server_files WHERE json_valid(data)
       AND json_extract(data, '$.deleted') IS NOT 1 AND path NOT LIKE '.%'
       AND (path LIKE '%.md' OR path LIKE '%.canvas' OR path LIKE '%.base') ORDER BY random()`).iterate()) {
       if (!excluded.some(folder => file.startsWith(folder + "/")) && sample.push(file) >= 64) break;
     }
-  } catch {
-    return "sync_state_unknown";
   } finally {
     database?.close();
   }

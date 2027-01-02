@@ -14,14 +14,16 @@ export { FILESYSTEM_AUTHORITY, filesystemIdentity, vaultIdentity } from "./files
 
 const absent = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 
-function resolveStatePath(target: string): string {
+function resolveStatePath(target: string, rereads = 2): string {
   try { return realpathSync.native(target); } catch (error) {
     if (!absent(error) || path.dirname(target) === target) throw error;
     try { lstatSync(target); } catch (missing) {
       if (absent(missing)) return path.join(resolveStatePath(path.dirname(target)), path.basename(target));
       throw missing;
     }
-    throw new Error("A headless journal path contains an unresolved link.");
+    // It is there now: another process may just have created it. Only a link that leads nowhere stays unresolved.
+    if (rereads > 0) return resolveStatePath(target, rereads - 1);
+    throw Object.assign(new Error("A headless journal path contains an unresolved link."), { code: "headless_state_path_unresolved_link" });
   }
 }
 

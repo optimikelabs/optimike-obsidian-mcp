@@ -215,6 +215,12 @@ par défaut.
   non terminaux. Le conserver local à la machine, à accès restreint, hors du
   coffre, des dépôts, dossiers synchronisés, artefacts publiés et diagnostics
   publics.
+- Le fichier d’annulation (`obsidian-undo-….sqlite`, à côté de ce journal) garde
+  l’ancien texte des écritures gouvernées, 30 jours par défaut, notes supprimées
+  comprises, corbeille vidée ou non. Il est compressé, pas chiffré : mêmes
+  précautions. `MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0` n’en garde aucun et efface
+  ceux déjà gardés ; une désinstallation n’efface rien, et les sauvegardes comme
+  Time Machine copient le fichier. Voir [Annuler](docs/undo.fr.md#où-sont-gardés-les-anciens-textes).
 - L’atomicité couvre uniquement la transition contrôlée de la note cible. Sync,
   watchers, plugins tiers, indexeurs et automatisations externes ne sont pas
   annulés par la récupération du plan.
@@ -256,6 +262,59 @@ l’autorité d’un exécuteur et aucun second moteur de récupération n’est
 La projection durable conserve hashes et plages, jamais les valeurs patchées ni
 le Markdown compilé. Les clés protégées et le write mode courant sont contrôlés
 au planning puis avant chaque effet P0 possible.
+
+## Installateur et autorisation d’écrire
+
+`setup --writes on` n’active pas l’écriture dans un vrai coffre. La commande dépose une
+demande dans le dossier de l’Atomic Write Bridge, et le plugin pose la question à la
+personne dans une fenêtre d’Obsidian : **Autoriser** ou **Garder la lecture seule**. Un
+clic sur **Autoriser** active les deux réglages `allowWrites` et `allowNoteCreates`, et le
+plugin enregistre la réponse avec l’identifiant de la demande. L’installateur garde cet
+identifiant hors du coffre, et ne fait passer le serveur de `readonly` à `full` que
+pour la réponse à sa propre demande. Fermer la fenêtre vaut refus.
+
+- **`full` n’ouvre pas tout.** Le serveur installé n’offre que les outils du profil
+  standard. Chaque changement qu’ils font exige son propre réglage dans le plugin, contrôlé
+  par le plugin lui-même : `allowWrites` pour modifier, `allowNoteCreates` pour créer,
+  `allowNativeMoves` pour déplacer ou renommer. Le clic active les deux premiers, jamais le
+  troisième. Si la personne l’avait déjà activé, la fenêtre le dit, et dit ce que le clic
+  permet alors. Aucun outil de ce profil ne supprime les notes de la personne.
+  Annuler une création met à la corbeille la note que l’IA vient de créer, si
+  `allowNoteDeletes` est activé.
+- **Limites de `guarded` que `full` n’a pas :** 100 000 caractères par écriture et 25
+  opérations par lot. Les limites propres aux outils restent, dont 5 Mio par note. Une
+  installation en `readonly` ou en `guarded` garde ce mode après une mise à jour.
+- **Un dossier fermé ne se rouvre que par un clic.** `--denied-folders` ferme un dossier tout de
+  suite. `--reopen-folders` ne fait que demander : une fenêtre nomme les dossiers, et sa réponse
+  n’autorise rien d’autre, pas même l’écriture. Revenir à une version qui ignore les dossiers
+  fermés est refusé. La liste est gardée en clair hors du coffre ; un programme qui a accès au
+  disque peut la changer.
+- **Des réglages déjà activés ne sont pas une réponse.** Dans un coffre copié, synchronisé
+  ou réglé à la main, `--writes on` pose quand même la question, et un refus laisse les
+  réglages tels qu’ils étaient et le serveur en `readonly`.
+- **Une demande appartient à un coffre sur un ordinateur.** Abîmée, vieille de plus de
+  30 minutes ou faite ailleurs, elle n’ouvre aucune question. La réponse donnée sur un
+  autre ordinateur est ignorée.
+- **Une demande qui disparaît n’est pas un refus.** L’installateur la repose une fois, puis
+  s’arrête, et le serveur reste en `readonly`.
+- **Une fois autorisée, l’écriture n’est plus redemandée.** `setup` et `update` gardent
+  `full`, jusqu’à `--writes off`, un changement de coffre, ou `--writes on` après la
+  coupure des réglages dans Obsidian.
+
+- **Ce que cela protège.** Une IA qu’une page, une note ou un fichier piégé pousse à
+  lancer `--writes on` ne peut plus activer l’écriture par cette commande : il faut encore
+  qu’une personne accepte dans Obsidian.
+- **Ce que cela ne protège pas.** Une IA qui a un terminal, ou la main sur l’écran, peut
+  modifier des fichiers du coffre, réglages des plugins compris, ou cliquer, sans passer
+  par ce serveur. Aucun serveur MCP ne peut l’empêcher. Limitez ce que l’application d’IA
+  elle-même peut lancer sans vous demander.
+- **La réponse est un fichier du coffre.** Un programme qui peut écrire dans les fichiers du
+  coffre peut fabriquer la réponse **Autoriser** ; un autre appareil qui synchronise le
+  coffre le pourrait sans doute aussi (pas essayé).
+- Le coffre d’essai créé par `setup --practice` est ouvert à l’écriture dès le départ.
+- « Faire confiance à l’auteur et activer les modules » est un choix d’Obsidian pour tout
+  le coffre : il démarre tous les modules communautaires qui y sont listés, pas seulement
+  ceux que setup ajoute.
 
 ## Frontière de la confirmation d’apply
 

@@ -57,6 +57,7 @@ Optimike MCP 3.9.0 ajoute ces capacités après qualification locale ordonnée. 
 | Admin filesystem                             | Non                          | Non                                        | Non                       | Non                             | Non                                 | Archive, batch move, batch delete en dry-run par défaut                    |
 | Suppression de note                          | Suppression REST ; suppression gouvernée vers la corbeille (opt-in, [contrat](governed-note-delete.md)) | Idem tant que l’API et le Bridge répondent | Non                       | Non                             | Non                                 | Suppression filesystem avec `expectedHash` ou `expectedMtime`              |
 | Move filesystem direct | Non                          | Non                                        | Non                       | Non                             | Non                                 | Déplacement filesystem avec `expectedHash` ou `expectedMtime`              |
+| Annuler un changement fait par ce serveur ([contrat](undo.fr.md)) | Modification, création, suppression, déplacement | Idem si l’API et le Bridge répondent | Non | Non | Non | Non |
 | Déplacement Markdown natif gouverné M3 | Opt-in, mode full | Idem si Desktop est live | Non | Non | Non | Non |
 | Création Markdown durable M4 | Opt-in, guarded/full | Idem si Desktop est live | Non | Non | Non | Non |
 | Patch gouverné d’une row Base existante M5 | CAS note + snapshot Base | Idem si Desktop est live | Non | Non | Non | Non |
@@ -150,8 +151,8 @@ présence n’ouvre aucune écriture. `obsidian_note_replace_plan`,
 MCP courante, frontmatter protégé, write gate du Bridge, identité backend et CAS
 SHA-256. `obsidian_text_patch_plan/apply/status/recover` projette les append,
 prepend et remplacements littéraux bornés sur cette même autorité durable, sans
-nouveau journal, et refuse frontmatter, lignes de tâches, regex et chemins
-ambigus.
+nouveau journal, et refuse frontmatter, regex et chemins ambigus. Sur une ligne de tâche, il ne fait que cocher ou
+décocher une case ordinaire (`complete_task`).
 `obsidian_list_pending_operations` est enregistré sur la même frontière live,
 mais reste read-only dans chaque profil et write mode. Il inventorie uniquement
 les journaux possédés par ce processus, sans appel backend ni transition.
@@ -179,13 +180,13 @@ du mode runtime :
 | `headless-guarded`               | Tout `headless-readonly`, plus `obsidian_manage_frontmatter`, `obsidian_search_replace`, `obsidian_update_note`                                                                                                                                                                                                                                                                                                                  |
 | `headless-filesystem`            | Tout `headless-guarded`, plus `bases_create`, `bases_upsert_config`, `bases_upsert_rows`, `obsidian_admin_filesystem`, `obsidian_batch_frontmatter`, `obsidian_delete_note`, `obsidian_manage_canvas`, `obsidian_manage_tags`, `obsidian_move_note`                                                                                                                                                                              |
 | `hybrid` API indisponible        | `list_all_tasks`, `obsidian_global_search`, `obsidian_list_notes`, `obsidian_read_note`, `obsidian_runtime_maintenance`, `obsidian_runtime_status`, `obsidian_validate_format`, `query_tasks`, `smart_semantic_search`                                                                                                                                                                                                           |
-| `hybrid` API disponible / `live` | Tools read/search/tasks/runtime/sémantique dont `obsidian_note_links` live-only, plans gouvernés remplacement de note, patch texte, Frontmatter, formules Base et Canvas, suppression gouvernée de note `obsidian_note_delete_plan/apply/status` (`operational` et `full`, voir [suppression gouvernée](governed-note-delete.md)), plus outils REST d’écriture et Bases Bridge : `bases_check`, `bases_create`, `bases_functions`, `bases_get_schema`, `bases_list`, `bases_query`, `bases_upsert_config`, `bases_upsert_rows`, `obsidian_delete_note`, `obsidian_manage_frontmatter`, `obsidian_manage_tags`, `obsidian_search_replace`, `obsidian_update_note` |
+| `hybrid` API disponible / `live` | Tools read/search/tasks/runtime/sémantique dont `obsidian_note_links` live-only, plans gouvernés remplacement de note, patch texte, Frontmatter, formules Base et Canvas, suppression gouvernée de note `obsidian_note_delete_plan/apply/status` (`operational` et `full`, voir [suppression gouvernée](governed-note-delete.md)), `obsidian_undo_plan/apply/status` (voir [annuler](undo.fr.md) ; absents quand `MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0`), plus outils REST d’écriture et Bases Bridge : `bases_check`, `bases_create`, `bases_functions`, `bases_get_schema`, `bases_list`, `bases_query`, `bases_upsert_config`, `bases_upsert_rows`, `obsidian_delete_note`, `obsidian_manage_frontmatter`, `obsidian_manage_tags`, `obsidian_search_replace`, `obsidian_update_note` |
 
 Avec `OBSIDIAN_HEADLESS_DIRECT_READS=true`, `headless-readonly` enregistre aussi `obsidian_get_frontmatter`. Voir la [lecture directe des notes](headless-server-profile.fr.md#lecture-directe-facultative-des-notes).
 
 ## Déplacement natif M3
 
-`obsidian_note_move_plan/apply/status` est live-only, exige une autorisation dédiée du Bridge et le mode d’écriture full, et réutilise le journal du processus. Le résultat du déplacement est séparé de la vérification sémantique bornée. Pas de recover, d’undo ni de transaction globale du graphe. [Contrat et qualification Pilot2 restante](native-note-move-m3.md).
+`obsidian_note_move_plan/apply/status` est live-only, exige une autorisation dédiée du Bridge et le mode d’écriture full, et réutilise le journal du processus. Le résultat du déplacement est séparé de la vérification sémantique bornée. Pas de recover ni de transaction globale du graphe ; un déplacement fini peut être [annulé](undo.fr.md). [Contrat et qualification Pilot2 restante](native-note-move-m3.md).
 
 ## Liens sémantiques natifs d’une note M2
 

@@ -74,13 +74,13 @@
     }
   ],
   "expectedSurface": {
-    "crossRuntime": 110,
+    "crossRuntime": 113,
     "liveProfiles": {
-      "standard": 32,
-      "authoring": 56,
+      "standard": 39,
+      "authoring": 59,
       "tasks": 38,
-      "full": 106,
-      "operational": 99
+      "full": 109,
+      "operational": 102
     },
     "threeMemberFamilies": [
       "note-move",

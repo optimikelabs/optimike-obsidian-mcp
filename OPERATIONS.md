@@ -77,10 +77,12 @@ Useful tuning:
 - `OBSIDIAN_CACHE_SOURCE=auto|filesystem|rest`
 - `OBSIDIAN_CACHE_CONCURRENCY`
 - `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`
+- `OBSIDIAN_DENIED_FOLDERS` ([closing folders to AI access](docs/denied-folders.md))
 - `MCP_WRITE_MODE=readonly|guarded|full`
 - `MCP_GUARDED_MAX_WRITE_CHARS`
 - `MCP_GUARDED_MAX_BATCH_OPERATIONS`
 - `MCP_VAULT_INSTRUCTIONS=off|advise|enforce`, `MCP_VAULT_INSTRUCTIONS_MIN`, `MCP_VAULT_INSTRUCTIONS_FILES` ([vault agent instructions](docs/vault-instructions.md))
+- `OBSIDIAN_READ_ONLY_FILES`: file names no agent may write without Obsidian ([read-only files](docs/headless-server-profile.md#files-the-owner-keeps-read-only))
 - `OBSIDIAN_STARTUP_BLOCKING=false` for faster non-blocking startup
 
 Default write behavior is `MCP_WRITE_MODE=full`. Hosts that want a stricter public/runtime posture can explicitly set `MCP_WRITE_MODE=guarded` or `MCP_WRITE_MODE=readonly`; agents do not need to choose a mode per write.
@@ -102,7 +104,7 @@ OBSIDIAN_VAULT_EXCLUDE_PATTERNS="tmp/**,**/tmp/**,Efforts/Archives/**"
 npm run check:vault-exclusions -- --vault=/path/to/vault
 ```
 
-This policy protects Optimike cache, search, Tasks, and local Bases fallback behavior. It does not stop Obsidian Headless/Sync from downloading files. For a durable server, use a pull-only copied vault first, then clean Sync-side content or use a server-specific vault/profile before any guarded write validation.
+This policy protects Optimike cache, search, Tasks, and local Bases fallback behavior. It is not a privacy setting: with Obsidian open, an excluded note is still found, read and written. To close a folder, use [`OBSIDIAN_DENIED_FOLDERS`](docs/denied-folders.md). It does not stop Obsidian Headless/Sync from downloading files. For a durable server, use a pull-only copied vault first, then clean Sync-side content or use a server-specific vault/profile before any guarded write validation.
 
 ## Runtime Modes
 
@@ -157,7 +159,7 @@ Before each pass, the producer refuses to start Sync when the vault could make `
 
 - `vault_root_changed`: the vault folder is not the one of the last successful pass at this path (another directory, a recreated folder, another mount or a missing mount). The receipt keeps that folder identity (device, inode and creation time) across later receipts. On a file system that reports no creation time, the identity falls back to device and inode.
 - `vault_missing_synced_files`: at least half of a sample of the notes that the `ob` state lists on the server are missing from the vault folder. The producer reads `server_files` in `state.db` read-only, draws up to 64 entries at random among the notes `ob` keeps on disk (`.md`, `.canvas`, `.base`, not deleted, outside dot folders and folders excluded from Sync), and checks each path. This covers an emptied vault and a vault emptied past the threshold, even if the receipt was lost. A recreated volume whose root only holds sub-mounts such as `Agents/` is covered only while fewer than half of the listed notes live in those sub-mounts: otherwise, with the receipt lost, the sample finds them and the pass runs (with the receipt kept, `vault_root_changed` refuses it). Each pass costs one read-only SQLite query and at most 64 `lstat` calls.
-- `sync_state_unknown`: the `ob` state cannot be read, a listed path cannot be checked, or the vault has no visible entry and the `ob` configuration is not where 0.0.14 keeps it (`~/.obsidian-headless/sync/<vaultId>/config.json`, or `$XDG_CONFIG_HOME/obsidian-headless/sync/<vaultId>/` on Linux, under the environment the producer passes to `ob`). `vault_unreadable`: reading the vault folder failed (`EACCES`, `EPERM`, `EIO`).
+- `sync_state_unknown`: the `ob` state cannot be read, a listed path cannot be checked, or the vault has no visible entry and the `ob` configuration is not where 0.0.14 keeps it (`~/.obsidian-headless/sync/<vaultId>/config.json`, or `$XDG_CONFIG_HOME/obsidian-headless/sync/<vaultId>/` on Linux, under the environment the producer passes to `ob`). `vault_unreadable`: reading the vault folder failed (`EACCES`, `EPERM`, `EIO`). For both, the producer's log gives in parentheses the code of the error that caused the refusal, without any path; nothing in parentheses means that the `ob` configuration was not found. The next pass checks everything again: a passing error clears by itself.
 
 The guard applies in `pull-only` mode too: there `ob` deletes nothing remotely, but an `ok` receipt would vouch for the wrong folder. A first start remains possible: without `state.db`, or with a `state.db` that lists no note on the server, a pass runs even on an empty vault.
 
@@ -326,10 +328,21 @@ The full commands, failure states and release gate are in
 [Bridge Bundle, Upgrade and Rollback](docs/bridge-packaging.md).
 
 Upgrade the MCP and the Bridge bundle of the same release together. The
-current bundle ships Atomic Write Bridge 0.11.2, Operon Bridge 0.9.10 and Bases
-Bridge 1.3.4. The server still accepts Atomic Write Bridge 0.10.1 and Bases
-Bridge 1.3.2, with two differences:
+current bundle ships Atomic Write Bridge 0.12.0, Operon Bridge 0.9.11 and Bases
+Bridge 1.3.5. The server still accepts Atomic Write Bridge 0.10.1 and Bases
+Bridge 1.3.2, with these differences:
 
+- Before Atomic Write Bridge 0.12.0:
+  - a deleted note cannot be given back: the preview refuses with
+    `undo_bridge_update_required`. Edits, creations and moves can be undone;
+    after a move, some citing notes may keep the links as Obsidian repaired
+    them, and are listed in `linksRepairedOnly`;
+  - a move does not create missing folders (`move_destination_not_free`), and a
+    note placed in a Canvas is refused (`move_citing_file_unsupported`). Both
+    answers say that the Bridge may be too old;
+  - with Frontmatter Date Manager, editing a note without a creation date that
+    Obsidian Sync brought less than a minute ago still fails after 55 seconds,
+    instead of a refusal within seconds (`date_preparation_sync_arriving`).
 - Atomic Write Bridge 0.10.1 cannot prove the vault root. With
   `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`, the server logs
   `Vault instructions local binding failed (proof_rejected).` and reads the
@@ -1102,14 +1115,15 @@ between two runs is not told.
 4. After owner approval: same command with `--apply`. Refusals are never
    retried automatically; `closure_effect_settling` and other retryable reasons
    can be rerun later.
-5. A `date_preparation_unverified` note is released with
+5. A `date_preparation_unverified` note is released by the next text or
+   frontmatter patch plan after one quiet minute, or with
    `obsidian_operation_close` and `datePreparationPaths`; offline fallback:
    `scripts/release-date-preparation-lock.mjs` with Obsidian and the backend
    stopped. See [Administrative closure](docs/administrative-closure.md).
 6. `date_preparation_unverified` names its failed check in `preparationCheck`
    (closed list, no path or value), also logged as a warning. Notes locked
    before Bridge 0.9.2 when FDM wrote their real, earlier creation date stay
-   locked after the update: follow
+   locked until that next plan; to review them first, follow
    [Notes locked by a date preparation](docs/administrative-closure.md#notes-locked-by-a-date-preparation).
 
 ### Orphan operation journals

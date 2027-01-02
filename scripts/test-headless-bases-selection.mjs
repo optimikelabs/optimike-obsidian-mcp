@@ -171,6 +171,8 @@ function projection(row, properties, observation) {
   };
 }
 
+const otherFiles = count => count ? [`Obsidian also shows ${count} file(s) that are not notes in this view (Canvas, images, Bases or others). They are not returned or counted here.`] : [];
+
 test("accepted disk selections agree with the Markdown rows in historical Bases view captures", async t => {
   const captures = [
     [defaultCorpus, await fixture("obsidian-1.15.1")],
@@ -237,7 +239,9 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
       assert.ok(!entry.path.endsWith("/formula-column.base"), "native formula output was omitted: " + name);
       const expectedRows = eligibleSort ? ["Data/Alpha.md"] : markdownRows;
       const { warnings, baseSnapshot, ...resultCore } = JSON.parse(JSON.stringify(result));
-      assert.deepEqual(warnings, [], name);
+      assert.deepEqual(warnings, entry.path.endsWith("/native-sort.base")
+        ? ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the .base file names it, and `sort` takes it."]
+        : otherFiles(entry.paths.length - markdownRows.length), name);
       assert.deepEqual(baseSnapshot, {
         contractVersion: 1, path: entry.path,
         sha256: createHash("sha256").update(yaml).digest("hex"),
@@ -256,6 +260,19 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
   t.diagnostic("Native captures " + count + ", identical " + identical +
     ", refused " + refused + ", accepted discrepancies 0");
 });
+
+// These captures predate the columns of the view in `props`. Each column added since must be one the view shows; the
+// captured values, rows, order and warnings stay as recorded.
+// The sentences that say what Obsidian's screen adds to these rows came later too: `base:query` never said it.
+const capturedWarnings = warnings => warnings.filter(warning => !/^Obsidian (?:shows|sorts) this view /u.test(warning));
+function asCaptured(rows, captured, baseText, view) {
+  const views = parse(baseText).views, order = (view ? views.find(({ name }) => name === view) : views[0]).order ?? [];
+  return rows.map((row, index) => ({ ...row, props: Object.fromEntries(Object.entries(row.props).filter(([key]) => {
+    if (Object.hasOwn(captured[index]?.props ?? {}, key)) return true;
+    assert.ok(order.includes(key), `${key} is neither captured nor a column of the view`);
+    return false;
+  })) }));
+}
 
 test("filesystem answers and refusals match the native Bases query utility corpus", async t => {
   const capture = await fixture("bases-utility-1.15.1");
@@ -278,7 +295,8 @@ test("filesystem answers and refusals match the native Bases query utility corpu
         assert.fail(probe.id + ": unexpected refusal " + error.details.feature);
       });
       const { evaluate, total, page, rows, warnings } = JSON.parse(JSON.stringify(result));
-      assert.deepEqual({ evaluate, total, page, rows, warnings }, evidence.expected, probe.id);
+      const captured = asCaptured(rows, evidence.expected.rows, input.files[probe.path], probe.request.view);
+      assert.deepEqual({ evaluate, total, page, rows: captured, warnings: capturedWarnings(warnings) }, evidence.expected, probe.id);
     }
   }
 });
@@ -358,7 +376,7 @@ test("view limits and file predicates replay the Desktop base:query captures", a
     });
     const result = await query().catch(error => assert.fail(id + ": unexpected refusal " + error.details?.feature));
     const { evaluate, total, page: actualPage, rows: actualRows, warnings } = JSON.parse(JSON.stringify(result));
-    assert.deepEqual({ evaluate, total, page: actualPage, rows: actualRows, warnings }, {
+    assert.deepEqual({ evaluate, total, page: actualPage, rows: asCaptured(actualRows, expected, files[base], request.view), warnings: capturedWarnings(warnings) }, {
       evaluate: Boolean(request.evaluate), total: filtered.length, page, rows: expected, warnings: [],
     }, id);
     accepted++;
@@ -563,14 +581,78 @@ test("native exclusions and supported selection options match the captured rows"
 });
 
 test("filesystem row scope matches the native base:query handler", async t => {
+  // What `base:query` leaves out and the screen shows. The server excludes `*.log`: that file is not counted.
+  const others = { "B/markdown-rows.base": 5, "B/attachment-only.base": 2 };
   const capture = await fixture("bases-query-markdown-1.15.1");
   const root = await vault(t, capture.files);
   const service = new HeadlessBaseSelectionService(root);
   for (const { path: base, view, request, expected } of capture.probes) {
     const { evaluate, total, page, rows, warnings } =
       await service.queryBase(base, { view, ...request });
-    assert.deepEqual({ evaluate, total, page, rows, warnings }, expected, base);
+    assert.deepEqual({ evaluate, total, page, rows, warnings }, { ...expected, warnings: otherFiles(others[base]) }, base);
   }
+});
+
+test("the columns of the view are returned under the names of the Base, for the page only", async t => {
+  const base = (order, extra = "") => `filters: 'file.inFolder("Data")'\n${extra}views:\n  - type: table\n    name: Rows\n    order: [${order}]\n  - type: table\n    name: Other\n    order: [note.Rank]\n`;
+  const root = await vault(t, {
+    "Plain.base": base("file.name, status, note.score, status, note.status, file.mtime"),
+    "Renamed.base": base("status, score", "properties:\n  note.status:\n    displayName: State\n"),
+    "Data/a.md": "---\nstatus: open\nscore: 1\nrank: 9\n---\n",
+    "Data/b.md": "---\nstatus: done\n---\n",
+    // Obsidian and this server may not read this header alike: nothing is guessed.
+    "Data/c.md": "---\nstatus: {a: 1}\n---\n",
+    ...Object.fromEntries(Array.from({ length: 520 }, (_, index) => [`Data/n${index}.md`, "---\nstatus: many\n---\n"])),
+  });
+  const read = async (file, request = {}) => JSON.parse(JSON.stringify(await new HeadlessBaseSelectionService(root).queryBase(file, { limit: 20, ...request })));
+  const plain = await read("Plain.base");
+  assert.equal(plain.total, 523, "a large Base still answers");
+  assert.deepEqual(plain.rows.slice(0, 4).map(({ props }) => props), [
+    { "file.name": "a", status: "open", "note.score": 1 }, { "file.name": "b", status: "done" }, { "file.name": "c" }, { "file.name": "n0", status: "many" }]);
+  assert.deepEqual(plain.warnings, ["Without Obsidian, these columns of the view are not returned: file.mtime.",
+    "Without Obsidian, the columns of the view could not be read in 1 note(s) of this page."]);
+  assert.deepEqual((await read("Plain.base", { view: "Other" })).rows[0].props, { "note.Rank": 9 }, "the columns of the view that was asked, whatever the case of the property");
+  const renamed = await read("Renamed.base", { filter: { "file.path": "Data/a.md" } }).catch(error => error);
+  assert.deepEqual(renamed.rows?.[0].props, { "note.status": "open", score: 1 }, "a column already returned under another name is not repeated");
+});
+
+test("without Obsidian too, what a view shows and the rows lack is said", async t => {
+  const root = await vault(t, {
+    "Views.base": `filters: 'file.inFolder("Data")'\nviews:\n  - type: table\n    name: Grouped\n    order: [file.name, status]\n    groupBy: {property: note.status, direction: DESC}\n` +
+      "  - type: table\n    name: Sorted\n    order: [file.name]\n    sort: [{property: note.score, direction: DESC}]\n    limit: 1\n",
+    "Data/a.md": "---\nstatus: open\nscore: 1\n---\n", "Data/b.md": "---\nstatus: done\nscore: 2\n---\n",
+  });
+  const read = view => new HeadlessBaseSelectionService(root).queryBase("Views.base", { view, evaluate: false });
+  assert.deepEqual((await read("Grouped")).warnings,
+    ['Obsidian shows this view in groups, by note.status (DESC). These rows are not grouped; the group of a row is its "status".']);
+  assert.deepEqual((await read("Sorted")).warnings,
+    ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the view is limited to 1, and these rows may not be the ones Obsidian shows."]);
+});
+
+test("without Obsidian too, a request reads a property as its column shows it", async t => {
+  const root = await vault(t, {
+    "Views.base": `filters: 'file.inFolder("Data")'\nviews:\n  - type: table\n    name: V\n    order: [file.name, note.Prio]\n`,
+    "Data/a.md": "---\nprio: 3\n---\n", "Data/b.md": "---\nprio: 1\n---\n", "Data/c.md": "---\nPrio: 2\n---\n",
+  });
+  const read = async request => (await new HeadlessBaseSelectionService(root).queryBase("Views.base", { view: "V", evaluate: false, ...request })).rows.map(({ file, props }) => file.name + props["note.Prio"]);
+  for (const prop of ["note.Prio", "prio"]) {
+    assert.deepEqual(await read({ sort: [{ prop, dir: "asc" }] }), ["b1", "c2", "a3"]);
+    assert.deepEqual(await read({ filter: { [prop]: { gte: 2 } }, sort: [{ prop, dir: "desc" }] }), ["a3", "c2"]);
+  }
+});
+
+test("without Obsidian, the other files a view shows are announced, never those of an ignored folder", async t => {
+  const root = await vault(t, {
+    "Views.base": `filters: 'file.inFolder("Data")'\nviews:\n  - type: table\n    name: All\n  - type: table\n    name: Short\n    limit: 1\n  - type: table\n    name: Notes\n    filters: 'file.ext == "md"'\n  - type: table\n    name: Open\n    filters: 'status == "open"'\n`,
+    "Data/a.canvas": "{}", "Data/b.md": "---\nstatus: open\n---\n", "Data/c.png": "x", "Data/Ignored/d.png": "x", "Other/e.png": "x",
+    ".obsidian/app.json": JSON.stringify({ userIgnoreFilters: ["Data/Ignored/"] }),
+  });
+  const warnings = async view => (await new HeadlessBaseSelectionService(root).queryBase("Views.base", { view, evaluate: false })).warnings;
+  const [said] = otherFiles(2);
+  assert.deepEqual(await warnings("All"), [said]);
+  assert.deepEqual(await warnings("Short"), ["Obsidian can also show files that are not notes in this view (Canvas, images, Bases or others). They are not returned or counted here. They can take places in the view limit of 1, so these rows may not be the ones on screen."]);
+  assert.deepEqual(await warnings("Notes"), []);
+  assert.deepEqual(await warnings("Open"), []);
 });
 
 test("settings exclusions match normalized paths and ambiguous configuration is refused", async t => {

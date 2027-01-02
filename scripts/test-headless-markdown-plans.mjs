@@ -22,6 +22,8 @@ const accentNote = accentDirectory + "/Note.md";
 const dates = ".obsidian/plugins/frontmatter-date-manager/data.json";
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const original = "\uFEFF---\r\nlabel: old\r\n---\r\n\r\nOriginal body.\r\n";
+// Its modification date is under a quoted name: the application does not recognize that line.
+const quoted = '---\n"updated_at": 2026-01-02T00:00:00\nlabel: old\n---\n\nOriginal body.\n';
 const next = original.replace("Original body.", "Changed body.");
 const dateConfig = {
   enableAutoUpdate: true, enableCreateTime: true, headerCreated: "created_at", headerUpdated: "updated_at",
@@ -114,7 +116,10 @@ try {
   const fixtureTime = new Date("2025-01-01T00:00:00Z");
   await utimes(path.join(vault, note), fixtureTime, fixtureTime);
   await writeFile(path.join(vault, "AllowedOther/Example.md"), original);
+  await writeFile(path.join(vault, "Allowed/Tasks.md"), "---\nlabel: old\n---\n- [ ] Plain\n- [ ] Recurring 🔁 every day\n- [/] Custom\n"
+    + "- [ ] Dated 📅 2026-01-02\n- [ ] Operon {{operonId:: 01ABC}}\n");
   await writeFile(path.join(vault, "Allowed/Invalid.md"), "---\na: [\n---\n\nOriginal body.\n");
+  await writeFile(path.join(vault, "Allowed/Quoted.md"), quoted);
   await writeFile(path.join(vault, "Allowed/Null.md"), "---\nnull\n---\n\nOriginal body.\n");
   // Space and NBSP are distinct physical names even on normalization-insensitive APFS.
   await writeFile(path.join(vault, "Allowed/café note.md"), original);
@@ -200,10 +205,23 @@ try {
     assert.equal((await call(enabled, "text_patch_plan", proposalInput)).planRef, imported.planRef);
     const composed = await call(enabled, "text_patch_plan", { ...patch("composition"), frontmatterOperations: fm("ignored").operations });
     assert.equal(composed.phase, "planned");
+    // Without Obsidian, only a box the Tasks plugin has no part in is ticked.
+    const tick = (key, operation, refused = false) => call(enabled, "text_patch_plan",
+      { path: "Allowed/Tasks.md", idempotencyKey: "tick-" + key, operations: [{ op: "complete_task", ...operation }] }, refused);
+    const ticked = await tick("plain", { text: "Plain" });
+    assert.deepEqual(ticked.taskChanges, [{ operationIndex: 0, line: 4, before: "- [ ] Plain", after: ["- [x] Plain"] }]);
+    for (const [key, text, reasonCode] of [
+      ["recurring", "Recurring", "task_requires_obsidian"], ["custom", "Custom", "task_requires_obsidian"],
+      ["dated", "Dated", "task_requires_obsidian"], ["operon", "Operon", "operon_task_refused"],
+    ]) {
+      const { error } = await tick(key, { text }, true);
+      assert.equal(error.details.reasonCode, reasonCode, key);
+      for (const [name] of error.message.matchAll(/\boperon_[a-z_]+/gu)) assert.ok(tools.has(name), "not listed here: " + name);
+    }
     accentPlan = await call(enabled, "text_patch_plan", patch("accent-path", accentNote));
     assert.equal(accentPlan.phase, "planned");
     assert.deepEqual(await snapshot(), before, "plans and dry-run must preserve every vault entry");
-    assert.equal((await rows()).length, 7);
+    assert.equal((await rows()).length, 8);
 
     const now = Date.now();
     for (const [cause, value] of [
@@ -219,7 +237,7 @@ try {
         assert.equal(refused.error.details.syncWriteRefusal, cause, family);
         assert.equal(refused.planRef, undefined);
       }
-      assert.equal((await rows()).length, 7, "a Sync refusal must publish no journal row");
+      assert.equal((await rows()).length, 8, "a Sync refusal must publish no journal row");
       const status = await call(enabled, "text_patch_status", { planRef: sealed[1].planRef });
       assert.equal(status.phase, "planned", "status remains available without admitting another plan");
       await put(evidence);
@@ -235,6 +253,8 @@ try {
       ["note_create", create("create-collision", "Allowed/CAFÉ NOTE.md"), "note_name_case_collision"],
       ["text_patch", patch("yaml", "Allowed/Invalid.md"), "invalid_frontmatter"],
       ["text_patch", patch("yaml-null", "Allowed/Null.md"), "invalid_frontmatter"],
+      ["text_patch", patch("quoted-date", "Allowed/Quoted.md"), "headless_date_key_unsupported"],
+      ["frontmatter_patch", fm("quoted-date-fm", "Allowed/Quoted.md"), "headless_date_key_unsupported"],
       ["frontmatter_patch", fm("protected", note, "created_at"), "headless_markdown_plan_protected_key"],
       ["note_replace", { ...replace("stale-cas"), expectedBeforeSha256: "0".repeat(64) }, "note_replace_base_changed"],
       ["text_patch", { ...patch("optimike:proposal:v1:stale"), proposal: { ...proposal, baseSha256: "0".repeat(64) } }, "proposal_base_changed"],
@@ -245,8 +265,11 @@ try {
       assert.equal(refused.error.details?.reasonCode ?? refused.error.code, reason, family + " " + input.idempotencyKey);
       assert.equal(refused.planRef, undefined);
     }
-    assert.equal((await rows()).length, 7, "target or policy refusals must publish no journal row");
+    assert.equal((await rows()).length, 8, "target or policy refusals must publish no journal row");
     assert.deepEqual(await snapshot(), before, "refusals must preserve every vault entry");
+    const unquoted = await call(enabled, "note_replace_plan", { path: "Allowed/Quoted.md", idempotencyKey: "unquote", expectedBeforeSha256: sha(quoted),
+      nextContent: quoted.replace('"updated_at"', "updated_at") });
+    assert.equal(unquoted.phase, "planned", "the way out that the refusal gives");
   } finally { await enabled.close(); }
 
   // Inspect the same durable rows handed to a future effect implementation.
@@ -264,7 +287,9 @@ try {
     assert.match(row.headlessMarkdown.syncReceiptFingerprint, /^[a-f0-9]{64}$/u);
     assert.match(row.headlessMarkdown.policyDigest, /^[a-f0-9]{64}$/u);
     assert.equal(sha(row.nextContent), row.afterSha256);
-    assert.match(row.nextContent, /created_at:/u, "plan must prepare dates in sealed bytes");
+    // The source has no creation date: only a new note is given one.
+    assert.equal(/^created_at:/mu.test(row.nextContent), family === "note_create", family + ": creation date");
+    assert.ok(/^updated_at:/mu.test(row.nextContent), family + ": modification date");
     assert.ok(await planner.matchesSeal(row), family);
   }
   const text = durable.find(row => row.operationId === sealed[1].operationId);
@@ -302,6 +327,7 @@ try {
     assert.equal(await planner.matchesSeal(text), false, "an older pull invalidates the plan");
     await put({ ...evidence, state: "running" });
     assert.equal(await planner.matchesSeal(text), false, "a running Sync invalidates the plan");
+    assert.equal(await planner.sealRefusal(text), "sync_running", "a running Sync is not a changed note");
     await put(evidence);
     assert.ok(await planner.matchesSeal(text), "restoring the receipt verifies the original seal");
   }
@@ -334,6 +360,16 @@ try {
   assert.equal(await planner.matchesSeal(accented), false, "renaming a path segment to NFD invalidates the seal");
   await rename(path.join(vault, decomposedDirectory), path.join(vault, accentDirectory));
   assert.ok(await planner.matchesSeal(accented), "restoring exact spelling verifies the original seal");
+
+  // The Tasks plugin may act on any task of a vault that lists it, and an unreadable list proves nothing.
+  const answers = [];
+  for (const list of ['["dataview"]', '["obsidian-tasks-plugin"]', "{", undefined]) {
+    const file = path.join(vault, ".obsidian/community-plugins.json");
+    await (list === undefined ? rm(file) : writeFile(file, list));
+    const { lines, refusal } = await planner.toggleTask({ line: "- [ ] Plain", done: true, bindingFingerprint: "" });
+    answers.push(refusal ?? lines);
+  }
+  assert.deepEqual(answers, [["- [x] Plain"], "task_requires_obsidian", "task_requires_obsidian", ["- [x] Plain"]]);
 
   console.log(`Headless Markdown plans: ${before.length} synthetic vault entries (root included), 0 planning effects, all four MCP families and refusals verified.`);
 } finally {

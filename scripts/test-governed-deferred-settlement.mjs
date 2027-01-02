@@ -247,12 +247,15 @@ try {
     f.restart();
     assert.equal(f.journal.get(p.operationId).status, "outcome_unknown");
   }
-  for (const drift of ["date_only", "none", "value", "outside", "body", "created"]) {
+  // "announced": the date plugin wrote the frontmatter again in the form named by the plan. Any other drift stays unknown.
+  for (const drift of ["date_only", "announced", "value", "outside", "body", "created"]) {
     const f = fixture();
     f.backend.content = f.backend.content.replace("---\navant", "création: 2026-08-01T09:00\nunknown: preserve\n---\navant");
     const nextContent = f.backend.content.replace("avant", "après").replace("---\naprès", 'bench_unicode: "élysia ✅"\n---\naprès');
     const intentDigest = sha256("combined-format-fixture");
     const p = await f.adapter.plan({path:f.backend.path,nextContent,idempotencyKey:"test",idempotencyIdentity:intentDigest,projection:{contractVersion:1,kind:"obsidian.text.patch",publicIdempotencyKey:"public",intentDigest,proof:{},frontmatterProof:{changedKeys:["bench_unicode"]}}});
+    assert.deepEqual(p.frontmatterChanges.map(change=>[change.cause,change.reformattedProperties]),
+      [["date_plugin_rewrite",[{before:'bench_unicode: "élysia ✅"',after:"bench_unicode: élysia ✅"}]]]);
     await f.adapter.apply(p.planRef,"test","deferred");
     f.restart(); f.advance(37250);
     f.backend.content = f.backend.content.replace("2026-10-08T09:00","2026-10-08T10:00");
@@ -262,7 +265,8 @@ try {
     if(drift==="body")f.backend.content=f.backend.content.replace("après","concurrent");
     if(drift==="created")f.backend.content=f.backend.content.replace("création: 2026-08-01T09:00","création: 2026-08-02T09:00");
     const final = await f.adapter.status(p.planRef);
-    assert.equal(final.outcome,drift==="date_only"?"committed":"outcome_unknown");
+    assert.equal(final.outcome,["date_only","announced"].includes(drift)?"committed":"outcome_unknown",drift);
+    assert.equal(final.afterProof?.details.settlementFrontmatterRewritten,drift==="announced"?true:undefined);
     assert.equal(f.backend.replaceCalls,1);
     if(drift==="date_only"){
       assert.equal(final.afterProof.details.sha256,sha256(f.backend.content));
@@ -336,6 +340,7 @@ try {
     f.backend.replace = async () => { throw markAtomicWritePreDispatchError(new McpError(BaseErrorCode.CONFLICT, "Trusted wrapper refused before dispatch.")); };
     const r = await f.adapter.apply(p.planRef, "test", "deferred");
     assert.equal(r.outcome, "conflict");
+    assert.equal(r.refusal, undefined, "a conflict with another cause keeps its own explanation");
     assert.equal(r.postflight.checkAfter, undefined);
     assert.equal(f.backend.replaceCalls, 0);
   }
@@ -356,7 +361,9 @@ try {
     assert.equal(r.phase, "applying");
     f.restart();
     f.advance(37250);
-    assert.equal((await f.adapter.status(p.planRef)).outcome, "conflict");
+    const settled = await f.adapter.status(p.planRef);
+    assert.equal(settled.outcome, "conflict");
+    assert.equal(settled.refusal?.reasonCode, "content_changed_since_plan");
     assert.ok(f.backend.content.endsWith("concurrent edit\n"));
     assert.equal(f.backend.replaceCalls, 1);
   }

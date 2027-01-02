@@ -92,7 +92,7 @@ export function registerNoteDeleteTools(
     "obsidian_note_delete_status",
     {
       description:
-        "Read and reconcile the durable deletion outcome and observe postflight without deleting anything. postflight.status: verified (absent from its path and an exact new copy in the vault trash), path_absent_only (absent; a system trash cannot be observed), pending, failed or indeterminate. A backend restart can leave an unacknowledged deletion unknown; no recover or undo tool exists, restore from the trash in Obsidian.",
+        "Read and reconcile the durable deletion outcome and observe postflight without deleting anything. postflight.status: verified (absent from its path and an exact new copy in the vault trash), path_absent_only (absent; a system trash cannot be observed), pending, failed or indeterminate. A backend restart can leave an unacknowledged deletion unknown; no recover tool exists.",
       inputSchema: mcpSchema(Status.shape),
       annotations: READ_ONLY_TOOL_ANNOTATIONS,
     },

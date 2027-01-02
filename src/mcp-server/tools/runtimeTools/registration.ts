@@ -4,11 +4,13 @@ import { config } from "../../../config/index.js";
 import { BaseRowsPatchRuntime } from "../../../services/baseRowsPatchRuntime.js";
 import { restBaseRowSelection } from "../../../services/baseRowSelection.js";
 import { registerBaseRowsPatchTools } from "../baseRowsPatchTools/index.js";
+import { readOnlyFilesStatus } from "../../../services/readOnlyFiles.js";
 import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessPublicationSession } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { registerNoteCreateTools } from "../noteCreateTools/index.js";
 import { registerVaultFileCreateTools } from "../vaultFileCreateTools/index.js";
 import { registerNativeNoteMoveTools } from "../nativeNoteMoveTools/index.js";
 import { registerNoteDeleteTools } from "../noteDeleteTools/index.js";
+import { registerUndoTools } from "../undoTools/index.js";
 import {
   MAINTENANCE_TOOL_ANNOTATIONS,
   READ_ONLY_TOOL_ANNOTATIONS,
@@ -131,9 +133,13 @@ export async function registerRuntimeTools(
           base: Boolean(governedBaseFormulaRuntime),
           canvas: Boolean(governedCanvasRuntime),
           asset: Boolean(governedNoteReplaceRuntime?.assetImport),
+          undo: Boolean(governedNoteReplaceRuntime?.undo),
         },
       });
       const exposed = restrictedToolNames(server);
+      // The file list the cache already holds, never a walk of the vault.
+      const readOnlyFiles = readOnlyFilesStatus(config.readOnlyFiles.length && vaultCacheService?.isReady()
+        ? vaultCacheService.getEntriesByPrefix("").map(entry => entry.path) : undefined);
       return {
         content: [
           {
@@ -144,6 +150,7 @@ export async function registerRuntimeTools(
                   expectedDestructiveVaultAttestation:
                     params.expectedDestructiveVaultAttestation,
                 }),
+                ...(governedNoteReplaceRuntime?.undoRecorder && { previousTexts: governedNoteReplaceRuntime.undoRecorder.summary }),
                 ...(headlessRead && { headlessRead }),
                 ...(searchEnabled && {
                   headlessSearch: {
@@ -165,6 +172,7 @@ export async function registerRuntimeTools(
                       // How created notes are kept in their directories (see the headless profile guide).
                       createProtection: config.headlessCreateProtection ?? null } : {}) },
                 }),
+                ...(readOnlyFiles && { readOnlyFiles }),
                 capabilityManifest: exposed
                   ? restrictCapabilityManifest(capabilityManifest, exposed)
                   : capabilityManifest,
@@ -215,16 +223,17 @@ export async function registerRuntimeTools(
     pendingOperationSources.push(governedCanvasRuntime);
   }
   registerOperationCockpitTool(server, pendingOperationSources);
-  registerSaveJournalAlertsTool(server, () => governedNoteReplaceRuntime?.replacePublishable === true);
+  registerSaveJournalAlertsTool(server, () => governedNoteReplaceRuntime?.publishedReplacements ?? []);
   registerOperationCloseTool(server, governedNoteReplaceRuntime?.planningOnly ? undefined : governedNoteReplaceRuntime);
 
   const headlessFamilies = configuredHeadlessMarkdownPlans();
   const familyRuntime = (family: typeof headlessFamilies[number]) =>
     governedNoteReplaceRuntime?.planningOnly && !headlessFamilies.includes(family) ? undefined : governedNoteReplaceRuntime;
   await registerGovernedNoteReplaceTools(server, familyRuntime("note-replace"));
-  registerNativeNoteMoveTools(server, governedNoteReplaceRuntime?.nativeMove);
+  registerNativeNoteMoveTools(server, governedNoteReplaceRuntime?.nativeMove, governedNoteReplaceRuntime?.moveBatch);
   registerNoteDeleteTools(server, governedNoteReplaceRuntime?.noteDelete);
   registerNoteCreateTools(server, governedNoteReplaceRuntime?.noteCreate);
+  registerUndoTools(server, governedNoteReplaceRuntime?.undo);
   registerVaultFileCreateTools(server, [governedNoteReplaceRuntime?.baseCreate, governedNoteReplaceRuntime?.canvasCreate]);
   registerBaseRowsPatchTools(
     server,

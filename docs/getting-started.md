@@ -9,6 +9,68 @@ its API key and its port: if both are open, the server may reach the wrong one.
 You need [Node.js](https://nodejs.org) 22.13 or later, Git, and Obsidian Desktop.
 The commands below work in PowerShell, macOS and Linux terminals.
 
+## The short way: one sentence for your AI
+
+In Claude Code or Codex, paste:
+
+```text
+Install Optimike Obsidian MCP for me: run "npx -y optimike-obsidian-mcp@latest guide" and follow the instructions it prints. If npx is missing, first help me install Node.js LTS from https://nodejs.org.
+```
+
+You need [Node.js](https://nodejs.org) 22.13 or later and Obsidian Desktop. The Node.js
+installer asks for your administrator password on macOS, and for an administrator's
+agreement on Windows; nothing after it does. Claude Desktop alone cannot run the
+sentence: paste it into Claude Code or Codex, and Claude Desktop is connected too.
+
+Your AI asks which vault to connect (or creates a practice vault) and whether you want it
+to write there. You have up to three things to do yourself:
+
+1. In Obsidian, choose **Trust author and enable plugins** if it asks. This starts every
+   community plugin already listed in that vault, not only the ones just installed.
+2. If you want writing, choose **Allow** in the window "Let your AI write in this vault?".
+   Closing it, or **Keep read-only**, keeps the AI read-only. It asks even if the write
+   settings of the vault are already on, for example in a copied or synced vault.
+3. Restart your AI application at the end.
+
+| You want to                     | Command                                                    |
+| ------------------------------- | ---------------------------------------------------------- |
+| See every change before it      | `npx -y optimike-obsidian-mcp@latest setup --dry-run`      |
+| Update the server and plugins   | `npx -y optimike-obsidian-mcp@latest update`               |
+| Go back to the previous version | `npx -y optimike-obsidian-mcp@latest rollback`             |
+| Ask to write, or forbid it      | `npx -y optimike-obsidian-mcp@latest setup --writes on` (or `off`) |
+| Close a folder to the AI        | `npx -y optimike-obsidian-mcp@latest setup --denied-folders "Diary"` |
+| Open it again                   | `npx -y optimike-obsidian-mcp@latest setup --reopen-folders "Diary"` |
+| Remove what was installed       | `npx -y optimike-obsidian-mcp@latest uninstall`            |
+
+Good to know:
+
+- Settings files of Claude and Codex are backed up, and only the entry of this
+  server changes. The API key stays in Obsidian's own settings: it is never shown
+  or copied.
+- One vault is connected at a time. Running `setup` again never breaks an
+  installation: it continues or repairs it.
+- An update reloads the Obsidian window once. An AI session already open pauses
+  for a moment, then works with the new server; restart it to see new tools.
+- Writing means creating and editing notes. Only your click in Obsidian
+  allows it. Moving keeps its own setting, off at first, in the settings of Optimike Atomic
+  Write Bridge. This installation does not delete your notes. Undoing a creation moves the note
+  the AI just created to the trash, if **Allow note deletion** is on. [What this protects, and what it does not](../SECURITY.md#installer-and-permission-to-write).
+- Name the folders to close: the tools of this server do not show their notes to the AI and do
+  not write in them. It can still check a title or a link that it guesses, or read these notes
+  through another access to your disk. Repeat `--denied-folders` for each folder. Closing is
+  immediate; only your click in Obsidian opens a folder again. Updates keep them closed.
+  Meanwhile Bases cannot be queried, and search is a little slower (about 1 s instead of
+  0.7 s on 10,000 trial notes). [More about closed folders](denied-folders.md).
+- With several vaults, give the full path of the vault rather than its number.
+- With nvm or another Node.js version manager, run `setup` again before you delete the
+  Node.js version used today: the AI applications start the server with it.
+- An installation made by hand, as below, is not taken over silently: the command
+  stops and asks. Replacing it keeps the settings of the plugins in Obsidian and the folders
+  it closes, and starts read-only. The command names a server set by hand that it leaves in place,
+  for example in the `.mcp.json` of a project: that one keeps its own rights.
+
+The rest of this page is the same installation by hand, from source.
+
 ## 1. Let the server talk to Obsidian
 
 1. In Obsidian, install and enable the community plugin
@@ -26,10 +88,10 @@ Open the [latest release](https://github.com/optimikelabs/optimike-obsidian-mcp/
 Note its version and download `optimike-bridge-bundle-v<version>.zip` from the
 same page: step 3 needs it.
 
-Replace `v4.1.1` with that version:
+Replace `v4.2.0` with that version:
 
 ```bash
-git clone --branch v4.1.1 https://github.com/optimikelabs/optimike-obsidian-mcp.git
+git clone --branch v4.2.0 https://github.com/optimikelabs/optimike-obsidian-mcp.git
 cd optimike-obsidian-mcp
 npm install
 npm run build
@@ -41,8 +103,10 @@ step 3.
 
 ## 3. Install the Obsidian plugins of the same release
 
-Reading and searching notes works without this step. Bases, verified writes and
-Operon tasks need the plugins shipped with the release, called Bridges.
+Reading and searching notes works without this step, but without the Atomic
+Write Bridge a search stops at 1,000 candidate notes and reports partial
+results. Bases, verified writes and Operon tasks need the plugins shipped with
+the release, called Bridges.
 
 1. Extract the zip outside your vault, and open a terminal in the folder that
    contains `install-bridge-bundle.mjs`.
@@ -54,9 +118,9 @@ Operon tasks need the plugins shipped with the release, called Bridges.
    ```
 
 3. Open Obsidian. In **Settings → Community plugins**, enable the ones you need:
-   **Optimike Atomic Write Bridge** for verified writes, **Bases Bridge (REST)**
-   for Bases, the Operon Bridge only if you use Operon. The installer copies all
-   three; those you leave disabled do nothing.
+   **Optimike Atomic Write Bridge** for complete searches and verified writes,
+   **Bases Bridge (REST)** for Bases, the Operon Bridge only if you use Operon.
+   The installer copies all three; those you leave disabled do nothing.
 
 The installer checks every file and keeps a backup. Checksums, upgrades and
 rollback: [Bridge bundle](bridge-packaging.md).
@@ -154,8 +218,8 @@ kill "$pid"
 
 Restarting the computer does the same.
 
-The default `standard` profile shows 32 tools. For Bases and Canvas editing or
-Operon tasks, choose another [profile](tool-surface-profiles.md).
+The default `standard` profile shows 39 tools. To edit Canvas files, Base
+formulas or Operon tasks, choose another [profile](tool-surface-profiles.md).
 
 ## 6. Check that it works
 
@@ -181,7 +245,7 @@ Keep Obsidian open on the vault and ask your AI, in this order:
 | The AI does not show the server, or says `node` was not found | Desktop apps do not always see your terminal's settings. Run `node -p "process.execPath"` and put the full path it prints in `command`, with forward slashes on Windows |
 | `local-rest` is not ready                                     | Obsidian is open on this vault, the HTTP server of step 1 is on, the address and the key are the current ones                                                           |
 | Your AI lists notes from another vault                        | Two vaults use the same port. Close the other one, or change its port in Local REST API                                                                                 |
-| Reading works but writes are refused                          | The Bridge is enabled (step 3), the setting is on (step 4), and `MCP_WRITE_MODE` is not `readonly`. Moves and deletions need `full`                                     |
+| Reading works but writes are refused                          | The Bridge is enabled (step 3), the setting is on (step 4), and `MCP_WRITE_MODE` is not `readonly`. Moves and deletions need `full`. The refusal names the setting that is off and where to find it                                     |
 | The installer refuses the commit                              | The zip and the server come from the same release (steps 2 and 3)                                                                                                       |
 | Anything else                                                 | [Runtime capability doctor](capability-doctor.md)                                                                                                                       |
 

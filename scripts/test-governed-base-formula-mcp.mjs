@@ -24,6 +24,7 @@ let filterVersion;
 // Replay of the Bases Bridge engine routes. Statuses follow the live check of
 // 2026-11-20; an older Bridge (engine off) answers 404.
 let engineEnabled = false;
+let writeEnabled = true;
 // The Bases list itself fails when the Bases Bridge is absent (404) or broken.
 let basesListStatus = 200;
 const ENGINE_RESULTS = new Map([
@@ -51,6 +52,8 @@ const REGISTRY = [
 );
 
 function engineEvaluate(source) {
+  // Obsidian refuses to parse the whole Base.
+  if (source.includes("unclosed(")) return { available: false, reason: "invalid_yaml", formulas: {} };
   const formulas = {};
   for (const [name, expression] of Object.entries(parseYaml(source)?.formulas ?? {})) {
     const [status, message] = ENGINE_RESULTS.get(String(expression)) ?? ["ok"];
@@ -80,6 +83,43 @@ async function body(req) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 }
 
+let configAnswer = "same", bridgeAdds = {};
+const viewRow = (name, props) => ({ file: { path: `Notes/${name}.md`, name }, props });
+const viewsBase = [
+  { type: "table", name: "Plain", order: ["file.name", "note.status"] },
+  { type: "table", name: "Group shown", order: ["file.name", "status"], groupBy: { property: "note.status", direction: "DESC" } },
+  { type: "table", name: "Group hidden", order: ["file.name"], groupBy: { property: "note.status", direction: "ASC" } },
+  { type: "table", name: "Sort shown", order: ["file.name", "rank"], sort: [{ property: "note.rank", direction: "DESC" }] },
+  { type: "table", name: "Sort hidden", order: ["file.name", "rank"],
+    sort: [{ property: "note.rank", direction: "ASC" }, { property: "note.status", direction: "DESC" }, { property: "formula.x", direction: "ASC" }] },
+  { type: "table", name: "Sort hidden, limit", sort: [{ property: "rank", direction: "DESC" }], limit: 2 },
+  { type: "table", name: "Sort hidden, file", sort: [{ property: "file.backlinks", direction: "DESC" }] },
+  { type: "table", name: "Group skipped", groupBy: { property: "rank", direction: "desc" } },
+  { type: "table", name: "File columns", order: ["file", "file.name", "file.size", "file.tags", "file.links", "note.absent"] },
+];
+const viewsYaml = JSON.stringify({ views: viewsBase });
+const viewRows = {
+  Plain: [viewRow("A", { "file.name": "A", "note.status": "open" }), viewRow("B", { "file.name": "B" })],
+  "Group shown": [viewRow("A", { "file.name": "A", status: "open" }), viewRow("B", { "file.name": "B" })],
+  "Group hidden": [viewRow("A", { "file.name": "A" }), viewRow("B", { "file.name": "B" })],
+  "Sort shown": [viewRow("A", { "file.name": "A", rank: 2 })],
+  "Sort hidden": [viewRow("A", { "file.name": "A", rank: 2 })],
+  "Sort hidden, limit": [viewRow("A", {}), viewRow("B", {})],
+  "Sort hidden, file": [viewRow("A", {})],
+  "Group skipped": [viewRow("A", { rank: 2 })],
+  "File columns": [viewRow("A", { "file.name": "A", "file.size": 12 }), viewRow("B", { "file.name": "B", "file.size": 0 })],
+};
+const viewWarnings = {
+  Plain: [],
+  "Group shown": ['Obsidian shows this view in groups, by note.status (DESC). These rows are not grouped; the group of a row is its "status".'],
+  "Group hidden": ["Obsidian shows this view in groups (ASC). These rows are not grouped and do not carry the group; the .base file names its property."],
+  "Sort shown": [],
+  "Sort hidden": ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the .base file names it, and `sort` takes it."],
+  "Sort hidden, limit": ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the view is limited to 2, and these rows may not be the ones Obsidian shows."],
+  "Sort hidden, file": ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the .base file names it."],
+  "Group skipped": [],
+  "File columns": ["Obsidian shows this view with columns that are not returned here: file.tags, file.links."],
+};
 const server = http.createServer((req, res) => {
   void (async () => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -103,7 +143,7 @@ const server = http.createServer((req, res) => {
           kind: "obsidian-vault-process-base",
           bindingFingerprint,
           atomicCas: true,
-          writeEnabled: true,
+          writeEnabled,
         },
         limits: { baseOnly: true, sourcePreservingCompilerRequired: true },
         migration: { legacyConfigWritesEnabled: false },
@@ -190,6 +230,19 @@ const server = http.createServer((req, res) => {
       return json(res, 200, {
         bases: [fixturePath, "Canary/Missing.base"].map((path) => ({ id: path, name: path, path })),
       });
+    }
+    // Shaped like an older Bases Bridge on the same Base in Obsidian 1.16.2: `undefined` columns are absent, nothing says so.
+    const viewsRoute = `/bases/${encodeURIComponent("Canary/Views.base")}`;
+    if (req.method === "POST" && url.pathname === `${viewsRoute}/query`) {
+      const { view } = await body(req);
+      return json(res, 200, {
+        source: "engine", total: 2, page: 1, warnings: [], rows: viewRows[view],
+        baseSnapshot: { contractVersion: 1, path: "Canary/Views.base", sha256: sha256(viewsYaml), bindingFingerprint: "a".repeat(64) },
+        ...bridgeAdds,
+      });
+    }
+    if (req.method === "GET" && url.pathname === `${viewsRoute}/config` && configAnswer !== "none") {
+      return json(res, 200, { id: "Canary/Views.base", yaml: configAnswer === "edited" ? viewsYaml + "\n" : viewsYaml, json: { views: viewsBase } });
     }
     if (req.method === "POST" && url.pathname === `/bases/${encodeURIComponent(fixturePath)}/query`) {
       queryRequests += 1;
@@ -308,6 +361,30 @@ try {
     assert.equal(payload.error.code, "SERVICE_UNAVAILABLE");
     assert.equal(payload.error.details.reasonCode, "base_query_selection_unavailable");
     assert.equal(payload.rows, undefined);
+  }
+  // What the screen shows and the rows lack is said, never left to be guessed.
+  const warningsOf = async (view, request = {}) => {
+    const result = await client.callTool({ name: "bases_query", arguments: { base_id: "Canary/Views.base", view, ...request } });
+    assert.equal(result.isError, false);
+    const { rows, warnings } = parsed(result);
+    assert.deepEqual(rows, viewRows[view], "the rows are returned as the Bridge gave them");
+    return warnings;
+  };
+  for (const [view, warnings] of Object.entries(viewWarnings)) assert.deepEqual(await warningsOf(view), warnings, view);
+  const sort = [{ prop: "note.status", dir: "desc" }];
+  assert.deepEqual(await warningsOf("Sort hidden", { sort }), [], "the request gives its own order");
+  assert.deepEqual(await warningsOf("Sort hidden", { sort: [{ prop: "file.tags", dir: "asc" }] }), viewWarnings["Sort hidden"], "a sort the Bridge cannot do gives none");
+  assert.deepEqual(await warningsOf("Sort hidden, limit", { sort }), viewWarnings["Sort hidden, limit"], "which does not change the rows a limit keeps");
+  // A Bridge that gives the groups is not said to leave them out.
+  bridgeAdds = { groups: { property: "note.status", order: "ASC", total: 2, list: [{ key: "open", rows: 1 }, { key: null, rows: 1 }] } };
+  for (const view of ["Group shown", "Group hidden"]) assert.deepEqual(await warningsOf(view), [], view);
+  // Nor one that says it applied the sort; what it says for this server goes no further.
+  bridgeAdds = { viewSort: "applied" };
+  for (const view of ["Sort hidden", "Sort hidden, limit"]) assert.deepEqual(await warningsOf(view), [], view);
+  assert.doesNotMatch(JSON.stringify(await client.callTool({ name: "bases_query", arguments: { base_id: "Canary/Views.base", view: "Sort hidden" } })), /viewSort/u);
+  bridgeAdds = {};
+  for (configAnswer of ["none", "edited"]) {
+    assert.deepEqual(await warningsOf("Plain"), ["The settings of this view could not be read, so what Obsidian shows and these rows lack is not known."]);
   }
   const tools = await client.listTools();
   assert.deepEqual(
@@ -452,6 +529,30 @@ try {
     "an Object.prototype key is not a file property type",
   );
 
+  // A Base that Obsidian could read and no longer reads.
+  const refusedError = async (tool, operations, key) => {
+    const result = await plan(tool, operations, key);
+    assert.equal(result.isError, true, `${key} must be refused`);
+    return parsed(result).error;
+  };
+  const breaking = [{ op: "set_view_key", view: "Préservée", key: "filters", value: "unclosed(" }];
+  const unreadable = await refusedError("bases_config_patch_plan", breaking, "engine-unreadable");
+  assert.deepEqual([unreadable.details.reasonCode, unreadable.details.nextAction], ["base_unreadable_after_edit", "fix_request"]);
+  assert.match(unreadable.message, /Correct the filters/u);
+
+  // The switch of the Bases Bridge, off by default: say which one, and where.
+  writeEnabled = false;
+  for (const [tool, operation] of [
+    ["bases_config_patch_plan", { op: "set_view_key", view: "Préservée", key: "limit", value: 3 }],
+    ["bases_formula_patch_plan", { op: "set_formula", name: "score", expression: "1" }],
+  ]) {
+    const off = await refusedError(tool, [operation], `switch-off-${tool}`);
+    assert.deepEqual([off.code, off.details.reasonCode, off.details.nextAction, off.details.mutationMayHaveApplied],
+      ["FORBIDDEN", "base_writes_disabled", "ask_person", false]);
+    assert.match(off.message, /Community plugins → Bases Bridge \(REST\).*“Allow Base edits”/u);
+  }
+  writeEnabled = true;
+
   assert.equal(writes, 1, "a refused plan writes nothing");
   assert.equal(yaml, before);
   assert.equal(await pendingCount(), pendingBefore, "a refused plan seals nothing");
@@ -470,6 +571,13 @@ try {
     obsidianVersion: "1.15.1",
     warnings: [{ formula: "score", status: "all_null" }],
   });
+
+  // A Base that was already unreadable can still be repaired.
+  const readable = yaml;
+  yaml += "filters: unclosed(\n";
+  const repair = parsed(await plan("bases_config_patch_plan", [{ op: "set_view_key", view: "Préservée", key: "limit", value: 3 }], "engine-already-unreadable"));
+  assert.deepEqual([repair.phase, repair.engineCheck], ["planned", { status: "unverified", reason: "invalid_yaml" }]);
+  yaml = readable;
 
   // A replayed plan reports the check sealed with it, not a fresh one.
   engineEnabled = false;

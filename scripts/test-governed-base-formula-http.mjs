@@ -55,13 +55,13 @@ function parsed(result) {
   );
 }
 
-function assertPublicError(payload, code, forbiddenMarker, label) {
-  assert.equal(payload.error.code, code, `${label} error code`);
-  assert.equal(payload.error.message, "This request is not authorized.", `${label} catalog message`);
+function assertSettingRefusal(payload, reasonCode, message, label) {
+  assert.equal(payload.error.code, "FORBIDDEN", `${label} error code`);
+  assert.deepEqual([payload.error.details.reasonCode, payload.error.details.nextAction], [reasonCode, "ask_person"], label);
+  assert.match(payload.error.message, message, `${label} names the switch`);
   const requestId = payload.requestId ?? payload.error.details?.requestId;
   assert.match(requestId ?? "", UUID, `${label} request id`);
   assert.equal(payload.error.details?.requestId, requestId, `${label} request id details`);
-  assert.doesNotMatch(JSON.stringify(payload), new RegExp(forbiddenMarker, "u"), `${label} leaked marker`);
 }
 
 const parent = path.join(process.cwd(), ".tmp");
@@ -151,7 +151,7 @@ try {
     },
   });
   assert.equal(blocked.isError, true);
-  assertPublicError(parsed(blocked), "FORBIDDEN", "legacy_base_config_writes_enabled", "legacy write policy");
+  assertSettingRefusal(parsed(blocked), "legacy_base_config_writes_enabled", /turn off “Legacy config writes”/u, "legacy write policy");
 } catch (error) {
   throw new Error(
     `${error instanceof Error ? error.stack : String(error)}\nstdout:\n${stdout}\nstderr:\n${stderr}`,

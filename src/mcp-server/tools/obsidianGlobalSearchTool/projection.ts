@@ -7,6 +7,7 @@ const partialReasons: Record<PartialSearchCoverage["reason"], string> = {
   time_budget: "time budget reached",
   candidate_limit: "candidate limit reached",
   result_limit: "matching file limit reached",
+  memory_limit: "memory limit reached",
   file_scan_incomplete: "one or more candidate files could not be scanned",
 };
 

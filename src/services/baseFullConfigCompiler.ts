@@ -3,6 +3,7 @@ import { CORE_SCHEMA, load } from "js-yaml";
 import { isAlias, isMap, isScalar, isSeq, parseDocument, visit, type Document, type YAMLMap, type YAMLSeq } from "yaml";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { operationDigest } from "./operations/contract.js";
+import { inLayoutOf } from "./baseYamlLayout.js";
 import { validateObsidianBase } from "./obsidianFormatService.js";
 
 /**
@@ -363,6 +364,12 @@ function parseSupported(source: string): Document {
   return doc;
 }
 
+const comments = (text: string) => text.split(/\r?\n/u).flatMap((line) => { const at = line.indexOf("#"); return at >= 0 && (at === 0 || /\s/u.test(line[at - 1]!)) ? [line.slice(at).trim()] : []; });
+
+function readsAs(yaml: string, model: Model): boolean {
+  try { return operationDigest(load(yaml, { schema: CORE_SCHEMA })) === operationDigest(model); } catch { return false; }
+}
+
 export function compileBaseConfigPatch(source: string, inputOperations: BaseConfigPatchOperation[]): CompiledBaseConfigPatch {
   const operations = canonicalizeBaseConfigPatchOperations(inputOperations);
   if (Buffer.byteLength(source, "utf8") > 2 * 1024 * 1024) fail("The Base file is too large.", "base_config_source_too_large");
@@ -371,7 +378,6 @@ export function compileBaseConfigPatch(source: string, inputOperations: BaseConf
   const lf = crlf ? source.replace(/\r\n/gu, "\n") : source;
   const options = { lineWidth: 0, minContentWidth: 0 } as const;
   const doc = parseSupported(lf);
-  const formattingPreserved = parseSupported(lf).toString(options) === lf;
   let model: Model;
   try { model = load(lf, { schema: CORE_SCHEMA }) as Model; } catch { fail("The Base YAML cannot be parsed.", "base_config_yaml_invalid"); }
   if (!model || typeof model !== "object" || Array.isArray(model)) fail("A Base file is a YAML mapping.", "base_config_section_invalid");
@@ -382,7 +388,11 @@ export function compileBaseConfigPatch(source: string, inputOperations: BaseConf
     try { applyYaml(doc, op); }
     catch (error) { if (error instanceof McpError) throw error; fail("The Base layout does not support this edit.", "base_config_section_invalid"); }
   }
-  let next = doc.toString(options);
+  const rewritten = doc.toString(options);
+  // The lines of the changed settings only, when that says exactly the same thing and keeps as many comments.
+  const local = inLayoutOf(lf, rewritten);
+  const isLocal = local !== undefined && readsAs(local, model) && comments(local).length >= comments(rewritten).length;
+  let next = isLocal ? local : rewritten;
   if (crlf) next = next.replace(/\n/gu, "\r\n");
   let after: unknown;
   try { after = load(next, { schema: CORE_SCHEMA }); } catch { fail("The compiled Base cannot be read back.", "base_config_projection_mismatch"); }
@@ -393,7 +403,6 @@ export function compileBaseConfigPatch(source: string, inputOperations: BaseConf
   const pluginTypes = operations.some((op) => (op.op === "add_view" || op.op === "set_view_key") && op.pluginViewType === true)
     || sourceViewTypes.some((type) => !BUILT_IN_VIEW_TYPES.includes(type as string));
   const validation = validateObsidianBase(next, { allowPluginViewTypes: pluginTypes });
-  const comments = (text: string) => text.split(/\r?\n/u).flatMap((line) => { const at = line.indexOf("#"); return at >= 0 && (at === 0 || /\s/u.test(line[at - 1]!)) ? [line.slice(at).trim()] : []; });
   const kept = new Set(comments(next));
   const commentsDropped = comments(lf).filter((comment) => !kept.has(comment)).length;
   if (!validation.ok) fail("The resulting Base is not valid.", "base_config_result_invalid");
@@ -403,7 +412,7 @@ export function compileBaseConfigPatch(source: string, inputOperations: BaseConf
       contractVersion: 1,
       compilerVersion: 1,
       sourcePreservation: "semantic-identical-outside-authorized-paths",
-      formattingPreserved,
+      formattingPreserved: isLocal || parseSupported(lf).toString(options) === lf,
       lineEnding: crlf ? "crlf" : "lf",
       patchDigest: operationDigest({ contractVersion: 1, operations, beforeSha256: sha256(source), afterSha256: sha256(next) }),
       changedPaths: [...paths].sort().slice(0, MAX_OPERATIONS).map((item) => item.length > 1024 ? item.slice(0, 1021) + "..." : item),

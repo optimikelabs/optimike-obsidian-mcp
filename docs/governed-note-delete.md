@@ -11,7 +11,7 @@ So the direct tool was neither provably permanent nor provably recoverable, and 
 
 ## The governed family
 
-`obsidian_note_delete_plan` → `obsidian_note_delete_apply` → `obsidian_note_delete_status`, on the model of the other governed operations. There is no recover or undo tool: restore from the trash in Obsidian.
+`obsidian_note_delete_plan` → `obsidian_note_delete_apply` → `obsidian_note_delete_status`, on the model of the other governed operations. There is no recover tool. To get the note back, use [undo](undo.md) or the trash in Obsidian.
 
 | Step | What is sealed or checked |
 | --- | --- |
@@ -36,7 +36,7 @@ A note that other notes link to is refused at plan time (`delete_note_has_backli
 
 ## Durability and uncertain effects
 
-The adapter reuses the process-owned SQLite journal (`obsidian.note.delete` projection, plan reference `obsidian-note-delete:v1:<uuid>`). It stores hashes and paths, never note content. The same idempotency key returns the same plan; a replayed apply never dispatches again; a lost reply is `outcome_unknown` and is reconciled by `status` from the Bridge's in-memory receipt. The Bridge keeps at most 128 receipts for 10 minutes; after a Bridge restart an uncertain deletion stays `outcome_unknown` (an absent note is not proof that *this* attempt trashed it) and needs a manual look at the vault and its trash. The proxy returns the same honest `OUTCOME_UNKNOWN` receipt as for the other governed applies when the response is lost, including the SDK's 60 s request timeout.
+The adapter reuses the process-owned SQLite journal (`obsidian.note.delete` projection, plan reference `obsidian-note-delete:v1:<uuid>`). It stores hashes and paths, never note content. The previous text is kept apart, for [undo](undo.md#where-the-previous-texts-are-kept). The same idempotency key returns the same plan; a replayed apply never dispatches again; a lost reply is `outcome_unknown` and is reconciled by `status` from the Bridge's in-memory receipt. The Bridge keeps at most 128 receipts for 10 minutes; after a Bridge restart an uncertain deletion stays `outcome_unknown` (an absent note is not proof that *this* attempt trashed it) and needs a manual look at the vault and its trash. The proxy returns the same honest `OUTCOME_UNKNOWN` receipt as for the other governed applies when the response is lost, including the SDK's 60 s request timeout.
 
 Like the other governed applies it uses the effect fence: the journal records `{epoch, attemptId}` before the request exists, the Bridge admits that token in the same tick that calls `trashFile` (a revoked or replayed token produces no effect and a `conflict`), and an unqualified Bridge (older than 0.8.5) is refused before any state change. An uncertain deletion can be closed administratively with `obsidian_operation_close` (kind `obsidian.note.delete`; closing never claims success and never restores a note).
 
@@ -58,4 +58,4 @@ The family is in the `notes.direct.admin` group: it is exposed by `operational` 
 
 ## Résumé opérateur
 
-Activer séparément la suppression dans le Bridge et passer le serveur en `MCP_WRITE_MODE=full`. Planifier une seule note, relire le résultat (hash, liens entrants, réglage de corbeille), puis appliquer ce plan exact. La note part à la corbeille d’Obsidian, jamais en suppression définitive : si le réglage « Fichiers supprimés » est « Supprimer définitivement », l’outil refuse. Une note liée par d’autres notes est refusée tant que `acknowledgeBacklinks` n’est pas fourni ; les liens deviennent non résolus, ils ne sont pas réécrits. Avec la corbeille système, la présence dans la corbeille n’est pas observable : le reçu dit `path_absent_only`. En cas de réponse perdue, appeler `status` ; ne jamais replanifier pour réessayer. Pour restaurer une note, utiliser la corbeille d’Obsidian ou du système.
+Activer séparément la suppression dans le Bridge et passer le serveur en `MCP_WRITE_MODE=full`. Planifier une seule note, relire le résultat (hash, liens entrants, réglage de corbeille), puis appliquer ce plan exact. La note part à la corbeille d’Obsidian, jamais en suppression définitive : si le réglage « Fichiers supprimés » est « Supprimer définitivement », l’outil refuse. Une note liée par d’autres notes est refusée tant que `acknowledgeBacklinks` n’est pas fourni ; les liens deviennent non résolus, ils ne sont pas réécrits. Avec la corbeille système, la présence dans la corbeille n’est pas observable : le reçu dit `path_absent_only`. En cas de réponse perdue, appeler `status` ; ne jamais replanifier pour réessayer. Pour restaurer une note, utiliser [l’annulation](undo.fr.md), la corbeille d’Obsidian ou celle du système.

@@ -63,6 +63,7 @@ Optimike MCP 3.9.0 adds these capabilities after ordered local qualification. In
 | Admin filesystem                   | No                      | No                                      | No                       | No                      | No                               | Archive, batch move, batch delete; dry-run by default                     |
 | Delete note                        | REST delete; governed trash deletion (opt-in, [contract](governed-note-delete.md)) | Same while API and Bridge are available | No                       | No                      | No                               | Filesystem delete requiring `expectedHash` or `expectedMtime`             |
 | Direct filesystem move/rename | No                      | No                                      | No                       | No                      | No                               | Filesystem move requiring `expectedHash` or `expectedMtime`               |
+| Undo a change made through this server ([contract](undo.md)) | Edit, creation, deletion, move | Same while API and Bridge are available | No | No | No | No |
 | Governed native Markdown move M3 | Opt-in, full mode | Same while Desktop is live | No | No | No | No |
 | Durable Markdown creation M4 | Opt-in, guarded/full | Same while Desktop is live | No | No | No | No |
 | Governed existing Base row patch M5 | Note CAS + Base snapshot | Same while Desktop is live | No | No | No | No |
@@ -153,7 +154,8 @@ presence does not open writes. `obsidian_note_replace_plan`,
 frontmatter, the default-off Bridge write gate, backend identity, and atomic
 SHA-256 CAS. `obsidian_text_patch_plan/apply/status/recover` projects bounded
 append, prepend and literal body changes onto that same durable authority; it
-adds no journal and refuses frontmatter, task lines, regex and ambiguous paths.
+adds no journal and refuses frontmatter, regex and ambiguous paths. On a task line it only ticks or unticks an ordinary
+checkbox (`complete_task`).
 `obsidian_list_pending_operations` is registered on the same live boundary but
 is read-only in every profile and write mode. It inventories only the journals
 owned by that process and performs no backend call or journal transition.
@@ -179,13 +181,13 @@ Handoff delivery is a transport contract, not a runtime-mode write capability:
 | `headless-guarded`              | Everything in `headless-readonly`, plus `obsidian_manage_frontmatter`, `obsidian_search_replace`, `obsidian_update_note`                                                                                                                                                                                                                                                                                                                       |
 | `headless-filesystem`           | Everything in `headless-guarded`, plus `bases_create`, `bases_upsert_config`, `bases_upsert_rows`, `obsidian_admin_filesystem`, `obsidian_batch_frontmatter`, `obsidian_delete_note`, `obsidian_manage_canvas`, `obsidian_manage_tags`, `obsidian_move_note`                                                                                                                                                                                   |
 | `hybrid` API unavailable        | `list_all_tasks`, `obsidian_global_search`, `obsidian_list_notes`, `obsidian_read_note`, `obsidian_runtime_maintenance`, `obsidian_runtime_status`, `obsidian_validate_format`, `query_tasks`, `smart_semantic_search`                                                                                                                                                                                                                         |
-| `hybrid` API available / `live` | Read/search/tasks/runtime/semantic tools including live-only `obsidian_note_links`, governed note replacement, text patch, Frontmatter, Base formula and Canvas `plan/apply/status/recover`, governed note deletion `obsidian_note_delete_plan/apply/status` (`operational` and `full`, see [governed note deletion](governed-note-delete.md)), governed Base and Canvas creation `bases_create_plan/apply/status` and `obsidian_canvas_create_plan/apply/status` (`authoring`, `operational` and `full`, see [governed Base and Canvas creation](governed-file-create.md)), plus REST write tools and Bases Bridge tools: `bases_check`, `bases_create`, `bases_functions`, `bases_get_schema`, `bases_list`, `bases_query`, `bases_upsert_config`, `bases_upsert_rows`, `obsidian_delete_note`, `obsidian_manage_frontmatter`, `obsidian_manage_tags`, `obsidian_search_replace`, `obsidian_update_note` |
+| `hybrid` API available / `live` | Read/search/tasks/runtime/semantic tools including live-only `obsidian_note_links`, governed note replacement, text patch, Frontmatter, Base formula and Canvas `plan/apply/status/recover`, governed note deletion `obsidian_note_delete_plan/apply/status` (`operational` and `full`, see [governed note deletion](governed-note-delete.md)), `obsidian_undo_plan/apply/status` (see [undo](undo.md); absent when `MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0`), governed Base and Canvas creation `bases_create_plan/apply/status` and `obsidian_canvas_create_plan/apply/status` (`authoring`, `operational` and `full`, see [governed Base and Canvas creation](governed-file-create.md)), plus REST write tools and Bases Bridge tools: `bases_check`, `bases_create`, `bases_functions`, `bases_get_schema`, `bases_list`, `bases_query`, `bases_upsert_config`, `bases_upsert_rows`, `obsidian_delete_note`, `obsidian_manage_frontmatter`, `obsidian_manage_tags`, `obsidian_search_replace`, `obsidian_update_note` |
 
 With `OBSIDIAN_HEADLESS_DIRECT_READS=true`, `headless-readonly` also registers `obsidian_get_frontmatter`. See [direct note reads](headless-server-profile.md#optional-direct-note-reads).
 
 ## Native note move M3
 
-`obsidian_note_move_plan/apply/status` is live-only, requires an independent native-move Bridge grant and full write mode, and reuses the process-owned journal. The native outcome and bounded semantic postflight are separate. No recover, no undo, no global graph transaction. [Contract and remaining Pilot2 gate](native-note-move-m3.md).
+`obsidian_note_move_plan/apply/status` is live-only, requires an independent native-move Bridge grant and full write mode, and reuses the process-owned journal. The native outcome and bounded semantic postflight are separate. No recover, no global graph transaction; a finished move can be reverted with [undo](undo.md). [Contract and remaining Pilot2 gate](native-note-move-m3.md).
 
 ## Native semantic note links M2
 

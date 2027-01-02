@@ -9,10 +9,10 @@ export class RestNoteCreateBackend implements NoteCreateBackend {
   constructor(private readonly rest: ObsidianRestApiService) {}
   async status() { return requireAtomicBridgeVersion(await this.rest.getAtomicWriteStatus(requestContextService.createRequestContext({ operation: "AtomicWriteStatus" }))); }
   inspectFrontmatterFormat(yaml: string) { return this.rest.inspectAtomicFrontmatterFormat({ contractVersion: 1, yaml }, requestContextService.createRequestContext({ operation: "AtomicFrontmatterFormat" })); }
-  async preflight(path: string): Promise<unknown> {
+  async preflight(path: string, restore?: true): Promise<unknown> {
     const context = requestContextService.createRequestContext({ operation: "NoteCreatePreflight" });
     await this.refuseFoldedSibling(path, context);
-    return this.rest.noteCreatePreflight({ contractVersion: 1, path }, context);
+    return this.rest.noteCreatePreflight({ contractVersion: 1, path, ...(restore ? { restore } : {}) }, context);
   }
   /** Windows/macOS fold case and Unicode form: refuse a name that would collide with a sibling there. */
   private async refuseFoldedSibling(path: string, context: ReturnType<typeof requestContextService.createRequestContext>) {

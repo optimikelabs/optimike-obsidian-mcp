@@ -9,6 +9,10 @@ import {
 import { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import type { DirectVaultFreshness } from "../../../services/headlessVaultReader.js";
 import { projectSearchResponse } from "./projection.js";
+import { exactMatches } from "../../../services/headlessExactSearch.js";
+import { RegexMatcher } from "../../../services/regexMatcher.js";
+import { deniedFolders } from "../../../services/deniedFolders.js";
+import { scanOpenVaultFolder } from "../../../services/vaultFolderScan.js";
 import { headlessSearchEnabled, headlessSearchError, searchHeadless } from "../../../services/headlessVaultSearch.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 // Import formatTimestamp utility
@@ -59,7 +63,7 @@ const ObsidianGlobalSearchInputSchema = z
       .boolean()
       .optional()
       .default(false)
-      .describe("Treat 'query' as regex. Defaults to false."),
+      .describe("Treat 'query' as regex; ^ and $ match at each line. Defaults to false."),
     caseSensitive: z
       .boolean()
       .optional()
@@ -156,7 +160,7 @@ export interface HeadlessSearchMetadata {
 
 export interface PartialSearchCoverage {
   partial: true;
-  reason: "time_budget" | "candidate_limit" | "result_limit" | "file_scan_incomplete";
+  reason: "time_budget" | "candidate_limit" | "result_limit" | "memory_limit" | "file_scan_incomplete";
   source: "live" | "shared-cache";
   phase: "candidate_discovery" | "file_scan";
   candidatesScanned: number;
@@ -183,60 +187,16 @@ export interface ObsidianGlobalSearchResponse extends Partial<HeadlessSearchMeta
 }
 
 // ====================================================================================
-// Helper Function (findMatchesInContent - for Cache Fallback)
+// Pattern shared by every search path
 // ====================================================================================
-// Removed lineNumber calculation and return
-function findMatchesInContent(
-  content: string,
-  query: string,
-  useRegex: boolean,
-  caseSensitive: boolean,
-  contextLength: number,
-  context: RequestContext,
-  { multiline = false, checkBudget }: { multiline?: boolean; checkBudget?: () => void } = {},
-): MatchContext[] {
-  const matches: MatchContext[] = [];
-  let regex: RegExp;
-  const operation = "findMatchesInContent";
-  const opContext = { ...context, operation };
-  try {
-    const flags = `g${useRegex && multiline ? "m" : ""}${caseSensitive ? "" : "i"}`;
-    regex = useRegex
-      ? new RegExp(query, flags)
-      : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
-  } catch (e) {
-    const errorMsg = `[${operation}] Invalid regex pattern.`;
-    logger.error(errorMsg, opContext);
-    throw new McpError(
-      BaseErrorCode.VALIDATION_ERROR,
-      "Invalid regex pattern.",
-      opContext,
-    );
-  }
-  let match;
-  // Removed line number calculation logic
-  while ((match = regex.exec(content)) !== null) {
-    if (matches.length % 256 === 0) checkBudget?.();
-    const matchIndex = match.index;
-    const matchText = match[0];
-    const startIndex = Math.max(0, matchIndex - contextLength);
-    const endIndex = Math.min(
-      content.length,
-      matchIndex + matchText.length + contextLength,
-    );
-    const contextSnippet = content.substring(startIndex, endIndex);
-    // Find position *within* the snippet for consistency with API fallback
-    const positionInSnippet = matchIndex - startIndex;
-
-    matches.push({
-      // lineNumber removed
-      context: contextSnippet,
-      matchText: matchText, // Included for cache search
-      position: positionInSnippet >= 0 ? positionInSnippet : 0, // Included for cache search
-    });
-    if (matchText.length === 0) regex.lastIndex++;
-  }
-  return matches;
+function searchPattern(
+  { query, useRegex, caseSensitive }: Pick<ObsidianGlobalSearchInput, "query" | "useRegex" | "caseSensitive">,
+) {
+  return {
+    pattern: useRegex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+    // As in headless search, ^ and $ match at each line.
+    flags: `g${useRegex ? "m" : ""}${caseSensitive ? "" : "i"}`,
+  };
 }
 
 // ====================================================================================
@@ -246,8 +206,14 @@ const API_SEARCH_TIMEOUT_MS = config.obsidianApiSearchTimeoutMs;
 const GLOBAL_SEARCH_BUDGET_MS = 40_000;
 // Share of the budget kept for the cache fallback while live search has examined nothing.
 const CACHE_FALLBACK_SHARE = 1 / 4;
+// Share of the budget after which a vault folder scan returns what it has found.
+const FOLDER_SCAN_SHARE = 1 / 2;
+const LIVE_READ_CONCURRENCY = 8;
 const MAX_LIVE_SEARCH_CANDIDATES = 1_000;
 const MAX_CACHE_MATCHING_FILES = 1_000;
+
+const newestFirst = (a: { path: string; numericMtime: number }, b: { path: string; numericMtime: number }) =>
+  b.numericMtime - a.numericMtime || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
 const budgetExpired = new Error("Global search time budget expired");
 const liveWindowExpired = new Error("Live search examined no note within its time window");
@@ -273,6 +239,7 @@ export const processObsidianGlobalSearch = async (
   const operation = "processObsidianGlobalSearch";
   const opContext = { ...context, operation };
   const local = headlessSearchEnabled();
+  const pattern = searchPattern(params);
   if (!local) {
     if (params.mode === "ranked") throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "ranked_unavailable");
     if (params.freshRead) throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "fresh_read_unavailable");
@@ -282,7 +249,12 @@ export const processObsidianGlobalSearch = async (
     });
 
     // Validate before touching either backend: invalid regex must not become an empty success.
-    findMatchesInContent("", params.query, params.useRegex, params.caseSensitive, params.contextLength, opContext);
+    try {
+      new RegExp(pattern.pattern, pattern.flags);
+    } catch {
+      logger.error("Invalid regex pattern.", opContext);
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid regex pattern.", opContext);
+    }
   }
   let sinceDate: Date | null = null;
   let untilDate: Date | null = null;
@@ -337,6 +309,8 @@ export const processObsidianGlobalSearch = async (
     return searchHeadless(params, { sinceDate, untilDate }, signal);
   }
 
+  const regexMatcher = params.useRegex ? new RegexMatcher({ ...pattern, snippets: params.maxMatchesPerFile }) : undefined;
+
   const budget = new AbortController();
   const searchSignal = signal ? AbortSignal.any([signal, budget.signal]) : budget.signal;
   const timer = setTimeout(() => budget.abort(budgetExpired), Math.max(0, budgetMs - (performance.now() - startedAt)));
@@ -344,6 +318,11 @@ export const processObsidianGlobalSearch = async (
     if (performance.now() - startedAt >= budgetMs) budget.abort(budgetExpired);
     searchSignal.throwIfAborted();
   }
+  // Regex and case-sensitive searches list the notes: Obsidian's simple search cannot run them.
+  const listsNotes = params.useRegex || params.caseSensitive;
+  const livePathPrefix = listsNotes && searchPathPrefix ? path.join(searchPathPrefix) : searchPathPrefix;
+  // Every note path of a live search passes here before the note is read.
+  const accepts = (notePath: string) => notePath.startsWith(livePathPrefix) && !deniedFolders().denies(notePath);
   const progress: Omit<PartialSearchCoverage, "partial" | "reason"> = {
     source: obsidianService ? "live" : "shared-cache",
     phase: "candidate_discovery",
@@ -352,15 +331,13 @@ export const processObsidianGlobalSearch = async (
     candidatesKnown: null,
   };
 
-  let reachedLimit: "candidate_limit" | "result_limit" | undefined;
+  let reachedLimit: PartialSearchCoverage["reason"] | undefined;
   let skippedCandidate = false;
   // A note within the date filter was read. candidatesScanned also counts the others.
   let examinedNote = false;
 
   function respond(reason?: PartialSearchCoverage["reason"]) {
-    allFilteredResults.sort((a, b) => {
-      return b.numericMtime - a.numericMtime || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-    });
+    allFilteredResults.sort(newestFirst);
     const coverage = reason && { ...progress, reason, partial: true as const };
     const response = projectSearchResponse(params, allFilteredResults, totalMatchesCount, strategyMessage, undefined, coverage || undefined);
     logger.info(`Global search processing completed. ${response.message}`, opContext);
@@ -393,10 +370,12 @@ export const processObsidianGlobalSearch = async (
     throw error;
   } finally {
     clearTimeout(timer);
+    regexMatcher?.close();
   }
 
   async function scan() {
     if (obsidianService) {
+      if (await scanFolder(obsidianService)) return;
       const liveWindow = new AbortController();
       const liveSignal = AbortSignal.any([searchSignal, liveWindow.signal]);
       const liveWindowMs = vaultCacheService ? budgetMs * (1 - CACHE_FALLBACK_SHARE) : Infinity;
@@ -426,6 +405,46 @@ export const processObsidianGlobalSearch = async (
     await scanCache();
   }
 
+  /** Searches the files of the open vault directly; false leaves the search to Obsidian. */
+  async function scanFolder(service: ObsidianRestApiService): Promise<boolean> {
+    if (!config.obsidianVaultPath) return false;
+    let found: Awaited<ReturnType<typeof scanOpenVaultFolder>>;
+    try {
+      found = await scanOpenVaultFolder(service, config.obsidianVaultPath, {
+        accepts,
+        entersDirectory: (directory) => (directory.startsWith(livePathPrefix) || livePathPrefix.startsWith(directory)) &&
+          !deniedFolders().denies(directory),
+        ...pattern,
+        ...(!params.useRegex && { literal: params.query }),
+        emptyIsAnswer: !listsNotes,
+        snippets: params.responseMode === "compact" ? 0 : params.maxMatchesPerFile,
+        contextLength: params.contextLength,
+        keeps: matchesDateFilter,
+        order: newestFirst,
+        shown: params.page * params.pageSize,
+        // A search that waited for its turn stops just before its budget ends, to return what it found.
+        timeLimitMs: () => Math.min(budgetMs * FOLDER_SCAN_SHARE, budgetMs * 0.975 - (performance.now() - startedAt)),
+      }, searchSignal);
+    } catch {
+      checkBudget();
+      logger.debug("The vault folder cannot answer this search. Searching through Obsidian.", opContext);
+      return false;
+    }
+    // Not through Obsidian: a regex that never ends would not end there either.
+    if (found.stopped === "time_budget" && !found.read) budget.abort(budgetExpired);
+    checkBudget();
+    progress.phase = "file_scan";
+    progress.candidatesScanned = found.read;
+    progress.candidatesDiscovered = progress.candidatesKnown = found.files;
+    reachedLimit = found.stopped;
+    for (const { path: notePath, matches, matchCount, numericMtime, ctime } of found.notes) {
+      addResult(notePath, matches, matchCount, numericMtime, ctime, opContext);
+    }
+    strategyMessage = `Searched the open vault folder, ${found.files} potential files. ` +
+      `Processed ${allFilteredResults.length} files matching all filters. `;
+    return true;
+  }
+
   async function scanLive(service: ObsidianRestApiService, liveSignal: AbortSignal, checkLive: () => void) {
     const apiContext = { ...opContext, subOperation: "discoverLiveCandidates" };
     strategyMessage = `Attempting live API search with retries (timeout: ${API_SEARCH_TIMEOUT_MS / 1000}s per attempt). `;
@@ -436,12 +455,12 @@ export const processObsidianGlobalSearch = async (
       const timeout = setTimeout(() => attempt.abort(new Error("API search timed out")), API_SEARCH_TIMEOUT_MS);
       progress.candidatesDiscovered = 0;
       try {
-        if (!params.useRegex && !params.caseSensitive) {
+        if (!listsNotes) {
           const candidates = await withSearchSignal(
             service.searchSimple(params.query, params.contextLength, apiContext, attemptSignal),
             attemptSignal,
           );
-          return candidates.filter(({ filename }) => !searchPathPrefix || filename.startsWith(searchPathPrefix));
+          return candidates.filter(({ filename }) => accepts(filename));
         }
 
         // Simple search cannot implement JavaScript regex/case semantics.
@@ -455,7 +474,7 @@ export const processObsidianGlobalSearch = async (
             if (candidates.length > MAX_LIVE_SEARCH_CANDIDATES) return;
             const filename = path.join(directory === "/" ? "" : directory, name);
             if (name.endsWith("/")) await visit(filename);
-            else if (name.toLowerCase().endsWith(".md")) {
+            else if (name.toLowerCase().endsWith(".md") && accepts(filename)) {
               candidates.push({ filename, matches: [], score: 0 });
               progress.candidatesDiscovered++;
             }
@@ -483,44 +502,55 @@ export const processObsidianGlobalSearch = async (
     progress.phase = "file_scan";
     progress.candidatesDiscovered = candidates.length;
     // Enumeration stops as soon as it proves there is a candidate beyond the cap.
-    progress.candidatesKnown = (params.useRegex || params.caseSensitive) && candidates.length > MAX_LIVE_SEARCH_CANDIDATES
+    progress.candidatesKnown = listsNotes && candidates.length > MAX_LIVE_SEARCH_CANDIDATES
       ? null : candidates.length;
     strategyMessage += `API search successful, returned ${candidates.length} potential files. `;
     const fetchContext = { ...opContext, subOperation: "fetchStatsForApiResults" };
 
-    for (const { filename } of candidates) {
-      checkLive();
-      if (progress.candidatesScanned === MAX_LIVE_SEARCH_CANDIDATES) {
-        reachedLimit = "candidate_limit";
-        break;
-      }
-      let content: string;
-      let mtime: number;
-      let ctime: number;
-      try {
-        const note = await withSearchSignal(
-          service.getFileContent(filename, "json", fetchContext, { signal: liveSignal }),
-          liveSignal,
-        ) as NoteJson;
+    const selected = candidates.slice(0, MAX_LIVE_SEARCH_CANDIDATES);
+    if (candidates.length > selected.length) reachedLimit = "candidate_limit";
+    const agents = service.openReadConnections?.(LIVE_READ_CONCURRENCY);
+    let next = 0;
+    async function readCandidates(): Promise<void> {
+      while (next < selected.length) {
+        const { filename } = selected[next++]!;
         checkLive();
-        content = note.content;
-        ({ mtime, ctime } = note.stat);
-      } catch (error) {
-        checkLive();
-        skippedCandidate = true;
-        progress.candidatesScanned++;
-        logger.warning("Failed to fetch file stats. Skipping file.", {
-          ...fetchContext,
-          failureCategory: error instanceof McpError ? error.code : "unknown",
-        });
-        continue;
-      }
+        let content: string;
+        let mtime: number;
+        let ctime: number;
+        try {
+          const note = await withSearchSignal(
+            service.getFileContent(filename, "json", fetchContext, { signal: liveSignal, agents }),
+            liveSignal,
+          ) as NoteJson;
+          checkLive();
+          content = note.content;
+          ({ mtime, ctime } = note.stat);
+        } catch (error) {
+          checkLive();
+          skippedCandidate = true;
+          progress.candidatesScanned++;
+          logger.warning("Failed to fetch file stats. Skipping file.", {
+            ...fetchContext,
+            failureCategory: error instanceof McpError ? error.code : "unknown",
+          });
+          continue;
+        }
 
-      if (matchesDateFilter(mtime)) {
-        collectMatches(filename, content, mtime, ctime, fetchContext);
-        examinedNote = true;
+        if (matchesDateFilter(mtime)) {
+          await collectMatches(filename, content, mtime, ctime, fetchContext, liveSignal);
+          checkLive();
+          examinedNote = true;
+        }
+        progress.candidatesScanned++;
       }
-      progress.candidatesScanned++;
+    }
+    try {
+      // A lane only stops early when the search does: no lane outlives this scan.
+      const lanes = await Promise.allSettled(Array.from({ length: LIVE_READ_CONCURRENCY }, readCandidates));
+      for (const lane of lanes) if (lane.status === "rejected") throw lane.reason;
+    } finally {
+      agents?.close();
     }
     strategyMessage += `Processed ${allFilteredResults.length} files matching all filters. `;
   }
@@ -581,7 +611,7 @@ export const processObsidianGlobalSearch = async (
                 cached.ctime === entry.ctime && cached.size === entry.size))) {
             // Cache keys have a leading slash. Public search paths are vault-relative.
             const filePath = entry.path.replace(/^\//u, "");
-            collectMatches(filePath, cached.content, entry.mtime, entry.ctime ?? entry.mtime, cacheContext, true);
+            await collectMatches(filePath, cached.content, entry.mtime, entry.ctime ?? entry.mtime, cacheContext, searchSignal);
             examinedNote = true;
           } else {
             skippedCandidate = true;
@@ -606,19 +636,37 @@ export const processObsidianGlobalSearch = async (
       !(untilDate && mtime > untilDate.getTime());
   }
 
-  function collectMatches(
+  async function collectMatches(
     filePath: string,
     content: string,
     mtime: number,
     ctime: number,
     matchContext: RequestContext,
-    multiline = false,
-  ): void {
-    const matches = findMatchesInContent(content, params.query, params.useRegex,
-      params.caseSensitive, params.contextLength, matchContext, { multiline, checkBudget });
+    matchSignal: AbortSignal,
+  ): Promise<void> {
+    const { matchCount, spans } = regexMatcher
+      ? await withSearchSignal(regexMatcher.match(content), matchSignal)
+      : exactMatches({ ...pattern, texts: [content], snippets: params.maxMatchesPerFile }, checkBudget)[0]!;
     checkBudget();
-    const limitedMatches = matches.slice(0, params.maxMatchesPerFile);
-    if (!limitedMatches.length) return;
+    addResult(filePath, spans.map(({ index, length }) => {
+      const start = Math.max(0, index - params.contextLength);
+      return {
+        context: content.substring(start, Math.min(content.length, index + length + params.contextLength)),
+        matchText: content.substring(index, index + length),
+        position: index - start,
+      };
+    }), matchCount, mtime, ctime, matchContext);
+  }
+
+  function addResult(
+    filePath: string,
+    limitedMatches: MatchContext[],
+    matchCount: number,
+    mtime: number,
+    ctime: number,
+    matchContext: RequestContext,
+  ): void {
+    if (!matchCount) return;
     if (progress.source === "shared-cache" && allFilteredResults.length === MAX_CACHE_MATCHING_FILES) {
       reachedLimit = "result_limit";
       return;
@@ -627,12 +675,12 @@ export const processObsidianGlobalSearch = async (
       path: filePath,
       filename: path.basename(filePath),
       matches: limitedMatches,
-      matchCount: matches.length,
+      matchCount,
       returnedMatchCount: limitedMatches.length,
       modifiedTime: formatTimestamp(mtime, matchContext),
       createdTime: formatTimestamp(ctime, matchContext),
       numericMtime: mtime,
     });
-    totalMatchesCount += matches.length;
+    totalMatchesCount += matchCount;
   }
 };

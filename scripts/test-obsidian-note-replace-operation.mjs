@@ -12,9 +12,11 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   ObsidianNoteReplaceConcurrencyError,
   ObsidianNoteReplaceJournal,
+  startExecutionLeaseHeartbeat,
 } from "../dist/services/operations/obsidianNoteReplaceJournal.js";
 import { requestLogMetadata } from "../dist/services/obsidianRestAPI/requestLogMetadata.js";
 import { BaseErrorCode, McpError } from "../dist/types-global/errors.js";
@@ -245,6 +247,14 @@ class FakeAtomicWriteBackend {
     };
   }
 
+  // An apply reads the status before it takes the plan, then again before the
+  // CAS. This runs the hook on the second read.
+  afterStatusBeforeCas(hook) {
+    this.afterStatus = async () => {
+      this.afterStatus = hook;
+    };
+  }
+
   async status() {
     const response = {
       ok: true,
@@ -400,6 +410,39 @@ try {
   }
 
   {
+    // Another server holds the journal: the lease heartbeat tries again without ever stopping this server, and renews
+    // the lease as soon as the journal is free.
+    const databasePath = path.join(temporaryRoot, "heartbeat-lock.sqlite");
+    const journal = new ObsidianNoteReplaceJournal(databasePath, { sqliteBusyTimeoutMs: 1_000 });
+    const other = new DatabaseSync(databasePath);
+    const failures = [];
+    const lease = () => other.prepare("SELECT heartbeat_at FROM obsidian_note_replace_runtime_leases").get().heartbeat_at;
+    let longest = 0, last = performance.now();
+    const loop = setInterval(() => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; }, 10);
+    const stop = startExecutionLeaseHeartbeat(journal, 50, (error) => failures.push(error.message));
+    try {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      other.exec("BEGIN IMMEDIATE");
+      const held = lease();
+      longest = 0;
+      await wait(1_800);
+      assert.ok(longest < 700, `the event loop stopped for ${Math.round(longest)} ms while the journal was held`);
+      assert.equal(lease(), held, "not renewed while the journal is held");
+      assert.deepEqual(failures, ["database is locked"], "told once, after the usual busy timeout");
+      other.exec("ROLLBACK");
+      await wait(600);
+      assert.notEqual(lease(), held, "renewed soon after");
+      assert.equal(other.prepare("PRAGMA busy_timeout").get().timeout, 0);
+      assert.equal(journal.db.prepare("PRAGMA busy_timeout").get().timeout, 1_000, "a requested write still waits");
+    } finally {
+      stop();
+      clearInterval(loop);
+      other.close();
+      journal.close();
+    }
+  }
+
+  {
     // A hidden folder (.obsidian/, .trash/…) is not a note: refused before any read or write.
     const { backend, adapter } = fixture("hidden-path");
     backend.path = ".obsidian/x.md";
@@ -453,6 +496,9 @@ try {
     const result = await adapter.apply(planned.planRef, "strict-base-cas-conflict");
     assert.equal(result.outcome, "conflict");
     assert.equal(backend.replaceCalls, 1);
+    assert.deepEqual(result.refusal, { reasonCode: "content_changed_since_plan", mutationMayHaveApplied: false,
+      message: "The file changed since the preview, or someone is writing in it right now. Nothing was written. Read it again, then make a new preview with a new idempotencyKey." });
+    assert.deepEqual((await adapter.status(planned.planRef)).refusal, result.refusal, "the status says the same");
     assert.equal(backend.content, "concurrent edit", "the effect-point CAS protects an edit that arrives after apply preflight");
   }
 
@@ -560,11 +606,12 @@ try {
       nextContent: "must not reach another vault",
       idempotencyKey: "binding-conflict",
     });
-    backend.afterStatus = async () => {
+    backend.afterStatusBeforeCas(async () => {
       backend.bindingFingerprint = sha256("different-vault-instance");
-    };
+    });
     const result = await adapter.apply(planned.planRef, "binding-conflict");
     assert.equal(result.outcome, "conflict");
+    assert.equal(result.refusal, undefined, "another vault answered: reading the note again would not help");
     assert.equal(backend.content, "before");
     assert.equal(backend.replaceCalls, 1);
   }
@@ -683,9 +730,9 @@ try {
       nextContent: expected,
       idempotencyKey: "successful-response-delayed-settlement",
     });
-    backend.afterStatus = async () => {
+    backend.afterStatusBeforeCas(async () => {
       now += 10_000;
-    };
+    });
     const result = await adapter.apply(
       planned.planRef,
       "successful-response-delayed-settlement",
@@ -1018,14 +1065,14 @@ try {
       nextContent: expected,
       idempotencyKey: "settlement-backend-binding-race",
     });
-    backend.afterStatus = async () => {
+    backend.afterStatusBeforeCas(async () => {
       backend.bindingFingerprint = sha256("replacement-vault-instance");
       backend.content = expected.replace(
         "modification: 2026-08-17T09:59",
         "modification: 2026-08-17T10:00",
       );
       now = Date.parse("2026-08-17T10:00:02.000Z");
-    };
+    });
     const result = await adapter.apply(
       planned.planRef,
       "settlement-backend-binding-race",
@@ -1067,14 +1114,14 @@ try {
       idempotencyKey: "settlement-logical-target-race",
     });
     backend.failBeforeWriteOnce = true;
-    backend.afterStatus = async () => {
+    backend.afterStatusBeforeCas(async () => {
       backend.reportedPath = "Other/Note.md";
       backend.content = expected.replace(
         "modification: 2026-08-17T09:59",
         "modification: 2026-08-17T10:00",
       );
       now = Date.parse("2026-08-17T10:00:02.000Z");
-    };
+    });
     const result = await adapter.apply(
       planned.planRef,
       "settlement-logical-target-race",

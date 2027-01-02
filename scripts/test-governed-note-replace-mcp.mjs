@@ -422,6 +422,8 @@ function assertNoSecret(value, label) {
 
 function assertPublicError(payload, code, forbiddenMarker, label) {
   assert.equal(payload.error.code, code, `${label} error code`);
+  if (payload.error.details?.reasonCode === "write_mode_readonly") assert.match(payload.error.message, /MCP_WRITE_MODE is readonly/u);
+  else
   assert.equal(
     payload.error.message,
     DATE_REFUSAL_MESSAGES[payload.error.details?.reasonCode] ??
@@ -625,9 +627,9 @@ try {
       path: FIXTURE_PATH,
       nextContent: `---\n${PROTECTED_LINE}\nstatut: 'actif'\n---\nPRIVATE-FORMAT-BODY\n`,
       idempotencyKey: "noncanonical-replacement",
-    }, true);
-    assert.equal(response.payload.reason, "frontmatter_not_obsidian_canonical");
-    assert.equal(response.payload.expectedFrontmatter, `---\n${PROTECTED_LINE}\nstatut: actif\n---`);
+    });
+    assert.equal(response.payload.phase, "planned");
+    assert.equal(response.payload.frontmatterFormat.normalization.applied, false);
     assert.doesNotMatch(JSON.stringify(response.result), /PRIVATE-FORMAT-BODY/);
   }
   const listed = await session.client.listTools();
@@ -1542,6 +1544,18 @@ try {
     assert.equal(fake.content, nextContent);
   }
 
+  // Half of an emoji cannot be written as it is: refused before any plan. The two halves together pass.
+  fake.reset();
+  for (const [half, nextText] of [["high", "x\ud83d y"], ["low", "x\ude00 y"], ["reversed", "\ude00\ud83d"]]) {
+    const before = fake.content, refused = await call(session, "obsidian_note_replace_plan", {
+      path: FIXTURE_PATH, nextContent: nextContent("half") + nextText, idempotencyKey: `half-emoji-${half}`,
+    }, true);
+    assert.equal(refused.payload.error.details.reasonCode, "note_content_not_well_formed", JSON.stringify(refused.payload));
+    assert.equal(refused.payload.error.details.mutationMayHaveApplied, false);
+    assert.equal(fake.content, before);
+  }
+  await call(session, "obsidian_note_replace_plan", { path: FIXTURE_PATH, nextContent: nextContent("half") + "x\ud83d\ude00 y", idempotencyKey: "whole-emoji" });
+
   fake.reset();
   const readA = await call(session, "obsidian_read_note", {
     filePath: FIXTURE_PATH,
@@ -1593,6 +1607,7 @@ try {
     idempotencyKey: "stale-target",
   });
   assertTerminal(stale.payload, "conflict");
+  assert.equal(stale.payload.refusal?.reasonCode, "content_changed_since_plan");
   assert.equal(fake.successfulWrites, staleWrites);
   assert.equal(fake.content, editB, "apply preserves an edit made after planning");
 
@@ -1606,6 +1621,7 @@ try {
   const noDispatchCas = fake.casRequests;
   const noDispatchResult = await call(session, "obsidian_note_replace_apply", { planRef: noDispatchPlan.payload.planRef, idempotencyKey: "pre-dispatch-conflict-with-date-window", completionMode: "deferred" });
   assertTerminal(noDispatchResult.payload, "conflict");
+  assert.equal(noDispatchResult.payload.refusal?.reasonCode, "content_changed_since_plan");
   assert.equal(noDispatchResult.payload.postflight.checkAfter, undefined);
   assert.equal(fake.casRequests, noDispatchCas);
   assert.ok(fake.content.includes("concurrent edit"));
@@ -1666,8 +1682,8 @@ try {
   const gateResult = await call(session, "obsidian_note_replace_apply", {
     planRef: gatePlan.payload.planRef,
     idempotencyKey: "gate-closed",
-  });
-  assertTerminal(gateResult.payload, "rejected");
+  }, true);
+  assert.equal(gateResult.payload.error.details.reasonCode, "note_writes_disabled");
   assert.equal(fake.casRequests, gateCas);
   assert.equal(fake.content, INITIAL_CONTENT);
   fake.writeEnabled = true;

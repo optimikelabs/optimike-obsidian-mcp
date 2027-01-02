@@ -250,6 +250,23 @@ try {
     assert.equal(f.backend.replaceCalls,1);
     assert.ok(!JSON.stringify(status).includes(token),'Private token/epoch must not leak (epoch is evidence, token must differ)');
   }
+  // An add-on older than this server is named, while the note waits, once it is settled without a proof, and with one.
+  for (const [epoch, outdated] of [['aaaaaaaa-1234-4234-8234-123456789012', true], ['aaaaaaaa-1234-8002-8234-123456789012', true], ['aaaaaaaa-1234-8003-8234-123456789012', false], ['aaaaaaaa-1234-8010-8234-123456789012', false]]) {
+    const f = fixture(), token = '12345678-1234-4234-8234-123456789012';
+    let state = 'pending';
+    const originalReplace = f.backend.replace.bind(f.backend), originalRead = f.backend.read.bind(f.backend);
+    f.backend.replace = async p => ({...await originalReplace(p), completionToken: token});
+    f.backend.read = async p => ({...await originalRead(p), ...(p.completionToken ? {completion: {contractVersion: 1, kind: 'fdm-completion-v1', token, epoch, generation: 1, state}} : {})});
+    const p = await f.plan();
+    assert.equal(p.postflight.completionAddOn, undefined);
+    await f.adapter.apply(p.planRef, 'test', 'deferred');
+    const named = async () => (await f.adapter.status(p.planRef)).postflight.completionAddOn?.state;
+    assert.equal(await named(), outdated ? 'outdated' : undefined, epoch);
+    if (epoch.includes('-4234-8234')) f.advance(300000); else state = 'complete';
+    const settled = await f.adapter.status(p.planRef);
+    assert.equal(settled.outcome, 'committed');
+    assert.equal(settled.postflight.completionAddOn?.state, outdated ? 'outdated' : undefined, epoch);
+  }
   for (const scenario of ['blocking-complete', 'blocking-date', 'blocking-pending', 'blocking-expired-token', 'blocking-probe-fails', 'blocking-drift', 'blocking-replay', 'blocking-concurrent-status', 'blocking-owner-interrupted']) {
     const f = fixture(), token = '12345678-1234-4234-8234-123456789012';
     const start = f.now(), originalReplace = f.backend.replace.bind(f.backend), originalRead = f.backend.read.bind(f.backend);

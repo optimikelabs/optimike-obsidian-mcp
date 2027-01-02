@@ -63,7 +63,10 @@ test("the declared tier reads every admitted construction of the closed grammar"
     ['list(collection).contains(link("Hub/Projets"))', ["Archive/Old.md", "Projets/Beta.md", "Projets/Delta TP.md", "Projets/Gamma.md", "Projets/Été 2026.md"]],
     ['file.hasProperty("tags")', ["Projets/Beta.md"]],
     ['file.name.contains("tp")', ["Projets/Delta TP.md"]],
-    ['file.name == "Beta.md" || file.basename == "Gamma"', ["Projets/Beta.md", "Projets/Gamma.md"]],
+    // Obsidian 1.16.2: a note's file.name has no extension, in filters and columns.
+    ['file.name == "Beta" || file.basename == "Gamma"', ["Projets/Beta.md", "Projets/Gamma.md"]],
+    ['file.name == "Beta.md"', []],
+    ['file.name.endsWith(".md")', []],
     ['file.path.startsWith("Projets/É")', ["Projets/Été 2026.md"]],
     ['file.basename.endsWith("TP")', ["Projets/Delta TP.md"]],
     ['file.folder == "Archive" && file.ext == "md"', ["Archive/Old.md"]],
@@ -79,6 +82,22 @@ test("the declared tier reads every admitted construction of the closed grammar"
     assert.deepEqual(paths(result), expected, JSON.stringify(filter));
   }
   assert.ok(served >= cases.length - 2, `${served} declared replies`);
+});
+
+test("a filter that expects .md in file.name gets a warning, and the same rows", async t => {
+  const root = await vault(t, { "Note.md": note("rang: 1"), "Index.md": note("rang: 2") });
+  for (const [filter, warned, expected] of [
+    ['file.name == "Note.md"', true, []],
+    ["'Index.md' != file.name", true, ["Index.md", "Note.md"]],
+    ['rang > 0 && !file.name.endsWith(".md")', true, ["Index.md", "Note.md"]],
+    ['file.name == "Note"', false, ["Note.md"]],
+    ['file.path == "Note.md"', false, ["Note.md"]],
+  ]) {
+    await writeFile(path.join(root, "Q.base"), JSON.stringify({ filters: { and: [filter] }, views: [{ type: "table", name: "Rows" }] }), "utf8");
+    const result = await declared(root).queryBase("Q.base", {});
+    assert.deepEqual(paths(result), expected, filter);
+    assert.equal(/file\.name has no extension/u.test(result.warnings.join("\n")), warned, filter);
+  }
 });
 
 test("a declared reply is labeled: evaluate false, formulas omitted, path order, ignored limit", async t => {
@@ -104,7 +123,7 @@ test("a declared reply is labeled: evaluate false, formulas omitted, path order,
   assert.equal(result.declared.groupingIgnored, true);
   assert.equal(result.total, 3);
   assert.deepEqual(paths(result), ["a.md", "b.md"]);
-  assert.deepEqual(result.rows[1].props, { "file.name": "b.md", "note.entité": "[[Client]]", "note.statut": "actif" });
+  assert.deepEqual(result.rows[1].props, { "file.name": "b", "note.entité": "[[Client]]", "note.statut": "actif" });
   assert.match(result.warnings.join("\n"), /not proven identical/u);
   assert.match(result.warnings.join("\n"), /deterministic by vault path/u);
   assert.match(result.warnings.join("\n"), /view limit is ignored/u);

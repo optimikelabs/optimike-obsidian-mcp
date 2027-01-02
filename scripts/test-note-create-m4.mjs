@@ -11,6 +11,7 @@ const { NoteCreateOperationAdapter } = await import("../dist/services/operations
 const { ObsidianNoteReplaceJournal } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
 const { UnsettledOperationObserver } = await import("../dist/services/operations/unsettledOperationObserver.js");
 const { NOTE_CREATE_PREFIX, createPolicyDigest, noteCreateHash } = await import("../dist/services/noteCreateContract.js");
+const { publicMcpToolErrorPayload } = await import("../dist/utils/internal/errorHandler.js");
 const root = mkdtempSync(path.join(os.tmpdir(), "durable-note-create-"));
 const input = { path: "Notes/Exact.md", content: "---\ntitle: Test\n---\n# Exact\nPrivate prose.\n", idempotencyKey: "create-once" };
 let cases = 0;
@@ -61,7 +62,18 @@ try {
   {
     const f = fixture("empty-mapping-dates", [{ pluginId: "update-time", role: "modified", propertyName: "updated", delayMs: 2250 }]);
     await assert.rejects(f.adapter.plan({ ...input, content: "---\n{}\n---\nbody\n" }), error => error.details?.reasonCode === "frontmatter_empty_mapping_date_management");
-    assert.equal(f.calls(), 0); f.journal.close();
+    for (const content of ["body\n", ""]) await assert.rejects(f.adapter.plan({ ...input, content }), error => {
+      const shown = publicMcpToolErrorPayload(error, { operation: "obsidian_note_create_plan", toolName: "obsidian_note_create_plan", params: {} });
+      assert.equal(shown.error.code, "VALIDATION_ERROR");
+      assert.equal(shown.error.details.reasonCode, "create_dates_require_frontmatter");
+      assert.equal(shown.error.details.mutationMayHaveApplied, false);
+      assert.match(shown.error.message, /n'a pas été créée.*au moins une propriété/u);
+      return true;
+    });
+    assert.equal(f.calls(), 0); assert.equal(f.files.size, 0);
+    // Without a date plugin, the same note is created.
+    f.policy({ version: 1, utcOffsetMinutes: 0, fields: [] });
+    assert.equal((await f.adapter.plan({ ...input, content: "body\n" })).phase, "planned"); f.journal.close();
   }
   {
     const f = fixture("format-admission");

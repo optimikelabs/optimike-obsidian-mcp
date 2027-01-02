@@ -257,6 +257,20 @@ try {
   exit 0
 }
 
+# The Windows Task Scheduler starts a task below the normal priority unless told otherwise, and a backend inherits it:
+# on a busy computer it then waits behind every other program, for minutes at worst.
+if ($IsWindowsHost) {
+  try {
+    $self = [System.Diagnostics.Process]::GetCurrentProcess()
+    if ("$($self.PriorityClass)" -in 'BelowNormal', 'Idle') {
+      $self.PriorityClass = 'Normal'
+      Write-SupervisorLog 'started below the normal priority: raised for the processor only; register the task with -Priority 4 for disk and memory too'
+    }
+  } catch {
+    Write-SupervisorLog "priority not checked: $($_.Exception.GetType().Name)"
+  }
+}
+
 try {
   if ($Once) {
     exit (Invoke-SupervisorCycle)

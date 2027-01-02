@@ -46,6 +46,7 @@ let targetPath = "Test.md";
 let preparedDate = "";
 let overridePreparedDate;
 let preparationGate;
+let headerOnly = false; // Obsidian's own frontmatter write: LF between the two "---", the rest of the note untouched.
 let content = initial,
   active = true,
   preparations = 0,
@@ -67,6 +68,7 @@ const fake = {
       contractVersion: 1,
       datePreparation: { contractVersion: 1, supported: true, fileStatProvenance: { contractVersion: 1 } },
       frontmatterFormat: { contractVersion: 1, supported: formatAvailable },
+      taskToggle: { contractVersion: 1, supported: true },
       plugin: { id: "atomic", version: "0.10.1" },
       backend: {
         kind: "obsidian-vault-process",
@@ -110,6 +112,9 @@ const fake = {
   async readAtomicWriteNote() {
     return read();
   },
+  async previewAtomicTaskToggle({ line }) {
+    return { contractVersion: 1, bindingFingerprint: binding, lines: [line.replace("[ ]", "[x]")] };
+  },
   async inspectAtomicFrontmatterFormat({ yaml }) { return nativeFormatFixture(binding).inspectFrontmatterFormat(yaml); },
   async prepareAtomicWriteDate(request) {
     preparations++;
@@ -117,12 +122,11 @@ const fake = {
     if (failPreparation) throw Error("technical fixture failure");
     if (preparationGate) { preparationGate.enter(); await preparationGate.wait; preparationGate = undefined; }
     assert.equal(request.expectedSha256, hash(content));
-    const lineEndingsNormalized = content.includes("\r\n");
+    const lineEndingsNormalized = !headerOnly && content.includes("\r\n");
     // Synthetic FDM: the file was created and last modified now (UTC fixture offset).
     const statMs = Date.now();
     preparedDate = overridePreparedDate ?? new Date(statMs).toISOString().slice(0, 16);
-    content = content
-      .replace(/\r\n/g, "\n")
+    content = (headerOnly ? content.replace(/(?<=^---\r\n)[^]*?(?=^---)/mu, (yaml) => yaml.replace(/\r\n/g, "\n")) : content.replace(/\r\n/g, "\n"))
       .replace(
         /^statut: (?:actif|'actif')$/mu,
         `statut: actif\n${createdKey}: ${preparedDate}\n${modifiedKey}: ${preparedDate}`,
@@ -270,6 +274,22 @@ try {
     (await text.status(planned.planRef)).datePreparation.kind,
     "date-manager-before-plan",
   );
+  // A CRLF note dated without an editor: only the lines between the two "---" become LF, and the plan says so.
+  for (const source of [initial, nonCanonical]) {
+    content = source;
+    headerOnly = true;
+    const key = `dated-header-only-${hash(source)}`;
+    const headerDated = await text.plan({ path: "Test.md", operations: [{ op: "replace_literal", search: "needle", replacement: "accepted" }], idempotencyKey: key });
+    headerOnly = false;
+    assert.equal(headerDated.datePreparation.frontmatterNormalization.lineEndings, "LF");
+    assert.deepEqual(headerDated.datePreparation.frontmatterNormalization.reformattedProperties,
+      source === initial ? [] : [{ before: "statut: 'actif'", after: "statut: actif" }]);
+    assert.equal((await text.apply(headerDated.planRef, key, "verified")).outcome, "committed");
+    assert.match(content, /^---\r\nstatut: actif\ncréation: \S+\nmodification: \S+\n---\r\naccepted\r\n$/u);
+  }
+  preparations = 1;
+  writes = 1;
+  content = after;
   // G1 conflict remains sealed against the dated state.
   const conflict = await text.plan({
     path: "Test.md",
@@ -383,13 +403,12 @@ try {
     );
     assert.equal(content, humanEdit);
   }
-  // The source date is protected. Its native representation can change during
-  // announced normalization without changing the value owned by the manager.
+  // The source date is protected: its spelling stays as it is when another property changes.
   content = "---\ncréation: \"2026-10-21\"\nstatut: 'actif'\n---\nbody\n";
   const quotedDate = await frontmatter.plan({ path: "Test.md", operations: [{ op: "set", key: "statut", value: "clos" }], idempotencyKey: "quoted-protected-date" });
-  assert.equal(quotedDate.frontmatterFormat.normalization.applied, true);
+  assert.equal(quotedDate.frontmatterFormat.normalization.applied, false);
   assert.equal((await frontmatter.apply(quotedDate.planRef, "quoted-protected-date", "verified")).outcome, "committed");
-  assert.equal(content, "---\ncréation: 2026-10-21\nstatut: clos\n---\nbody\n");
+  assert.equal(content, "---\ncréation: \"2026-10-21\"\nstatut: clos\n---\nbody\n");
   managed = true;
   createdKey = "création";
   modifiedKey = "modification";
@@ -447,6 +466,15 @@ try {
   await assert.rejects(text.plan({ path: targetPath, operations: [{ op: "append_body", text: "blocked" }], idempotencyKey: "date-outside-window" }), /a pu modifier ou normaliser/);
   assert.match(content, /2099-01-01T10:00/);
   overridePreparedDate = undefined;
+  // Dating moves the lines the caller read: a `line` that chose between twins must be read again, never ticked elsewhere.
+  targetPath = "Twins.md";
+  content = "---\nstatut: actif\n---\n- [ ] Same\n- [ ] Same\n- [ ] Same\n";
+  const tick = (line, idempotencyKey) => text.plan({ path: targetPath, operations: [{ op: "complete_task", text: "Same", line }], idempotencyKey });
+  await assert.rejects(tick(6, "twin-undated"), (error) =>
+    preparationPlanRejection(error)?.error.reasonCode === "date_preparation_completed_plan_unverified");
+  const third = await tick(content.split("\n").lastIndexOf("- [ ] Same") + 1, "twin-reread");
+  await text.apply(third.planRef, "twin-reread", "verified");
+  assert.match(content, /---\n- \[ \] Same\n- \[ \] Same\n- \[x\] Same\n$/u);
   content = initial;
   targetPath = "Test2.md";
   injectPreparationDrift = true;

@@ -5,15 +5,21 @@ import { ServerType } from "@hono/node-server";
 import { McpServer } from "@modelcontextprotocol/server";
 import type { StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 import { config, environment } from "./config/index.js"; // This loads .env via dotenv.config()
+import { readOnlyFilesWarning } from "./services/readOnlyFiles.js";
 import { disableOnnxRuntimeTelemetry } from "./services/semanticEncoderProfile.js";
 
 disableOnnxRuntimeTelemetry();
+import { stopHttpTransport } from "./mcp-server/transports/httpTransport.js";
+import { answersSent, applicationGone } from "./mcp-server/transports/stdioStop.js";
 import { closeShadow, initializeShadow } from "./mcp-server/transports/shadowTransport.js";
 import { initializeAndStartServer } from "./mcp-server/server.js";
 import { requestContextService, retryWithDelay } from "./utils/index.js";
 import { logger, McpLogLevel } from "./utils/internal/logger.js"; // Import logger instance early
+import { runningToolCalls } from "./utils/internal/activeTool.js";
 import { failureCause, reportFatal, StartupFailure } from "./utils/internal/startupFailure.js";
+import { installationGone, recordBackendProcess } from "./setup/backendRecord.js";
 // Import Services
+import { deniedFolders } from "./services/deniedFolders.js";
 import { ObsidianRestApiService } from "./services/obsidianRestAPI/index.js";
 import { VaultCacheService } from "./services/obsidianRestAPI/vaultCache/index.js"; // Import VaultCacheService
 import { prewarmSemanticSearch } from "./mcp-server/tools/semanticSearchTool/registration.js";
@@ -59,6 +65,12 @@ let governedBaseFormulaRuntime: GovernedBaseFormulaRuntime | undefined;
 let governedCanvasRuntime: GovernedCanvasRuntime | undefined;
 
 let shutdownExitCode = 0;
+let shutdownRun: Promise<void> | undefined;
+
+/** Time given to running calls, most of all a write. */
+const STOP_GRACE_MS = 7_000;
+/** `docker stop` kills the process after 10 seconds. */
+const STOP_LIMIT_MS = 9_000;
 
 /**
  * Gracefully shuts down the main MCP server.
@@ -67,9 +79,18 @@ let shutdownExitCode = 0;
  * @param signal - The signal or event name that triggered the shutdown (e.g., "SIGTERM", "uncaughtException").
  * @param code - Exit code after a clean shutdown: 0 for a signal, 1 for a fatal error, so a supervisor restarts it.
  */
-const shutdown = async (signal: string, code: 0 | 1) => {
+const shutdown = (signal: string, code: 0 | 1): Promise<void> => {
   // A fatal error during a normal shutdown still counts as a failure.
   if (code) shutdownExitCode = code;
+  // A second signal joins the shutdown in progress.
+  return (shutdownRun ??= runShutdown(signal));
+};
+
+const runShutdown = async (signal: string) => {
+  setTimeout(() => {
+    logger.warning(`Shutdown exceeded ${STOP_LIMIT_MS} ms; exiting.`);
+    process.exit(shutdownExitCode);
+  }, STOP_LIMIT_MS);
   // Define context for the shutdown operation
   const shutdownContext = requestContextService.createRequestContext({
     operation: "Shutdown",
@@ -90,6 +111,7 @@ const shutdown = async (signal: string, code: 0 | 1) => {
     // Close the main MCP server (only relevant for stdio)
     if (server) {
       logger.info("Closing main MCP server (stdio)...", shutdownContext);
+      await answersSent(STOP_GRACE_MS, runningToolCalls);
       await server.close();
       logger.info(
         "Main MCP server (stdio) closed successfully",
@@ -100,17 +122,14 @@ const shutdown = async (signal: string, code: 0 | 1) => {
     // Close the main HTTP server instance (if it exists)
     if (httpServerInstance) {
       logger.info("Closing main HTTP server...", shutdownContext);
-      await new Promise<void>((resolve, reject) => {
-        httpServerInstance!.close((err?: Error) => {
-          if (err) {
-            logger.error("Error closing HTTP server", err, shutdownContext);
-            reject(err);
-            return;
-          }
-          logger.info("Main HTTP server closed successfully", shutdownContext);
-          resolve();
+      const { interruptedToolCalls } = await stopHttpTransport(httpServerInstance, STOP_GRACE_MS);
+      if (interruptedToolCalls > 0) {
+        logger.warning("The server stopped before running tool calls ended.", {
+          ...shutdownContext,
+          interruptedToolCalls,
         });
-      });
+      }
+      logger.info("Main HTTP server closed successfully", shutdownContext);
     }
 
     if (!server && !httpServerInstance) {
@@ -227,6 +246,18 @@ const start = async () => {
     `Starting ${config.mcpServerName} v${config.mcpServerVersion} (Transport: ${transportType})...`,
     startupContext,
   );
+
+  const readOnlyWarning = readOnlyFilesWarning();
+  if (readOnlyWarning) {
+    // On stderr too: the log level can hide a warning, and the owner would believe the files protected.
+    process.stderr.write(readOnlyWarning + "\n");
+    logger.warning(readOnlyWarning, startupContext);
+  }
+  const protection = deniedFolders().summary?.protection;
+  if (protection) {
+    console.error(protection);
+    logger.info(protection, startupContext);
+  }
 
   let step = "Starting the Obsidian connection";
   try {
@@ -364,6 +395,8 @@ const start = async () => {
       obsidianService,
       vaultCacheService,
     );
+    const undoLine = governedNoteReplaceRuntime?.undoRecorder?.startupLine;
+    if (undoLine) process.stderr.write(`${undoLine}\n`);
     step = "Note creation without Obsidian is not configured correctly";
     await governedNoteReplaceRuntime?.checkStartup();
     step = "Opening the governed write journals";
@@ -412,6 +445,9 @@ const start = async () => {
     } else if (transportType === "http" && serverOrHttpInstance) {
       // The instance is of ServerType (http.Server or https.Server)
       httpServerInstance = serverOrHttpInstance as ServerType; // Store ServerType for http transport
+      // Was starting, with no port to show yet, when `uninstall` stopped the server.
+      if (installationGone() === "removed") process.exit(0);
+      recordBackendProcess(process.env.MCP_BACKEND_PID_FILE);
       logger.debug(
         "Stored http.Server instance for http transport.",
         startupContext,
@@ -503,6 +539,7 @@ const start = async () => {
     // Handle process signals for graceful shutdown
     process.on("SIGTERM", () => shutdown("SIGTERM", 0));
     process.on("SIGINT", () => shutdown("SIGINT", 0));
+    void applicationGone.then(() => shutdown("the end of its application", 0));
 
     // Handle uncaught exceptions
     process.on("uncaughtException", async (error) => {

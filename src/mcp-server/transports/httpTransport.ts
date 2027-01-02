@@ -95,6 +95,9 @@ import {
   type RateLimitDecision,
   resolveClientAddress,
 } from "./httpProtection.js";
+import { deniedFolders } from "../../services/deniedFolders.js";
+import { DENIED_FOLDERS_STATEMENT_PATH } from "../../services/deniedFoldersPeer.js";
+import { runningToolCalls } from "../../utils/internal/activeTool.js";
 import { StartupFailure } from "../../utils/internal/startupFailure.js";
 import {
   activeHttpUserAgent,
@@ -604,6 +607,17 @@ async function handleWithSessionActivity(
   }
 }
 
+function cancelledRequestId(body: unknown): string | number | undefined {
+  const message = body as
+    | { method?: unknown; params?: { requestId?: unknown } }
+    | null;
+  const id =
+    message?.method === "notifications/cancelled"
+      ? message.params?.requestId
+      : undefined;
+  return typeof id === "string" || typeof id === "number" ? id : undefined;
+}
+
 function sessionCapacityResponse(c: Context, body: unknown): Response {
   c.header("Retry-After", "1");
   return jsonRpcErrorResponse(
@@ -619,6 +633,55 @@ function sessionCapacityResponse(c: Context, body: unknown): Response {
       details: { retryable: true },
     },
   );
+}
+
+let stopping = false;
+/** Requests that get an answer. The GET stream of a session stays open as long as its client. */
+let openRequests = 0;
+
+function countOpenRequests(server: ServerType): void {
+  server.on("request", (request: http.IncomingMessage, response: http.ServerResponse) => {
+    if (request.method === "GET" && request.url?.startsWith(MCP_ENDPOINT_PATH)) return;
+    openRequests += 1;
+    response.once("close", () => {
+      openRequests -= 1;
+    });
+  });
+}
+
+/** A request without a running tool call, such as a modern subscription, holds the stop for this long at most. */
+const STOP_IDLE_REQUEST_MS = 1_000;
+
+/**
+ * Stops the HTTP server while clients are connected. `server.close()` alone
+ * waits for every connection, and a relay or an application keeps its event
+ * stream open for hours. New connections and requests are refused at once,
+ * running calls get `graceMs` to answer, then every session and connection is
+ * closed.
+ */
+export async function stopHttpTransport(
+  server: ServerType,
+  graceMs: number,
+): Promise<{ interruptedToolCalls: number }> {
+  stopping = true;
+  const closed = new Promise<void>((resolve, reject) => {
+    server.close((error?: Error) => (error ? reject(error) : resolve()));
+  });
+  const deadline = Date.now() + graceMs;
+  let idleSince: number | undefined;
+  while (Date.now() < deadline) {
+    if (runningToolCalls() > 0) idleSince = undefined;
+    else {
+      idleSince ??= Date.now();
+      if (openRequests === 0 || Date.now() - idleSince >= STOP_IDLE_REQUEST_MS) break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  const interruptedToolCalls = runningToolCalls();
+  for (const [sessionId, session] of transports) closeExpiredSession(sessionId, session);
+  if ("closeAllConnections" in server) server.closeAllConnections();
+  await closed;
+  return { interruptedToolCalls };
 }
 
 async function isPortInUse(
@@ -675,6 +738,14 @@ async function startHttpServerWithRetry(
 
     try {
       const fetch: typeof app.fetch = async (request, env, executionCtx) => {
+        // Never admitted, so never run: the client may send it again.
+        if (stopping) {
+          return earlyJsonRpcErrorResponse(
+            request,
+            new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The server is stopping."),
+            { operation: "httpServerStopping", status: 503, details: { retryable: true, admission: "timeout" } },
+          );
+        }
         const routed = rewriteProfiledMcpRequest(request);
         const response = await (routed instanceof Response
           ? earlyJsonRpcErrorResponse(
@@ -878,6 +949,13 @@ export async function startHttpTransport(
   app.use("/statusz", authenticatedIdentityRateLimitMiddleware);
   app.use("/statusz", requiredScopesMiddleware);
   app.get("/statusz", observability.statusHandler);
+
+  // Read by the stdio proxy before it answers for this server. Digests only,
+  // and outside the caller's quota: the question is the proxy's, not the agent's.
+  app.use(DENIED_FOLDERS_STATEMENT_PATH, preAuthRateLimitMiddleware);
+  app.use(DENIED_FOLDERS_STATEMENT_PATH, authMiddleware);
+  app.use(DENIED_FOLDERS_STATEMENT_PATH, requiredScopesMiddleware);
+  app.get(DENIED_FOLDERS_STATEMENT_PATH, (c) => c.json({ statement: deniedFolders().statement ?? null }));
 
   app.use(MCP_ENDPOINT_PATH, preAuthRateLimitMiddleware);
   app.use(externalHandoffEndpoint, preAuthRateLimitMiddleware);
@@ -1145,7 +1223,7 @@ export async function startHttpTransport(
         }
         return wrapSessionResponse(initializedSession, response);
       }
-      return await handleWithSessionActivity(session!, () =>
+      const response = await handleWithSessionActivity(session!, () =>
         withActiveHttpRequestState(c.req.raw, () =>
           transport!.handleRequest(c.req.raw, {
             authInfo: c.env.incoming.auth,
@@ -1153,6 +1231,11 @@ export async function startHttpTransport(
           }),
         ),
       );
+      // The SDK never answers a cancelled call, nor closes its reply stream,
+      // which would hold the caller's admission slot for the whole session.
+      const cancelled = cancelledRequestId(body);
+      if (cancelled !== undefined) transport.closeSSEStream(cancelled);
+      return response;
     } catch (error) {
       if (initializingTransport) {
         await initializingTransport.close().catch(() => undefined);
@@ -1222,6 +1305,7 @@ export async function startHttpTransport(
     MAX_PORT_RETRIES,
     transportContext,
   );
+  countOpenRequests(server);
   const sessionCleanupTimer = setInterval(
     () => expireStaleSessions(),
     httpProtectionConfig.sessionCleanupIntervalMs,

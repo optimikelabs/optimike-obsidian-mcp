@@ -7,6 +7,7 @@ import { proxyMutationFailure } from "./utils/proxyMutationFailure.js";
 
 import "./config/toolProfileCli.js";
 import { serveDualStdio } from "./mcp-server/transports/dualStdio.js";
+import { answersSent, applicationGone, createStdioTransport, followAnswers } from "./mcp-server/transports/stdioStop.js";
 import { installLegacyToolCatalog } from "./mcp-server/legacyToolCatalog.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -23,10 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import {
-  StdioServerTransport,
-  type StdioServerHandle,
-} from "@modelcontextprotocol/server/stdio";
+import type { StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 import { mcpProtocolMode } from "./mcp-server/protocolMode.js";
 import {
   READER_CONTEXT_HEADER,
@@ -48,6 +46,9 @@ import {
 import { APPLY_CONFIRMATION_INPUT_KEY } from "./services/applyConfirmation.js";
 import {
   Client,
+  DEFAULT_REQUEST_TIMEOUT_MSEC,
+  ProtocolError,
+  ProtocolErrorCode,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import {
@@ -92,9 +93,14 @@ import {
   vaultInstructionsToolRole,
 } from "./mcp-server/vaultInstructionsGate.js";
 import { publicationToolRefusal } from "./mcp-server/toolErrorBoundary.js";
+import { refusalForListedTools } from "./mcp-server/refusalToolNames.js";
 import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessPublicationSession } from "./services/operations/headlessMarkdownPlanPolicy.js";
 import { config, profileExternalMoveJournalPath } from "./config/index.js";
 import { ensureLocalBackendRunning } from "./runtime/localBackend.js";
+import { installationGone, InstallationGoneError } from "./setup/backendRecord.js";
+import { deniedFolders, DeniedFoldersSettingError } from "./services/deniedFolders.js";
+import { publicMcpToolErrorPayload } from "./utils/internal/errorHandler.js";
+import { DENIED_FOLDERS_STATEMENT_PATH, DeniedFoldersPeer } from "./services/deniedFoldersPeer.js";
 import {
   ExternalRootError,
   ExternalRootsService,
@@ -182,6 +188,10 @@ const port = Number(process.env.MCP_HTTP_PORT || "3010");
 const backendUrl = new URL(`http://${host}:${port}/mcp/full`);
 const healthUrl = new URL(`http://${host}:${port}/healthz`);
 const backendBearerToken = process.env.MCP_BACKEND_BEARER_TOKEN?.trim();
+const deniedFoldersPeer = new DeniedFoldersPeer(
+  new URL(DENIED_FOLDERS_STATEMENT_PATH, backendUrl),
+  backendBearerToken ? { Authorization: `Bearer ${backendBearerToken}` } : {},
+);
 // This client's vault-instructions choice travels to the shared backend as a
 // per-request header; it is never inherited by a backend this proxy starts.
 // The configuration module has already validated the value.
@@ -247,9 +257,10 @@ function boundedDurationFromEnvironment(
     : fallbackMs;
 }
 
+// Longer than one backend call, so a live call reaches its own timeout first.
 const retiredDrainTimeoutMs = boundedDurationFromEnvironment(
   "MCP_PROXY_RETIRED_DRAIN_TIMEOUT_MS",
-  30_000,
+  DEFAULT_REQUEST_TIMEOUT_MSEC + 5_000,
 );
 
 function canonicalJson(value: unknown): string {
@@ -799,16 +810,42 @@ function backendOutcomeUnknownAfterRetryError(): Error {
   );
 }
 
+/**
+ * Only a refusal can reject a call. A lost answer, a server failure (HTTP 5xx,
+ * 499, internal error) or an unreadable answer can all follow a write that ran.
+ */
+function backendCallError(failure: unknown, originalError: unknown): Error {
+  const refused =
+    originalError instanceof SdkHttpError
+      ? originalError.status < 499 ||
+        parseHttpAdmissionError(originalError) !== undefined
+      : originalError instanceof ProtocolError &&
+        originalError.code !== ProtocolErrorCode.InternalError;
+  return failure instanceof BackendOperationError &&
+    !failure.networkReplayAuthorized &&
+    !refused
+    ? new Error(
+        "MCP backend_outcome_unknown: a non-read-only call may have run and nothing proves that it was refused; the proxy did not replay it.",
+      )
+    : backendApplicationError(originalError);
+}
+
+/** The backend refused the request before running it: nothing changed. */
+class BackendNotAdmittedError extends Error {
+  readonly code = HTTP_ADMISSION_ERROR_CODE;
+
+  constructor(readonly data: HttpAdmissionError) {
+    super(httpAdmissionMessage(data.admission));
+  }
+}
+
 function backendApplicationError(error: unknown): Error {
   const admission = parseHttpAdmissionError(error);
   if (admission) {
     // The server transport adds a JSON-RPC envelope around thrown errors. Keep
     // this local error message catalogued so clients receive it once, then
     // construct their normal SDK McpError from the structured response.
-    return Object.assign(new Error(httpAdmissionMessage(admission.admission)), {
-      code: HTTP_ADMISSION_ERROR_CODE,
-      data: admission,
-    });
+    return new BackendNotAdmittedError(admission);
   }
   const rawCode =
     error instanceof SdkHttpError
@@ -892,12 +929,42 @@ function withoutClientVaultInstructionsMode(
   return copy;
 }
 
+/**
+ * The SDK only reports the end of a reply stream; a request whose answer was
+ * still due would wait for its own timeout. Fail it as the network loss it is.
+ * A stream that stays open, however slow, is left alone.
+ */
+function failRequestsOnReplyStreamEnd(
+  transport: StreamableHTTPClientTransport,
+): void {
+  const answered = new Map<unknown, () => void>();
+  const receive = transport.onmessage;
+  transport.onmessage = (message) => {
+    if (!("method" in message)) answered.get(message.id)?.();
+    receive?.(message);
+  };
+  const send = transport.send.bind(transport);
+  transport.send = async (message, options) => {
+    if (Array.isArray(message) || !("method" in message && "id" in message) || options?.onRequestStreamEnd) {
+      return send(message, options);
+    }
+    await new Promise<void>((resolve, reject) => {
+      answered.set(message.id, resolve);
+      options?.requestSignal?.addEventListener("abort", () => resolve(), { once: true });
+      const onRequestStreamEnd = () =>
+        reject(Object.assign(new Error("Backend reply stream ended without an answer."), { code: "UND_ERR_SOCKET" }));
+      send(message, { ...options, onRequestStreamEnd }).catch(reject);
+    }).finally(() => answered.delete(message.id));
+  };
+}
+
 async function createBackendConnection(): Promise<BackendConnection> {
   await ensureLocalBackendRunning({
     serviceName: packageName,
     url: healthUrl,
     command: process.execPath,
-    args: [path.join(projectRoot, "dist/index.js")],
+    // Set by the installer: a session opened before an update must start the current server, not its own old one.
+    args: [process.env.MCP_BACKEND_ENTRY || path.join(projectRoot, "dist/index.js")],
     cwd: projectRoot,
     env: {
       ...withoutClientVaultInstructionsMode(process.env),
@@ -909,6 +976,10 @@ async function createBackendConnection(): Promise<BackendConnection> {
     startupTimeoutMs: Number(process.env.MCP_PROXY_START_TIMEOUT_MS || "20000"),
     spawnIfUnavailable:
       process.env.MCP_PROXY_REQUIRE_EXISTING_BACKEND?.toLowerCase() !== "true",
+    assertExpected: () => {
+      const gone = installationGone(port);
+      if (gone) throw new InstallationGoneError(gone);
+    },
   });
 
   if (process.env.MCP_AUTH_MODE && !backendBearerToken) {
@@ -940,6 +1011,7 @@ async function createBackendConnection(): Promise<BackendConnection> {
     },
   );
   await client.connect(transport);
+  failRequestsOnReplyStreamEnd(transport);
   const era = client.getProtocolEra();
   if (era !== "legacy" && era !== "modern") {
     await client.close();
@@ -1123,7 +1195,7 @@ async function withBackendRetry<T>(
       error instanceof BackendOperationError ? error.era : "legacy",
     );
     if (failureKind === "application") {
-      throw backendApplicationError(originalError);
+      throw backendCallError(error, originalError);
     }
 
     console.error(
@@ -1138,7 +1210,7 @@ async function withBackendRetry<T>(
       if (failureKind === "network" && !networkReplayAuthorized) {
         throw backendOutcomeUnknownError(retryError);
       }
-      throw backendUnreachableError();
+      throw retryError instanceof InstallationGoneError ? retryError : backendUnreachableError();
     }
 
     options.signal?.throwIfAborted();
@@ -1166,7 +1238,7 @@ async function withBackendRetry<T>(
         retryError instanceof BackendOperationError ? retryError.era : "legacy",
       );
       if (retryFailureKind === "application") {
-        throw backendApplicationError(retryOriginal);
+        throw backendCallError(retryError, retryOriginal);
       }
       if (
         retryError instanceof BackendOperationError &&
@@ -1310,8 +1382,13 @@ function restrictRuntimeStatusResult(result: CallToolResult, exposed: ReadonlySe
   };
 }
 
+let stopping = false;
 async function shutdown(signal: string) {
+  if (stopping) return;
+  stopping = true;
+  setTimeout(() => process.exit(0), 9_000);
   console.error(`[${packageName}] proxy shutdown on ${signal}`);
+  await answersSent(7_000);
   const connections = new Set<BackendConnection>(retiredConnections);
   if (backend) connections.add(backend);
   await Promise.allSettled([
@@ -1333,6 +1410,13 @@ async function start() {
     : undefined;
 
   await ensureBackendConnected();
+  await deniedFoldersPeer.assertStartable();
+  const protection = deniedFolders().summary?.protection;
+  if (protection) console.error(protection);
+  if (externalRootsService) {
+    externalRootsService.policy = () => deniedFoldersPeer.externalRoots();
+    await deniedFoldersPeer.externalRoots();
+  }
   // Cache local endpoint visibility while the backend is reachable so their
   // fail-closed response remains available if it goes offline before a call.
   if ([...FAIL_CLOSED_EXTERNAL_MOVE_MUTATION_TOOLS].some((name) =>
@@ -1488,6 +1572,10 @@ async function start() {
       if (!(await toolIsExposed(request.params.name))) {
         return hiddenToolResult();
       }
+      const mismatch = await deniedFoldersPeer.mismatch();
+      if (mismatch) return { isError: true, content: [{ type: "text" as const, text: JSON.stringify(
+        publicMcpToolErrorPayload(mismatch, { operation: "deniedFoldersPeer", toolName: name, params: {} }),
+      ) }] };
 
       if (request.params.name === "external_runtime_status") {
         return externalRootsResult(request.params.name, {}, async () => ({
@@ -1649,10 +1737,13 @@ async function start() {
             config.externalMoveJournalPath === ":memory:" &&
             externalMoveCoordinator
           ) {
+            // Made by this process, under its own setting: only the server's may have changed.
+            await externalRootsService?.assertOpenPlan();
             return externalMoveCoordinator.status(parsed.data.planId);
           }
           const stored = getStoredExternalMovePlan(parsed.data.planId);
           if (!stored) return unknownExternalMovePlan();
+          await externalRootsService?.assertOpenPlan(stored);
           const storedBinding = stored.bindingIdentity?.bindingFingerprint;
           if (
             externalMoveCoordinator &&
@@ -1694,9 +1785,11 @@ async function start() {
             // even if another request reconnects while the response is pending.
             const exposed = toolAllowlist || backendEnforcesToolAllowlist ? allowedToolNames : undefined;
             searchSignal?.throwIfAborted();
-            const result = await (relaying
+            const listed = allowedToolNames;
+            const answer = await (relaying
               ? client.callTool(params, { allowInputRequired: true })
               : client.callTool(params, searchSignal && { signal: searchSignal }));
+            const result = listed ? refusalForListedTools(answer, (tool) => listed.has(tool)) : answer;
             if (!exposed || isInputRequiredResult(result)) return result;
             if (request.params.name === "obsidian_runtime_status") return restrictRuntimeStatusResult(result, exposed);
             const role = vaultInstructionsToolRole(request.params.name);
@@ -1738,6 +1831,9 @@ async function start() {
           : result;
       } catch (error) {
         if (error instanceof BackendToolNotExposedError) return hiddenToolResult();
+        // Proof that a governed write never ran. A call whose reply was lost is
+        // never sent again, so this refusal cannot follow a write that ran.
+        if (error instanceof BackendNotAdmittedError) throw error;
         // Do not imply that a lost response means a failed write, and never
         // copy arbitrary input or backend error text into the public result.
         const uncertain = proxyMutationFailure(request.params.name, request.params.arguments);
@@ -1754,7 +1850,9 @@ async function start() {
     );
   } else {
     proxyServer = await createProxyServer();
-    await proxyServer.connect(new StdioServerTransport());
+    const transport = createStdioTransport();
+    await proxyServer.connect(transport);
+    followAnswers(transport);
   }
   console.error(
     `[${packageName}] stdio proxy connected with tool profile ${toolProfile}`,
@@ -1763,8 +1861,12 @@ async function start() {
 
 process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
+// The shared server stays: other applications use it.
+void applicationGone.then(() => shutdown("the end of its application"));
 
-start().catch(() => {
+start().catch((error: unknown) => {
+  if (error instanceof DeniedFoldersSettingError) console.error(error.guidance);
+  if (error instanceof InstallationGoneError) console.error(error.message);
   console.error(`[${packageName}] stdio proxy failed to start.`);
   process.exit(1);
 });

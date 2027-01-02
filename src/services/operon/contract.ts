@@ -1683,6 +1683,8 @@ export interface OperonSnapshotEnvelope {
   /** The workflow these tasks were read with, when it was persisted with them. */
   workflow?: OperonConfiguration["configuration"]["workflow"] | null;
   tasks: OperonTask[];
+  /** Tasks Operon indexed, when denied folders keep some of them out of `tasks`. */
+  indexedTaskCount?: number;
 }
 
 export interface OperonTaskPage {

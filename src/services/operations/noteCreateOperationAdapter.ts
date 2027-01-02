@@ -3,12 +3,14 @@ import { load } from "js-yaml";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { validateObsidianMarkdown } from "../obsidianFormatService.js";
 import { assertWriteAllowed } from "../writePolicy.js";
+import { writeSwitchRefusal } from "../writeSwitchRefusals.js";
 import { nativeNotePath } from "../nativeNoteMoveContract.js";
 import { assertNewNotePath } from "../noteNameMcp.js";
 import { NOTE_CREATE_PREFIX, NOTE_CREATE_MAX_BYTES, createPolicyDigest, noteCreateHash, observeCreateContent, validateCreatePolicy, validateNoteCreate,
   type NoteCreateApply, type NoteCreatePreflight } from "../noteCreateContract.js";
 import { operationDigest } from "./contract.js";
 import { frontmatterEnvelope, inspectNativeFrontmatter, rejectNonCanonical } from "../obsidianFrontmatterFormat.js";
+import { isReadOnlyFile } from "../readOnlyFiles.js";
 import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, headlessMarkdownPublishable } from "./headlessMarkdownPlanPolicy.js";
 import { applyHeadlessNoteCreate, headlessNoteCreateRefusal, reconcileHeadlessNoteCreate, unavailable } from "./headlessNoteCreateApply.js";
 import { reconcileServerCreations } from "./publicationJournalTrial.js";
@@ -16,6 +18,8 @@ import { normalizeDateKey, receiptDateRewrite } from "./filesystemDatePolicy.js"
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { effectFenceEpoch, type AtomicWriteBackend, type SettlementCompletionMode } from "./obsidianNoteReplaceOperationAdapter.js";
 import { ObsidianNoteReplaceJournal, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
+import { undoCaptureRefusal, type UndoCapture } from "./undoRecorder.js";
+import { withoutDates } from "./undoText.js";
 
 /** Newly created user-authored frontmatter is a change from the empty document.
  * Parse YAML, including quoted and merged keys, instead of a regex key scan.
@@ -51,7 +55,7 @@ const Result = z.object({ contractVersion: z.literal(1), operationId: z.string()
   bindingFingerprint: HASH, policyDigest: HASH, contentSha256: HASH,
   outcome: z.enum(["created", "conflict", "outcome_unknown"]), reason: z.string().regex(/^[a-z_]{1,96}$/u) }).strict();
 export interface NoteCreateBackend extends Pick<AtomicWriteBackend, "status" | "inspectFrontmatterFormat"> {
-  preflight(path: string): Promise<unknown>;
+  preflight(path: string, restore?: true): Promise<unknown>;
   create(request: NoteCreateApply): Promise<unknown>;
   inspect(path: string): Promise<unknown>;
 }
@@ -86,6 +90,7 @@ export class NoteCreateOperationAdapter {
     private readonly headlessPlanner?: HeadlessMarkdownPlanner,
     private readonly sleep: (milliseconds: number) => Promise<void> =
       milliseconds => new Promise<void>(resolve => setTimeout(resolve, milliseconds)),
+    private readonly undo?: UndoCapture,
   ) {}
   get planningOnly() { return Boolean(this.headlessPlanner); }
   get publishable() { return this.planningOnly && configuredHeadlessMarkdownPublications().includes("note-create"); }
@@ -102,6 +107,36 @@ export class NoteCreateOperationAdapter {
         (["planned", "applying", "outcome_unknown"].includes(row.status) && noteCreateHash(row.nextContent) !== row.afterSha256)) bad("create_seal_mismatch");
     return plan;
   }
+  /**
+   * Plans giving back the exact text of a note this server deleted. Its text comes from the undo file, never from a
+   * caller: invalid properties, a BOM or a name today's rules refuse are given back as they were.
+   */
+  async planRestore(input: NoteCreatePlanInput & { dateKeys: readonly string[]; rewrittenTexts?: readonly string[] }) {
+    nativeNotePath(input.path);
+    const key = internalKey(input.idempotencyKey), hash = noteCreateHash(input.content), identity = intent(input.path, hash);
+    const winner = () => {
+      const row = this.journal.getByIdempotencyKey(key);
+      if (row) { this.sealed(row); if (row.idempotencyIdentity !== identity) bad("create_idempotency_conflict"); }
+      return row;
+    };
+    const old = winner(); if (old) return this.receipt(old);
+    this.authorize("plan", input.path, input.content, []);
+    let plan: NoteCreatePreflight;
+    try { plan = WirePreflight.parse(await this.backend.preflight(input.path, true)); }
+    catch (error) { const existing = winner(); if (existing) return this.receipt(existing); throw error; }
+    if (plan.path !== input.path || plan.policy.fields.length || createPolicyDigest(plan.policy) !== plan.policyDigest) bad("create_preflight_identity_mismatch");
+    plan = { ...plan, vaultBindingFingerprint: await this.vaultBindingForCreate(plan.bindingFingerprint) };
+    const row = this.journal.create({ idempotencyKey: key, idempotencyIdentity: identity, path: input.path, nextContent: input.content,
+      beforeSha256: absence({ path: input.path, bindingFingerprint: plan.bindingFingerprint }), afterSha256: hash, bindingFingerprint: plan.bindingFingerprint,
+      requestDigest: operationDigest({ ...plan, contentSha256: hash }),
+      projection: { contractVersion: 1, kind: KIND, publicIdempotencyKey: input.idempotencyKey, intentDigest: identity,
+        proof: { preflight: plan, restore: { dateKeys: [...input.dateKeys], 
+          undatedSha256: [...new Set([input.content, ...input.rewrittenTexts ?? []].map((text) => noteCreateHash(withoutDates(text, input.dateKeys))))].join(" ") } } } });
+    return this.receipt(row);
+  }
+  private restoring(row: ObsidianNoteReplacePlan): { dateKeys: string[]; undatedSha256: string } | undefined {
+    return row.projection?.proof.restore as { dateKeys: string[]; undatedSha256: string } | undefined;
+  }
   private require(ref: string, key?: string): ObsidianNoteReplacePlan {
     if (!ref.startsWith(NOTE_CREATE_PREFIX) || !z.string().uuid().safeParse(ref.slice(NOTE_CREATE_PREFIX.length)).success) bad("invalid_create_reference");
     const row = this.journal.get(ref.slice(NOTE_CREATE_PREFIX.length));
@@ -113,8 +148,9 @@ export class NoteCreateOperationAdapter {
   private async vaultBindingForCreate(expectedCreateBinding: string): Promise<string> {
     const status = await this.backend.status();
     const vault = HASH.safeParse(status?.backend?.bindingFingerprint);
-    if (!vault.success || status?.noteCreate?.supported !== true || (!this.headlessPlanner && status.noteCreate.enabled !== true) ||
-        status.noteCreate.bindingFingerprint !== expectedCreateBinding) bad("create_preflight_identity_mismatch");
+    if (!vault.success || status?.noteCreate?.supported !== true || status.noteCreate.bindingFingerprint !== expectedCreateBinding)
+      bad("create_preflight_identity_mismatch");
+    if (!this.headlessPlanner && status.noteCreate.enabled !== true) throw writeSwitchRefusal("note_create_disabled");
     return vault.data;
   }
   async plan(input: NoteCreatePlanInput) {
@@ -140,6 +176,10 @@ export class NoteCreateOperationAdapter {
     try { plan = WirePreflight.parse(await this.backend.preflight(input.path)); }
     catch (error) { const existing = winner(); if (existing) return this.receipt(existing); throw error; }
     if (plan.path !== input.path || createPolicyDigest(plan.policy) !== plan.policyDigest) bad("create_preflight_identity_mismatch");
+    // The Bridge refuses this creation too: without a header, the dates a plugin adds cannot be told from another change.
+    if (plan.policy.fields.length && !frontmatterEnvelope(input.content))
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "A note created while a date plugin is active needs at least one property.",
+        { reasonCode: "create_dates_require_frontmatter", mutationMayHaveApplied: false });
     validateNoteCreate(input.path, input.content, plan.policy);
     plan = { ...plan, vaultBindingFingerprint: await this.vaultBindingForCreate(plan.bindingFingerprint) };
     const format = await inspectNativeFrontmatter(this.backend, input.content, plan.vaultBindingFingerprint);
@@ -197,30 +237,45 @@ export class NoteCreateOperationAdapter {
       return this.receipt(row, row.status === "committed" ? "verified" : "unverified");
     }
     if (row.status !== "planned") return this.status(ref);
-    const admitted = this.sealed(row);
-    this.authorize("apply", row.path, row.nextContent);
+    const admitted = this.sealed(row), restore = this.restoring(row);
+    this.authorize("apply", row.path, row.nextContent, restore && []);
     if (!admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
-    if (await this.vaultBindingForCreate(admitted.bindingFingerprint) !== admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
-    const format = await inspectNativeFrontmatter(this.backend, row.nextContent, admitted.vaultBindingFingerprint);
-    if (format.normalized) throw new McpError(BaseErrorCode.CONFLICT, "The sealed note no longer matches the native frontmatter format.", { reasonCode: "frontmatter_format_changed" });
+    try {
+      if (await this.vaultBindingForCreate(admitted.bindingFingerprint) !== admitted.vaultBindingFingerprint) bad("create_preflight_identity_mismatch");
+    } catch (error) {
+      // Another caller may have taken the plan during that read.
+      if (this.require(ref).status !== "planned") return this.status(ref);
+      throw error;
+    }
+    const format = restore ? undefined : await inspectNativeFrontmatter(this.backend, row.nextContent, admitted.vaultBindingFingerprint);
+    if (format?.normalized) throw new McpError(BaseErrorCode.CONFLICT, "The sealed note no longer matches the native frontmatter format.", { reasonCode: "frontmatter_format_changed" });
     try { row = this.journal.transition(row.operationId, ["planned"], "applying"); }
     catch (error) { if (error instanceof ObsidianNoteReplaceConcurrencyError) return this.status(ref); throw error; }
     const attempt = row.executionOwner!.attemptId;
     let dispatched = false;
     try {
       const plan = this.sealed(row);
-      this.authorize("apply", row.path, row.nextContent);
+      this.authorize("apply", row.path, row.nextContent, restore && []);
+      const refused = await this.undo?.before(row, { kind: "create", changeRef: NOTE_CREATE_PREFIX + row.operationId, tool: "obsidian_note_create",
+        afterText: row.nextContent }, []);
+      if (refused) return this.receipt(this.journal.transition(row.operationId, ["applying"], refused.outcome, refused.reason, attempt));
       // Durable effect-fence token before the request exists; a stale owner stops here.
       const fenceEpoch = effectFenceEpoch(await this.backend.status());
       row = this.journal.recordEffectAttempt(row.operationId, attempt, fenceEpoch);
       dispatched = true;
       const result = Result.parse(await this.backend.create({ contractVersion: 1, operationId: row.operationId, path: row.path,
         content: row.nextContent, contentSha256: row.afterSha256, bindingFingerprint: row.bindingFingerprint, policyDigest: plan.policyDigest,
+        ...(restore ? { restore: true as const } : {}),
         ...(fenceEpoch ? { fence: { contractVersion: 1 as const, epoch: fenceEpoch, attemptId: attempt } } : {}) }));
       if (result.operationId !== row.operationId || result.path !== row.path || result.bindingFingerprint !== row.bindingFingerprint ||
           result.contentSha256 !== row.afterSha256 || result.policyDigest !== plan.policyDigest) bad("create_result_identity_mismatch");
       if (result.outcome !== "created") {
         row = this.journal.transition(row.operationId, ["applying"], result.outcome, "create_not_acknowledged", attempt);
+      } else if (restore) {
+        // The Bridge read its own exact bytes back before answering. A date plugin may already have changed them since.
+        row = this.journal.commitAfterVerifiedProof(row.operationId, ["applying"], { kind: "note-create-observed-state", digest: result.contentSha256,
+          details: { match: "exact", authorAttribution: "not_proven", observedAt: new Date(this.now()).toISOString() } });
+        return this.receipt(row, "verified");
       }
     } catch {
       try { row = this.journal.transition(row.operationId, ["applying"], dispatched ? "outcome_unknown" : "rejected", "create_dispatch_unverified", attempt); }
@@ -274,7 +329,11 @@ export class NoteCreateOperationAdapter {
         }
         const settled = delay === 0 || (hadObservationWindow && inspectStartedAt - row.settlementObservationStartedAtEpochMs! >= delay);
         conclusive = settled;
-        const match = settled ? observeCreateContent(row.nextContent, observation.content!, plan.policy, start, this.now()) : undefined;
+        const restore = this.restoring(row);
+        const match = !settled ? undefined
+          : restore && restore.undatedSha256.split(" ").includes(noteCreateHash(withoutDates(observation.content!, restore.dateKeys)))
+            ? { kind: "date-settled" as const, sha256: observation.sha256! }
+            : observeCreateContent(row.nextContent, observation.content!, plan.policy, start, this.now());
         if (match) {
           row = this.journal.commitAfterVerifiedProof(row.operationId, ["applying", "outcome_unknown"], {
             kind: "note-create-observed-state", digest: match.sha256,
@@ -306,8 +365,9 @@ export class NoteCreateOperationAdapter {
     // Same contract as the other governed writes: a pending settlement names when status can decide it.
     const checkAt = postflight === "pending" && row.settlementObservationStartedAtEpochMs !== undefined
       ? row.settlementObservationStartedAtEpochMs + observationDelay(plan) : undefined;
-    const refusal = headlessNoteCreateRefusal(row);
-    const applyAllowed = row.status === "planned" && (!row.headlessMarkdown || headlessMarkdownPublishable(row.headlessMarkdown));
+    const refusal = headlessNoteCreateRefusal(row) ?? undoCaptureRefusal(row).refusal;
+    const applyAllowed = row.status === "planned" && (!row.headlessMarkdown
+      || (headlessMarkdownPublishable(row.headlessMarkdown) && !isReadOnlyFile(row.path)));
     return { contractVersion: 1, operationKind: KIND, operationId: row.operationId, planRef: NOTE_CREATE_PREFIX + row.operationId,
       planDigest: row.requestDigest, path: row.path, phase: row.status === "planned" ? "planned" : row.status === "applying" ? "applying" : "terminal",
       outcome: ["planned", "applying"].includes(row.status) ? null : row.status,

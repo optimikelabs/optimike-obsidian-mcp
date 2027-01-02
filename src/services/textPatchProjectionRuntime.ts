@@ -1,7 +1,6 @@
 import type { SettlementCompletionMode } from "./operations/obsidianNoteReplaceOperationAdapter.js";
 import { FrontmatterPatchProofSchema } from "./frontmatterProjectionRuntime.js";
 import {
-  compileFrontmatterPatch,
   canonicalizeFrontmatterPatchOperations,
   type FrontmatterPatchOperation,
   type FrontmatterPatchProof,
@@ -15,7 +14,8 @@ import {
 } from "../mcp-server/tools/governedNoteReplaceTools/runtime.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import {
-  compileTextPatch,
+  compileTextPatchWithTasks,
+  type TaskChange,
   type TextPatchOperation,
   type TextPatchProof,
 } from "./textPatchCompiler.js";
@@ -25,7 +25,8 @@ import {
 } from "./operations/contract.js";
 import { assertWriteAllowed, type WriteOperation } from "./writePolicy.js";
 import { assertVisibleVaultWritePath } from "./hiddenVaultPath.js";
-import { DatePreparationPlanFailure, frontmatterAssessment } from "./obsidianFrontmatterFormat.js";
+import { DatePreparationPlanFailure, type FrontmatterAssessment, type FrontmatterChange } from "./obsidianFrontmatterFormat.js";
+import { compileOnSource } from "./frontmatterProjectionRuntime.js";
 import type { ApplyConfirmationTarget } from "./applyConfirmation.js";
 
 const OPERATION_KIND = "obsidian.text.patch" as const;
@@ -57,7 +58,7 @@ const TextPatchProofSchema = z.object({
       z.object({
         operationIndex: z.number().int().nonnegative().max(31),
         coordinateSpace: z.literal("operation-input-content"),
-        op: z.enum(["append_body", "prepend_body", "replace_literal"]),
+        op: z.enum(["append_body", "prepend_body", "replace_literal", "complete_task"]),
         start: z.number().int().nonnegative(),
         end: z.number().int().nonnegative(),
         beforeSha256: z.string().regex(SHA256),
@@ -93,6 +94,12 @@ const StoredProjectionSchema = z.object({
     })
     .optional(),
   nextContentLength: z.number().int().nonnegative(),
+  taskChanges: z.array(z.object({
+    operationIndex: z.number().int().nonnegative().max(31),
+    line: z.number().int().positive(),
+    before: z.string(),
+    after: z.array(z.string()).max(2),
+  })).max(32).optional(),
 });
 
 type StoredProjection = z.infer<typeof StoredProjectionSchema>;
@@ -110,6 +117,8 @@ export type TextPatchProjectionReceipt = Omit<
   "idempotencyKey"
 > & {
   idempotencyKey?: string;
+  /** Plan only: each task line and the lines that replace it. */
+  taskChanges?: TaskChange[];
   projection: {
     kind: typeof OPERATION_KIND;
     sourcePreservation:
@@ -205,6 +214,10 @@ function canonicalIntentOperations(
   operations: TextPatchOperation[],
 ): TextPatchOperation[] {
   return operations.map((operation) => {
+    if (operation.op === "complete_task") {
+      return { op: operation.op, text: operation.text, done: operation.done !== false,
+        ...(operation.line === undefined ? {} : { line: operation.line }) };
+    }
     if (operation.op !== "replace_literal") return { ...operation };
     const occurrence = operation.occurrence ?? "unique";
     return {
@@ -390,6 +403,12 @@ function projectedReceipt(
   };
 }
 
+/** The caller did not write these lines: the plan shows them. Status, apply and recover never return note text. */
+function planReceipt(child: OperationReceipt, view: GovernedNoteReplacePlanView): TextPatchProjectionReceipt {
+  const { taskChanges } = storedProjection(view);
+  return { ...projectedReceipt(child, view, true), ...(taskChanges ? { taskChanges } : {}) };
+}
+
 export class GovernedTextPatchRuntime {
   constructor(private readonly noteRuntime: GovernedNoteReplaceRuntime) {}
 
@@ -405,14 +424,17 @@ export class GovernedTextPatchRuntime {
     const child = await this.noteRuntime.status(
       `${CHILD_PLAN_REF_PREFIX}${existing.operationId}`,
     );
-    return projectedReceipt(
-      child,
-      this.noteRuntime.inspect(child.planRef),
-      true,
-    );
+    return planReceipt(child, this.noteRuntime.inspect(child.planRef));
   }
 
   async plan(
+    input: GovernedTextPatchPlanInput,
+  ): Promise<TextPatchProjectionReceipt> {
+    try { return await this.planPatch(input); }
+    finally { await this.noteRuntime.reconcilePublications?.("text-patch", "plan"); }
+  }
+
+  private async planPatch(
     input: GovernedTextPatchPlanInput,
   ): Promise<TextPatchProjectionReceipt> {
     await this.noteRuntime.authorizeHeadlessPlan?.("text-patch", input.path);
@@ -451,12 +473,18 @@ export class GovernedTextPatchRuntime {
       }
     }
     try {
+    // Dating the note added lines: `line` counts those of the note the caller read, and could now name a twin.
+    if (source.datePreparation?.kind === "date-manager-before-plan" &&
+        input.operations.some((operation) => operation.op === "complete_task" && operation.line !== undefined)) {
+      throw new DatePreparationPlanFailure(source.datePreparation);
+    }
     let compiled;
     let frontmatter;
-    let normalized;
+    let format: FrontmatterAssessment;
+    let changes: FrontmatterChange[] = [];
     try {
-      compiled = compileTextPatch(source.content, input.operations, path);
-      normalized = await this.noteRuntime.inspectFrontmatter(compiled.nextContent, source.bindingFingerprint);
+      compiled = await compileTextPatchWithTasks(source.content, input.operations, path,
+        (request) => this.noteRuntime.toggleTask(path, request, source.bindingFingerprint));
       if (input.frontmatterOperations) {
         assertWriteAllowed({
           operation: "obsidian_frontmatter_patch_plan",
@@ -468,8 +496,11 @@ export class GovernedTextPatchRuntime {
             (operation) => operation.key,
           ),
         });
-        const nativeEntries = await this.noteRuntime.renderFrontmatterEntries(normalized.content, input.frontmatterOperations, source.bindingFingerprint);
-        frontmatter = compileFrontmatterPatch(normalized.content, input.frontmatterOperations, nativeEntries);
+        ({ compiled: frontmatter, format, changes } = await compileOnSource(this.noteRuntime, compiled.nextContent, input.frontmatterOperations, source.bindingFingerprint));
+      } else {
+        // The header keeps its bytes; Obsidian still has to read it.
+        const { warnings } = await this.noteRuntime.inspectFrontmatter(compiled.nextContent, source.bindingFingerprint);
+        format = { normalization: { applied: false }, typeWarnings: warnings };
       }
     } catch (error) {
       const concurrentWinner = await this.replayExisting(
@@ -482,10 +513,7 @@ export class GovernedTextPatchRuntime {
       throw error;
     }
     const intentDigest = bindProposal(canonicalIntent(path, compiled.operations, frontmatter?.operations));
-    const nextContent = frontmatter?.nextContent ?? normalized.content;
-    const finalFormat = await this.noteRuntime.inspectFrontmatter(nextContent, source.bindingFingerprint);
-    if (finalFormat.normalized) throw new McpError(BaseErrorCode.CONFLICT, "The compiled patch is not in the native frontmatter format.", { reason: "frontmatter_native_render_invalid" });
-    const format = frontmatterAssessment(compiled.nextContent, normalized.content, finalFormat.warnings);
+    const nextContent = frontmatter?.nextContent ?? compiled.nextContent;
     const projection: StoredProjection = {
       contractVersion: 1,
       kind: OPERATION_KIND,
@@ -505,6 +533,7 @@ export class GovernedTextPatchRuntime {
           }
         : {}),
       nextContentLength: nextContent.length,
+      ...(compiled.taskChanges.length > 0 ? { taskChanges: compiled.taskChanges } : {}),
     };
     assertDomainWritePolicy("plan", { path }, projection);
     const child = await this.noteRuntime.plan({
@@ -514,6 +543,7 @@ export class GovernedTextPatchRuntime {
       expectedBeforeSha256: source.sha256,
       datePreparation: source.datePreparation,
       frontmatterFormat: format,
+      frontmatterChanges: changes,
       expectedBindingFingerprint: source.bindingFingerprint,
       idempotencyIdentity: intentDigest,
       projection,
@@ -521,7 +551,7 @@ export class GovernedTextPatchRuntime {
     const view = this.noteRuntime.inspect(child.planRef);
     if (source.datePreparation?.kind === "date-manager-before-plan" && view.beforeSha256 !== source.sha256) throw new DatePreparationPlanFailure(source.datePreparation);
     storedProjection(view, publicKey, intentDigest);
-    return projectedReceipt(child, view, true);
+    return planReceipt(child, view);
     } catch (error) {
       if (source.datePreparation?.kind === "date-manager-before-plan") throw new DatePreparationPlanFailure(source.datePreparation);
       throw error;
@@ -538,6 +568,8 @@ export class GovernedTextPatchRuntime {
     const before = this.noteRuntime.inspect(childPlanRef);
     const projection = storedProjection(before, publicKey);
     assertDomainWritePolicy("apply", before, projection);
+    // Before the apply, never after it: a publication this apply leaves unconfirmed stays prepared until its status.
+    await this.noteRuntime.reconcilePublications?.("text-patch", "apply");
     const child = await this.noteRuntime.apply(
       childPlanRef,
       before.idempotencyKey,
@@ -582,13 +614,17 @@ export class GovernedTextPatchRuntime {
       ...(before.frontmatterFormat?.normalization.applied
         ? ["Existing frontmatter is normalized to the native format."]
         : []),
+      ...(before.frontmatterChanges ?? []).map(({ cause, plugins, removedComments, reformattedProperties, movedProperties = [], omitted = 0 }) =>
+        `${cause === "date_plugin_rewrite" ? `${plugins?.join(", ")} may then rewrite the frontmatter` : "Frontmatter also loses text"}: ` +
+        `${removedComments.length} comment(s) removed, ${reformattedProperties.length} property(ies) reformatted${movedProperties.length ? `, ${movedProperties.length} moved` : ""}${omitted ? `, ${omitted} more` : ""}.`),
     ];
     return {
       planRef: receipt.planRef,
       planDigest: receipt.planDigest,
       target: before.path,
       changes,
-      pending: before.status === "planned",
+      // A plan that apply will refuse (a patch sealed by an earlier version) asks nobody: apply gives the refusal.
+      pending: before.status === "planned" && receipt.applyAllowed,
       beforeStateMatches: () =>
         this.noteRuntime.applyPreflightMatches(childPlanRef),
     };

@@ -54,6 +54,8 @@ const DEFAULT_MUTATION_TOOLS = [
   "external_move_rollback",
   "obsidian_note_delete_plan",
   "obsidian_note_delete_apply",
+  "obsidian_undo_plan",
+  "obsidian_undo_apply",
   "obsidian_note_replace_plan",
   "obsidian_note_replace_apply",
   "obsidian_note_replace_recover",
@@ -665,8 +667,21 @@ function defaultRequestBodyLimits(): RequestBodyLimits {
   };
 }
 
+/**
+ * Drops a refused body. A cancelled Node body stays paused half-read: it blocks
+ * the kept-alive connection until the adapter closes it, under the client's
+ * next request. So a body of declared size is read to its end and thrown away;
+ * the adapter still bounds that read in time and bytes.
+ */
 function cancelRequestBody(request: Request, reason: string): void {
-  void request.body?.cancel(reason).catch(() => undefined);
+  if (!request.headers.has("content-length")) {
+    void request.body?.cancel(reason).catch(() => undefined);
+    return;
+  }
+  void (async () => {
+    const reader = request.body?.getReader();
+    while (reader && !(await reader.read()).done);
+  })().catch(() => undefined);
 }
 
 async function readChunkWithDeadline(

@@ -336,6 +336,44 @@ test("buildVaultCache reproofs an uncertain ready inventory instead of short-cir
   }
 });
 
+test("an index kept from an earlier run is compared with the disk at startup, never note by note through the API", async () => {
+  const previous = { db: config.obsidianSharedCacheDbPath, source: config.obsidianCacheSource };
+  config.obsidianSharedCacheDbPath = path.join(root, "stored-inventory.sqlite");
+  const restart = async () => {
+    const instance = new VaultCacheService(rest);
+    await instance.buildVaultCache();
+    instance.startPeriodicRefresh();
+    assert.equal(await instance.waitUntilReady(5000), true);
+    return instance;
+  };
+  let instance;
+  try {
+    config.obsidianCacheSource = "filesystem";
+    writeFileSync(path.join(root, "Before.md"), "kept");
+    writeFileSync(path.join(root, "Gone.md"), "removed while no server runs");
+    instance = await restart();
+    const first = instance.getStats().lastRefreshAt;
+    await instance.close();
+    writeFileSync(path.join(root, "Added.md"), "added while no server runs");
+    rmSync(path.join(root, "Gone.md"));
+    instance = await restart();
+    assert.equal((await instance.getEntry("/Added.md"))?.content, "added while no server runs");
+    assert.equal(await instance.getEntry("/Gone.md"), undefined);
+    assert.equal((await instance.getEntry("/Before.md")).content, "kept");
+    assert.ok(instance.getStats().lastRefreshAt >= first);
+    await instance.close();
+    config.obsidianCacheSource = "rest";
+    instance = await restart();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(instance.getStats().lastRefreshStartedAt, null, "the API answers one note at a time");
+  } finally {
+    await instance?.close();
+    config.obsidianSharedCacheDbPath = previous.db;
+    config.obsidianCacheSource = previous.source;
+    for (const name of ["Before.md", "Added.md", "Gone.md"]) rmSync(path.join(root, name), { force: true });
+  }
+});
+
 test("public readiness drops immediately for pending events and explicit uncertainty", async () => {
   const previous=config.obsidianSharedCacheDbPath;
   config.obsidianSharedCacheDbPath=path.join(root,"public-readiness.sqlite");

@@ -1,3 +1,4 @@
+import { finishEditorSaves } from "../../shared/openEditors";
 import {
   OPERON_BRIDGE_DEVELOPER_API_CONTRACT,
   type OperonSemanticConfiguration,
@@ -2400,6 +2401,15 @@ export class OperonDeveloperApiRuntimeAdapter {
     return { tasks, rawTasks, generation };
   }
 
+  /**
+   * Operon writes the files itself, and one task may touch several notes. Saving every open editor first makes Operon
+   * see a changed note, and leaves two seconds before Obsidian can save over its write.
+   */
+  private async finishTyping(): Promise<void> {
+    const { app } = this.consumerPlugin as { app?: unknown };
+    if (app) await finishEditorSaves(app);
+  }
+
   async executeMutation(
     capability: DeveloperApiMutationCapability,
     operonId: string | null,
@@ -2575,6 +2585,7 @@ export class OperonDeveloperApiRuntimeAdapter {
     }
 
     let execution: DeveloperApiMutationExecutionResult;
+    await this.finishTyping();
     try {
       execution = await withTimeout(
         mutations.apply({ plan: preview.plan }),
@@ -3092,6 +3103,7 @@ export class OperonDeveloperApiRuntimeAdapter {
     }
 
     let execution: TaskWorkflowDeveloperMutationExecutionResult;
+    await this.finishTyping();
     try {
       execution = await withTimeout(
         methods.apply({ plan: preview.plan }),
@@ -3424,6 +3436,7 @@ export class OperonDeveloperApiRuntimeAdapter {
       );
     }
     let execution: TaskWorkflowDeveloperMutationExecutionResult;
+    await this.finishTyping();
     try {
       execution = await methods.recover({ recoveryRef: normalizedRecoveryRef });
     } catch (error) {
@@ -4317,6 +4330,7 @@ export class OperonDeveloperApiRuntimeAdapter {
       );
     }
     let execution: DeveloperApiMutationExecutionResult;
+    await this.finishTyping();
     try {
       execution = await recover({ recoveryRef: normalizedRecoveryRef });
     } catch (error) {

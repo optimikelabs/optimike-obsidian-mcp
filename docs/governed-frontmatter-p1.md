@@ -3,8 +3,8 @@
 French version: [governed-frontmatter-p1.fr.md](governed-frontmatter-p1.fr.md)
 
 P1 adds a governed frontmatter mutation domain above the released P0
-atomic-note runtime. It does not add another transaction engine. Existing
-noncanonical frontmatter is normalized as an announced part of the sealed plan.
+atomic-note runtime. It does not add another transaction engine. Only the lines of
+the requested properties change; what an active date plugin will rewrite is named in the plan.
 
 ## Public surface
 
@@ -39,43 +39,68 @@ host locale or ICU configuration; legacy P0 digest semantics remain unchanged.
 One request targets one existing Markdown note with a standard frontmatter
 block. It may contain up to 64 unique top-level operations:
 
-- `set`: add or replace one top-level bare key with a JSON-compatible value;
-- `delete`: remove one existing top-level bare key when the source range and
-  neighboring-comment ownership are unambiguous.
+- `set`: add or replace one top-level key with a JSON-compatible value;
+- `delete`: remove one existing top-level key. Comment lines around it stay.
 
-The compiler fails closed on unsupported normalized source, including duplicate or
-case-colliding keys, anchors, aliases, merge keys, explicit YAML tags, complex
-or quoted keys, multi-document syntax, targeted entries containing direct or
-nested block scalars or multiline quoted scalars, ambiguous comment
-ownership, excessive nesting, non-finite numbers, and oversized values.
+The compiler fails closed on duplicate or case-colliding keys, merge keys,
+multi-document syntax, invalid YAML, excessive nesting, non-finite numbers, and
+oversized values.
 
 ## Source-preservation guarantee
 
-P1 first asks the Atomic Write Bridge for the form produced by Obsidian's own
-`parseYaml` / `stringifyYaml`. If the existing frontmatter differs, the plan
-includes the complete normalization and reports `frontmatterFormat.normalization`
-with its reason and source/normalized digests. Comments, quotes, inline lists,
-mixed line endings in the YAML and folding can therefore change. Uniform CRLF,
-the Markdown body and an existing UTF-8 BOM are preserved. P1 requires Atomic
-Write Bridge 0.10.1 or later. A BOM-bearing note that needs a creation date must
-be dated in Obsidian before planning. The Bridge capability is mandatory and identity-bound;
-an absent or invalid capability fails closed. Type declarations are warnings
-only, including untyped and unknown widgets, empty values and mismatches.
-
-Against that announced normalized input, the compiler renders each targeted
-value with Obsidian and edits only the authorized top-level ranges:
+The compiler locates each requested property in the note's own text and edits only
+its lines. The value is written in Obsidian's format, and a comment at the end of the
+property's line is kept:
 
 ```text
-actualDiff(normalizedBefore, after) is a subset of authorizedChangeSet(intent)
+actualDiff(before, after) is a subset of authorizedChangeSet(intent)
 ```
 
-After the announced normalization, the following remain byte-identical when not targeted:
+The following remain byte-identical when not targeted:
 
 - the Markdown body;
 - line endings;
 - comments;
 - key order, spelling, quoting, indentation, and YAML representation;
-- every source segment outside the authorized edit ranges.
+- blank lines, and every source segment outside the authorized edit ranges.
+
+The written frontmatter is read again before sealing: if anything other than the
+requested values would change, the plan is refused.
+
+### When something else must change
+
+The plan then names it in `frontmatterChanges`, in the note's own words, before
+anybody approves: `removedComments`, `reformattedProperties` (`before` and `after`),
+`removedBlankLines` and `movedProperties` (Obsidian puts keys that are whole numbers
+first). Each list is bounded, and `omitted` counts the rest. Three causes exist:
+
+- `requested_property`: a comment inside the replaced or deleted property, for
+  example on an item of a list that the request replaces;
+- `date_plugin_rewrite`: a date plugin is active. When Frontmatter Date Manager,
+  Update Time or Update time on edit saves its date, Obsidian rewrites the whole
+  frontmatter: comments and blank lines disappear, quotes and lists take Obsidian's
+  format. MCP writes the frontmatter intact, seals the form Obsidian would give it,
+  and accepts either form after the write, apart from the date line. In a CRLF note,
+  Obsidian also writes the lines between the two `---` with LF: `lineEndings: "LF"`
+  announces it. Nothing is lost when the plugin has no date to save;
+- `server_rewrite`: the frontmatter cannot be edited in place (a one-line
+  `{...}` mapping, an explicit tag, a changed anchor used elsewhere). It is
+  written in Obsidian's format, and `frontmatterFormat.normalization.applied` is `true`.
+
+A note without a creation date is dated by the plugin before the plan. If that would
+remove comments, the plan is refused with `date_preparation_would_remove_comments`.
+If it would change the text of a value (`007` read as `7`, `1.50` as `1.5`, a very long
+number rounded), it is refused with `date_preparation_would_change_values`. Nothing
+changes in either case. Add the creation date in Obsidian, in source mode, then plan
+again: the plan names what the date plugin will rewrite. Quotes turn a number into text;
+use them only for a code or a phone number, such as `007` or `0612345678`. Changes to quotes, spacing, list style or order do not block
+the plan: `datePreparation.frontmatterNormalization` lists them.
+
+The Bridge's read-only format capability is mandatory and identity-bound; an absent
+or invalid capability fails closed. Uniform CRLF and an existing UTF-8 BOM are
+preserved. P1 requires Atomic Write Bridge 0.10.1 or later. A BOM-bearing note that
+needs a creation date must be dated in Obsidian before planning. Type declarations are
+warnings only, including untyped and unknown widgets, empty values and mismatches.
 
 The durable projection proof contains only digests, operation names, keys, line
 ending, and authorized ranges. It never contains the next Markdown or values.
@@ -90,7 +115,8 @@ CAS, terminal receipts, status reconciliation, and exact-plan recovery.
 P1 also inherits P0's bounded modified-time settlement. The CAS still protects
 the complete source. After the effect, one configured protected timestamp line
 may settle only inside the durable apply window and only when restoring that
-line makes the observed note byte-identical to the compiled P1 result. This
+line makes the observed note byte-identical to the compiled P1 result, or to the
+form Obsidian gives it, sealed with the plan. This
 covers Frontmatter Date Manager, Update Time, and Update time on edit without
 authorizing any unrelated frontmatter or body drift.
 
@@ -104,7 +130,7 @@ fails closed before CAS rather than disappearing from protection.
 
 Planning has two phases:
 
-1. P1 reads the live note, announces any normalization and compiles the candidate;
+1. P1 reads the live note and compiles the source-preserving candidate;
 2. P0 re-reads the same target and admits the candidate only if both SHA-256 and
    backend binding still equal the compiler snapshot.
 
@@ -213,6 +239,7 @@ All four tools accept `responseMode: compact | detailed` (default compact) and `
 ## Exact representation after FDM
 
 Postflight no longer accepts an alternate representation even for a targeted
-key. Only a strictly qualified modified-date line may differ; restoring that
-line must make every other byte equal to the sealed candidate. The FDM signal
+key, except the one sealed with the plan and announced in `frontmatterChanges`.
+Only a strictly qualified modified-date line may differ; restoring that line must
+make every other byte equal to the sealed candidate or to that announced form. The FDM signal
 does not replace this comparison or authorize another write.

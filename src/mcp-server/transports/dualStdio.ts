@@ -1,3 +1,4 @@
+import { createStdioTransport, followAnswers } from "./stdioStop.js";
 import { installShadowTransport } from "./shadowTransport.js";
 import {
   isJSONRPCRequest,
@@ -9,7 +10,6 @@ import {
 } from "@modelcontextprotocol/server";
 import {
   serveStdio,
-  StdioServerTransport,
   type StdioServerHandle,
 } from "@modelcontextprotocol/server/stdio";
 
@@ -24,7 +24,7 @@ export function serveDualStdio(
   factory: McpServerFactory,
   onerror: (error: Error) => void,
 ): StdioServerHandle {
-  const wire = new StdioServerTransport();
+  const wire = createStdioTransport();
   let era: ProtocolEra | undefined;
   const transport: Transport = {
     start: () => wire.start(),
@@ -63,6 +63,7 @@ export function serveDualStdio(
     }
     transport.onmessage?.(message);
   };
+  followAnswers(wire);
   installShadowTransport(transport);
   return serveStdio(
     (context) => {

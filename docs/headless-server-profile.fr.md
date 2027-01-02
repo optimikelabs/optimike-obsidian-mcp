@@ -44,6 +44,12 @@ requête peuvent utiliser les tables de propriétés JSON du Bridge sur les cham
 de fichier et sur certaines valeurs YAML. Les comparaisons enregistrées
 impliquant des dates ou des liens exigent Desktop.
 
+`props` contient aussi les colonnes de la vue, comme avec Obsidian. Elles sont
+lues pour la page rendue seulement et ne causent jamais de refus : `warnings`
+nomme les colonnes qui ne sont pas rendues (taille et dates du fichier, noms de
+propriété inhabituels) et compte les notes dont l’en-tête ne peut pas être lu
+exactement comme Obsidian le lit.
+
 Dans les filtres enregistrés, les séparateurs reconnus sont l’espace ASCII,
 la tabulation et les sauts de ligne LF et CR. Les autres séparateurs Unicode,
 caractères de format et caractères de contrôle hors des chaînes exigent
@@ -110,7 +116,7 @@ Le palier déclaré lit le filtre global de la Base et celui de la vue active
 dans une grammaire fermée : groupes `and`, `or` et `not` (`not` est vrai quand
 aucun élément ne l'est), `!`, `&&`, `||`, parenthèses, `==`, `!=`, `<`, `<=`,
 `>`, `>=`, `.contains()`, `.startsWith()`, `.endsWith()`, `file.inFolder()`,
-`file.hasProperty()`, `file.name` (avec son extension), `file.basename`,
+`file.hasProperty()`, `file.name` (sans son extension, comme dans Obsidian), `file.basename`,
 `file.path`, `file.folder`, `file.ext`, `link()`, `list()` et propriétés de
 note, nues ou sous la forme `note.<nom>`, noms accentués compris. Les valeurs
 viennent du frontmatter YAML brut. Les liens sont comparés par nom de note :
@@ -580,6 +586,55 @@ symbolique, une jonction Windows, un lien dans un dossier parent et un fichier �
 plusieurs liens physiques sont refusés. Le planificateur Markdown vérifie ce
 reçu avant de sceller chaque nouveau plan.
 
+### Fichiers que le propriétaire garde en lecture seule
+
+`OBSIDIAN_READ_ONLY_FILES` liste des noms de fichiers qu'aucun agent ne peut
+écrire sans Obsidian, quel que soit leur dossier. Le réglage est vide par
+défaut, et rien ne change alors. Il vise les fichiers qui disent aux agents
+comment travailler : un agent qui peut les réécrire change les règles que les
+suivants appliquent.
+
+```dotenv
+OBSIDIAN_READ_ONLY_FILES=AGENTS.md, CLAUDE.md, _INSTRUCTIONS.md, README.md
+```
+
+- Un à huit noms de fichiers Markdown simples (en `.md`, sans dossier), séparés
+  par des virgules. Le format est celui de `MCP_VAULT_INSTRUCTIONS_FILES`, dont
+  les noms (`AGENTS.md` par défaut) sont protégés aussi dès que ce réglage est
+  posé.
+- Le dernier segment du chemin est comparé, sans tenir compte de la casse, de la
+  forme Unicode (NFC, NFD) ni des caractères invisibles. `Mon AGENTS.md` est une
+  note ordinaire.
+- Refusés au plan ou à l'essai à blanc, puis de nouveau à l'application :
+  modifier ou remplacer la note, changer une propriété ou une étiquette, une
+  modification composée, une ligne de Base, créer un tel fichier, déplacer ou
+  renommer depuis ou vers un tel nom, et le supprimer.
+- Un plan scellé avant l'activation du réglage répond `applyAllowed: false`, et
+  son application est refusée sans aucun effet.
+- Le refus est `read_only_file`, avec `nextAction: "stop"` : le propriétaire a
+  protégé le fichier, et réessayer ne sert à rien. La lecture reste permise.
+- `obsidian_runtime_status` contient alors `readOnlyFiles` : les noms, et
+  `active: true`. Quand Obsidian est ouvert (`live`, `hybrid`), le réglage n'est
+  pas appliqué : le statut dit `active: false`, et le serveur écrit
+  `read_only_files_not_applied` sur sa sortie d'erreur au démarrage.
+- Quand le serveur connaît déjà la liste des fichiers du coffre (cache activé et
+  prêt), `namesWithoutFile` donne les noms protégés qu'aucune note connue ne
+  porte. C'est une information, pas une alerte : un nom peut être mal écrit, ou
+  protégé avant que son fichier existe.
+- Une valeur que le serveur ne peut pas lire l'arrête au démarrage
+  (`read_only_files_invalid`), au lieu de ne rien protéger.
+
+Protégez aussi les variantes que vos agents lisent, comme `AGENTS.override.md`
+et `CLAUDE.local.md` : un agent qui ne peut pas modifier `AGENTS.md` pourrait
+sinon en créer une, et les agents suivants l'appliqueraient.
+
+C'est le nom qui est protégé, pas le contenu auquel il mène. Quand un nom protégé
+est un lien symbolique, sa cible peut toujours être écrite sous son propre nom :
+ajoutez aussi ce nom à la liste.
+
+Le réglage couvre les outils de ce serveur. Il n'empêche pas une personne,
+Obsidian, Sync ou un autre programme de modifier ces fichiers.
+
 ### Plans Markdown scellés en option
 
 En mode `headless-filesystem` avec `MCP_WRITE_MODE=guarded`, renseignez
@@ -592,12 +647,15 @@ frontmatter exige les deux familles. Respectez le nom et la casse du chemin sur
 le disque.
 
 Les familles activées exposent le plan et son statut. Le plan enregistre son
-sceau dans un journal privé hors du coffre, avec `applyAllowed: false`, sauf un
-plan de nouvelle note quand la création sans Obsidian est activée (section
-suivante). Les réglages de Frontmatter Date Manager et le fuseau du coffre
-servent à préparer les dates dans le contenu scellé. Pour une nouvelle note ou
-le remplacement d'une note entière, ces valeurs sont un aperçu : l'application
-les fixe de nouveau à son heure (voir
+sceau dans un journal privé hors du coffre, avec `applyAllowed: false`, sauf si
+sa famille est aussi publiée pour l'application : `note-create` (voir
+[Créer des notes](#créer-des-notes-sans-obsidian-laboratoire)), `note-replace`
+(voir [Remplacer une note](#remplacer-une-note-sans-obsidian-laboratoire-linux)),
+`text-patch` et `frontmatter-patch` (voir
+[Modifier une partie d'une note](#modifier-une-partie-dune-note-sans-obsidian-laboratoire-linux)).
+Les réglages de Frontmatter Date Manager et le fuseau du coffre
+servent à préparer les dates dans le contenu scellé. Ces valeurs sont un
+aperçu : l'application les fixe de nouveau à son heure (voir
 [Dates d'une écriture sans Obsidian](#dates-dune-écriture-sans-obsidian)).
 Chaque fichier du coffre reste intact. Un reçu Sync absent, périmé ou en cours bloque tout nouveau plan
 et ne fournit aucune référence. Un reçu de plan existant reste consultable par
@@ -612,8 +670,10 @@ coffre et la version de base d'une proposition de patch préparée hors ligne.
 
 La création et la modification prennent l'heure de l'application, comme
 Obsidian avec Frontmatter Date Manager quand il enregistre ; le plan scelle
-tout le reste. La règle vaut pour `obsidian_note_create_*` et
-`obsidian_note_replace_*` (décrits plus bas) :
+tout le reste. La règle vaut pour `obsidian_note_create_*`,
+`obsidian_note_replace_*`, `obsidian_text_patch_*` et
+`obsidian_frontmatter_patch_*` (décrits plus bas ; un patch suit ce qui est dit
+d'un remplacement) :
 
 - le plan scelle le contenu sans les valeurs des champs de la politique de
   dates : son sceau lie le SHA-256 du contenu scellé, lignes de ces champs
@@ -622,9 +682,15 @@ tout le reste. La règle vaut pour `obsidian_note_create_*` et
 - l'application ne fixe à l'heure du serveur que les champs que la politique
   de dates date à ce moment : pour une création, les deux champs ; pour un
   remplacement, le champ de modification quand le mode d'empreinte et
-  `minSecondsBetweenSaves`, jugés à ce moment, le demandent, et le champ de
-  création seulement si la note n'en a pas (il prend alors la date de naissance
-  du fichier, comme au scellement) ;
+  `minSecondsBetweenSaves`, jugés à ce moment, le demandent ;
+- le serveur n'écrit jamais une date de création qu'il ne connaît pas. Une note
+  existante sans date de création (champ absent ou vide) reste telle quelle, et
+  `dateRewrite.rewrittenFields` ne nomme pas ce champ : sur une copie Sync, la
+  date de naissance du fichier est celle de son téléchargement par Sync, pas
+  celle de la création de la note. Un plan scellé par la 4.1.0 ou une version
+  antérieure qui en ajoute une est refusé avant tout effet
+  (`headless_markdown_seal_dates`) : replanifier la modification avec une
+  nouvelle clé ;
 - toute autre valeur de date reste scellée : un champ que l'application ne
   fixe pas porte exactement l'entrée de la note remplacée, relue à
   l'application et liée par la base du sceau (une création n'en a pas).
@@ -681,7 +747,12 @@ l'application ou d'un status ultérieur (`dateRewrite.appliedAt` présent) :
 
 Les plans scellés avant cette règle n'ont pas de `datesSetAt` et gardent
 l'ancien comportement : leurs dates ont été fixées au scellement et sont
-publiées telles quelles. `node scripts/test-headless-dates-at-apply.mjs`
+publiées telles quelles, sauf s'ils ajoutent une date de création à une note qui
+n'en a pas (refusés, voir plus haut). Un patch de texte ou de frontmatter scellé par la 4.1.0
+ou une version antérieure fait exception : aucun serveur ne pouvait l'appliquer,
+et son statut répond `applyAllowed: false` avec
+`headless_markdown_plan_outdated`. Son apply est refusé, note inchangée :
+replanifier la même modification avec une nouvelle clé. `node scripts/test-headless-dates-at-apply.mjs`
 vérifie cette règle (Linux pour la publication).
 
 ### Créer des notes sans Obsidian (laboratoire)
@@ -1360,10 +1431,61 @@ Après un redémarrage, `obsidian_note_replace_status` peut aussi répondre
 `publication_unverified` sans `keptFile` tant que
 `obsidian_note_replace_recover` n'a pas tourné.
 
+#### Modifier une partie d'une note sans Obsidian (laboratoire, Linux)
+
+Désactivé par défaut. Deux autres familles de
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` publient la modification ciblée d'une
+note existante : un agent n'a plus à renvoyer toute la note pour changer une
+ligne. Chacune se nomme séparément, et aussi dans
+`OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES` :
+
+| Famille | Outils publiés | Modification |
+| --- | --- | --- |
+| `text-patch` | `obsidian_text_patch_apply`, `obsidian_text_patch_recover` | Le corps |
+| `frontmatter-patch` | `obsidian_frontmatter_patch_apply`, `obsidian_frontmatter_patch_recover` | Les propriétés |
+
+Cocher une tâche sans Obsidian se limite à une case ordinaire : voir
+[Cocher une tâche](governed-text-patch-p4.fr.md#cocher-une-tâche).
+
+Un patch de texte qui porte aussi `frontmatterOperations` exige les deux
+familles. Avec une seule, son plan indique `applyAllowed: false` et son apply est
+refusé avec `headless_markdown_plan_forbidden`, sans aucun effet.
+
+Le plan scelle la version suivante complète de la note, et le serveur la publie
+exactement comme un remplacement : tout ce qui précède s'applique, avec les mêmes
+réglages (dossiers autorisés, reçu Sync, journal de sauvegarde, coffre autorisé,
+état du worker), le même échange atomique, les mêmes refus et la même reprise,
+par l'outil `recover` de la famille. Donc :
+
+- une note changée depuis le plan est refusée avant tout effet
+  (`headless_markdown_seal_basis`), même si le changement est ailleurs dans la
+  note : la relire et replanifier ;
+- hors des lignes que le patch nomme et des champs de date que l'application
+  fixe, les octets publiés sont ceux de la note (fins de ligne, accents
+  décomposés, autres propriétés telles qu'écrites, absence de fin de ligne
+  finale) ;
+- un second apply du même plan ne change rien ;
+- les limites d'un remplacement demeurent : Linux seulement, et 2 Mio au plus
+  pour la note avant et après. `MCP_GUARDED_MAX_WRITE_CHARS` (100 000 par défaut)
+  compte la note entière après la modification, pas la taille du patch : une note
+  plus longue est refusée au plan avec `write_content_too_large` ;
+- le rapprochement décrit plus haut pour `obsidian_note_replace_plan` et
+  `obsidian_note_replace_apply` tourne aussi au plan et à l'apply de chaque
+  famille de patch publiée.
+
+Une configuration qui nommait déjà `text-patch` ou `frontmatter-patch` dans
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` ne publiait rien pour elles jusqu'à la
+4.1.0. Elle les publie maintenant, et le serveur refuse de démarrer sans le
+journal de sauvegarde : retirer ces noms pour en rester au plan.
+
+`node scripts/test-headless-targeted-patch-publication.mjs` vérifie ces familles
+sur un coffre synthétique, avec un arrêt à chaque étape de la publication
+(Linux).
+
 #### Autoriser un coffre par son identité
 
 `OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY` nomme le seul coffre où ce serveur
-peut publier des remplacements de notes sans le marqueur de coffre de test. Le
+peut publier des remplacements et des patchs de notes sans le marqueur de coffre de test. Le
 réglage est vide par défaut. Rempli, il décide seul : le marqueur est ignoré. Il
 vit dans la configuration du serveur : rien de ce qui écrit dans le coffre ne
 peut l'accorder, et une copie du coffre ne l'emporte pas.
@@ -1379,8 +1501,8 @@ node --input-type=module -e 'const { realpathSync } = await import("node:fs"); c
 Copier ses 64 caractères dans le réglage. Le serveur n'affiche jamais
 l'identité ni le chemin du coffre au démarrage.
 
-Avec ce réglage et `note-replace` publié, le serveur refuse de démarrer, sauf si
-tout ceci est vrai. Ces contrôles n'écrivent rien dans le coffre :
+Avec ce réglage et `note-replace`, `text-patch` ou `frontmatter-patch` publié, le
+serveur refuse de démarrer, sauf si tout ceci est vrai. Ces contrôles n'écrivent rien dans le coffre :
 
 | Vérifié au démarrage | Motif du refus |
 | --- | --- |
@@ -1419,16 +1541,17 @@ puis comparer. L'état du worker porte le nom de cette même identité : si elle
 change, les opérations interrompues avant ne sont plus retrouvées.
 
 Pour ne plus publier de remplacements, vider ce seul réglage et redémarrer. Les
-outils disparaissent. Garder `note-replace` et les deux listes de dossiers
+outils disparaissent. Garder les noms de familles et les deux listes de dossiers
 jusqu'à un démarrage sans `headless_replace_unsettled`. Cette ligne signifie
 qu'un remplacement a été interrompu juste avant : il n'est ni écrit ni réglé,
 la ligne nomme le fichier gardé à côté de la note, et le journal de sauvegarde
 contient toujours la version d'avant et le remplacement. Remettre le réglage et
 redémarrer le règle sans réécrire la note ; vider ensuite le réglage de nouveau.
-Après un démarrage sans cette ligne, retirer `note-replace` des deux listes de
+Après un démarrage sans cette ligne, retirer ces familles des deux listes de
 familles. Quand il ne reste aucune famille dans les deux listes, aucun démarrage
 ne peut l'afficher. Tant que l'autorisation est retirée, un appel à
-`obsidian_note_replace_apply` ou à `obsidian_note_replace_recover` peut répondre
+`obsidian_note_replace_apply` ou à `obsidian_note_replace_recover` (ou à ceux
+d'une famille de patch) peut répondre
 que l'outil exige Obsidian Desktop : ouvrir Obsidian ne règle pas ce
 remplacement. Rendre l'autorisation et redémarrer le serveur.
 
@@ -1458,7 +1581,7 @@ Le contrat du résultat :
 
 - le corps et toutes les autres propriétés du frontmatter sont ceux de la
   version choisie, à l'octet près ;
-- le champ de création garde sa valeur actuelle, ou il est ajouté si la note
+- le champ de création garde sa valeur actuelle, et reste absent si la note
   actuelle n’en a pas ;
 - le champ de modification prend l'heure du serveur à l'application, si la
   politique de dates date ce changement (corps changé, ou frontmatter changé en
@@ -1918,6 +2041,9 @@ Seulement après le palier `headless-guarded`, passer une copie ou un vault déd
 
 1. Pour move/delete, exiger `expectedHash` ou `expectedMtime`.
 2. Pour tags, limiter le contrat au texte Markdown : `tags` dans le frontmatter YAML, `#tags` inline et index local depuis le cache.
+   Renommer une étiquette dans tout le coffre (`operation: "rename"`) ne marche pas sans Obsidian : l’essai à blanc
+   liste les notes, mais l’application est refusée et n’en change aucune. Ajouter ou retirer l’étiquette note par note,
+   ou la renommer dans Obsidian.
 3. Pour batch frontmatter, garder le dry-run par défaut et n’autoriser que `set`.
 4. Pour Bases, limiter le contrat aux fichiers `.base` YAML et aux propriétés frontmatter des notes.
    `bases_query.filter` accepte les tables de propriétés comme `{"status":"open"}`

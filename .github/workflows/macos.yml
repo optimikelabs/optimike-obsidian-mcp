@@ -1,0 +1,71 @@
+# The only jobs on macOS: the installer, closed folders, search, undo, moves, and how a stdio process starts and stops.
+# Not a required check. Every suite of a part runs even when one before it failed, and any failure fails the part.
+name: macOS
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "src/**"
+      - "scripts/**"
+      - "plugins/**"
+      - "package*.json"
+      - "tsconfig*.json"
+      - ".github/actions/**"
+      - ".github/workflows/macos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macos (${{ matrix.part }})
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [setup-and-closed-folders, undo-and-moves, stdio-and-stop]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: ./.github/actions/npm-ci
+      - id: build
+        run: npm run build
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'setup-and-closed-folders' }}
+        run: npm run test:setup
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'setup-and-closed-folders' }}
+        run: npm run test:denied-folders
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'setup-and-closed-folders' }}
+        run: node --test scripts/test-open-vault-search.mjs
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'undo-and-moves' }}
+        run: node scripts/test-undo-capture.mjs
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'undo-and-moves' }}
+        run: node scripts/test-undo.mjs
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'undo-and-moves' }}
+        run: node scripts/test-undo-random.mjs
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'undo-and-moves' }}
+        run: node scripts/test-note-move-batch.mjs
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'stdio-and-stop' }}
+        run: node --test scripts/test-server-stop.mjs
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'stdio-and-stop' }}
+        run: |
+          failed=0
+          for suite in mcp-2026-stdio mcp-2026-proxy proxy-mutation-failure stdio-proxy-external-roots stdio-proxy-reliability stdio-real-session-recovery tool-profile-stdio-proxy vault-instructions-proxy chatgpt-result-compat; do
+            echo "::group::test-$suite"
+            node "scripts/test-$suite.mjs" || { failed=1; echo "::error::test-$suite failed"; }
+            echo "::endgroup::"
+          done
+          exit $failed

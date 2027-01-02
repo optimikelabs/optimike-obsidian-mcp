@@ -8,6 +8,7 @@ import { fileURLToPath } from "url";
 import { z } from "zod/v3";
 import { STALL_SECONDS } from "../services/upstreamSyncReceipt.js";
 import { parseVaultExcludePatterns } from "../services/vaultExclusions.js";
+import { assertSettingName, configureDeniedFolders, DeniedFoldersSettingError } from "../services/deniedFolders.js";
 import { CREATE_PROTECTIONS } from "../services/operations/headlessCreateProtection.js";
 import { parseVaultInstructionFileNames } from "../services/vaultInstructionsNames.js";
 import { semanticGenerationBudget, SemanticGenerationBudgetError } from "../services/semanticGenerationBudget.js";
@@ -85,6 +86,8 @@ try {
  * Zod schema for validating environment variables.
  * @private
  */
+const blankAsAbsent = (value: unknown) => typeof value === "string" && value.trim() === "" ? undefined : value;
+
 const RuntimeModeSchema = z
   .enum([
     "live",
@@ -215,6 +218,7 @@ const EnvSchema = z
       .default("auto"),
     OBSIDIAN_CACHE_CONCURRENCY: z.coerce.number().int().positive().default(8),
     OBSIDIAN_VAULT_EXCLUDE_PATTERNS: z.string().optional(),
+    OBSIDIAN_DENIED_FOLDERS: z.string().optional(),
     OBSIDIAN_HEADLESS_LINK_INDEX: z.string().optional(),
     OBSIDIAN_HEADLESS_BASES_TARGET: z.string().optional(),
     OBSIDIAN_HEADLESS_BASES_SELECTION: z.string().optional(),
@@ -271,6 +275,19 @@ const EnvSchema = z
         }
       }),
     MCP_VAULT_INSTRUCTIONS_JOURNAL_PATH: z.string().optional(),
+    OBSIDIAN_READ_ONLY_FILES: z
+      .string()
+      .default("")
+      .superRefine((raw, ctx) => {
+        // "A.md; B.md" or "A.md B.md" would read as one name, and protect neither file.
+        if (raw.trim() && (parseVaultInstructionFileNames(raw) === undefined || /\.md[^\S\r\n]*[^\s,.]/iu.test(raw))) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message:
+              "OBSIDIAN_READ_ONLY_FILES must list 1 to 8 plain Markdown file names (ending in .md, without a folder) separated by commas, or be empty.",
+          });
+        }
+      }),
     MCP_ASSET_FOLDER: z.string().min(1).max(800).optional(),
     MCP_ASSET_IMPORT_ENABLED: z.enum(["true", "false"]).default("false").transform(v => v === "true"),
     MCP_ASSET_CHATGPT_FILE_INGRESS_ENABLED: z
@@ -318,6 +335,10 @@ const EnvSchema = z
       .max(300_000)
       .default(30_000),
     MCP_OBSIDIAN_PLANNED_RETENTION_DAYS: z.coerce.number().int().min(0).max(3650).default(30),
+    // Previous texts kept for undo, outside the vault. 0 keeps none and erases those already kept: a setting left
+    // empty must not mean 0.
+    MCP_OBSIDIAN_UNDO_RETENTION_DAYS: z.preprocess(blankAsAbsent, z.coerce.number().int().min(0).max(3650).default(30)),
+    MCP_OBSIDIAN_UNDO_MAX_MB: z.preprocess(blankAsAbsent, z.coerce.number().int().min(1).max(100_000).default(200)),
     MCP_OBSIDIAN_NOTE_REPLACE_PROFILE_ID: z
       .string()
       .regex(
@@ -422,7 +443,7 @@ const EnvSchema = z
   .superRefine((env, ctx) => {
     // Without a directory the replacement tools would silently be absent: an authorized vault must name them.
     if (env.OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY && env.OBSIDIAN_RUNTIME_MODE === "headless-filesystem"
-      && env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES?.split(",").some(family => family.trim() === "note-replace")
+      && env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES?.split(",").some(family => ["note-replace", "text-patch", "frontmatter-patch"].includes(family.trim()))
       && (!env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES.some(Boolean)
         || !env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS?.split(",").some(entry => entry.trim()))) {
       ctx.addIssue({
@@ -632,6 +653,8 @@ if (!parsedEnv.success) {
       console.error("semantic_budget_invalid: " + issue.message);
     if (issue.path[0] === "OBSIDIAN_HEADLESS_REPLACE_VAULT_IDENTITY")
       console.error((issue.path[1] === "directories" ? "headless_replace_directories_unset: " : "headless_replace_vault_identity_invalid: ") + issue.message);
+    if (issue.path[0] === "OBSIDIAN_READ_ONLY_FILES")
+      console.error("read_only_files_invalid: " + issue.message);
     if (issue.path[0] === "OBSIDIAN_HEADLESS_SEARCH_IDLE_SECONDS")
       console.error("headless_search_idle_invalid: " + issue.message);
     if (issue.path[0] === "OAUTH_RESOURCE_URL")
@@ -665,6 +688,21 @@ if (!parsedEnv.success) {
 }
 
 const env = parsedEnv.data;
+
+/** A folder the owner meant to close must never stay open because of a typo. */
+function readDeniedFolders() {
+  try {
+    assertSettingName(Object.keys(process.env));
+    const denied = configureDeniedFolders(env.OBSIDIAN_DENIED_FOLDERS, env.OBSIDIAN_VAULT);
+    if (env.MCP_ASSET_IMPORT_ENABLED && denied.denies(env.MCP_ASSET_FOLDER ?? "", true))
+      throw new DeniedFoldersSettingError("OBSIDIAN_DENIED_FOLDERS: MCP_ASSET_FOLDER is inside a denied folder. Choose another folder for imported files.");
+    return denied;
+  } catch (error) {
+    console.error("denied_folders_invalid: " + (error instanceof DeniedFoldersSettingError ? error.guidance : "OBSIDIAN_DENIED_FOLDERS could not be checked against the vault."));
+    throw new Error("Invalid environment configuration.");
+  }
+}
+const deniedFolders = readDeniedFolders();
 
 const noteReplaceProfileId =
   env.MCP_OBSIDIAN_NOTE_REPLACE_PROFILE_ID ||
@@ -820,9 +858,10 @@ export const config = {
   obsidianHeadlessReadProvenance: env.OBSIDIAN_RUNTIME_MODE.startsWith("headless-") &&
     env.OBSIDIAN_HEADLESS_READ_PROVENANCE === "true",
   obsidianCacheConcurrency: env.OBSIDIAN_CACHE_CONCURRENCY,
-  obsidianVaultExcludePatterns: parseVaultExcludePatterns(
-    env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS,
-  ),
+  obsidianVaultExcludePatterns: [
+    ...parseVaultExcludePatterns(env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS),
+    ...deniedFolders.excludePatterns,
+  ],
   obsidianSharedCacheDbPath:
     env.OBSIDIAN_SHARED_CACHE_DB_PATH ||
     path.join(
@@ -848,6 +887,13 @@ export const config = {
   vaultInstructionsFiles: parseVaultInstructionFileNames(
     env.MCP_VAULT_INSTRUCTIONS_FILES,
   )!,
+  // The names this server already treats as rules are protected with the listed ones: never one without the other.
+  readOnlyFiles: env.OBSIDIAN_READ_ONLY_FILES.trim()
+    ? [...new Set([
+        ...parseVaultInstructionFileNames(env.OBSIDIAN_READ_ONLY_FILES)!,
+        ...parseVaultInstructionFileNames(env.MCP_VAULT_INSTRUCTIONS_FILES)!,
+      ])]
+    : [],
   vaultInstructionsJournalPath:
     env.MCP_VAULT_INSTRUCTIONS_JOURNAL_PATH ||
     path.join(
@@ -889,6 +935,8 @@ export const config = {
   obsidianNoteReplaceExecutionLeaseMs:
     env.MCP_OBSIDIAN_NOTE_REPLACE_EXECUTION_LEASE_MS,
   obsidianPlannedRetentionMs: env.MCP_OBSIDIAN_PLANNED_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+  obsidianUndoRetentionDays: env.MCP_OBSIDIAN_UNDO_RETENTION_DAYS,
+  obsidianUndoMaxBytes: env.MCP_OBSIDIAN_UNDO_MAX_MB * 1024 * 1024,
   obsidianBaseFormulaJournalPath:
     env.MCP_OBSIDIAN_BASE_FORMULA_JOURNAL_PATH ||
     path.join(

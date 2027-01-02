@@ -36,10 +36,12 @@ const { registerGovernedTextPatchTools } = await import(
   async () =>
     import("../dist/mcp-server/tools/governedTextPatchTools/registration.js"),
 );
+const { CONTENT_CHANGED, undoCaptureRefusal } = await import("../dist/services/operations/undoRecorder.js");
 const { GovernedTextPatchRuntime } = await import(
   "../src/services/textPatchProjectionRuntime.ts"
 ).catch(async () => import("../dist/services/textPatchProjectionRuntime.js"));
 const { inspectNativeFrontmatter, frontmatterEnvelope } = await import("../dist/services/obsidianFrontmatterFormat.js");
+const { requestTaskToggle } = await import("../dist/services/taskToggleBackend.js");
 const { nativeFrontmatterPatchKeys } = await import("../dist/services/frontmatterPatchCompiler.js");
 
 const FIXTURE_PATH = "Fixture/Governed Text Patch.md";
@@ -76,6 +78,11 @@ class FakeGovernedNoteReplaceRuntime {
     this.reset();
   }
 
+  // With Obsidian, every family applies.
+  applies() {
+    return true;
+  }
+
   reset(content = INITIAL) {
     this.content = content;
     this.cachedContent = content;
@@ -104,6 +111,15 @@ class FakeGovernedNoteReplaceRuntime {
       sha256: sha256(this.content),
       bindingFingerprint: this.bindingFingerprint,
     };
+  }
+
+  // What the vault answers: this suite proves the way through MCP; the Bridge and native runs prove the click.
+  async toggleTask(target, { line, done }, bindingFingerprint) {
+    assert.equal(target, FIXTURE_PATH);
+    return requestTaskToggle({
+      status: async () => ({ taskToggle: this.taskToggle }),
+      toggleTask: async () => ({ contractVersion: 1, bindingFingerprint: this.bindingFingerprint, ...this.taskAnswer?.(line, done) }),
+    }, { path: target, line, done, bindingFingerprint });
   }
 
   async inspectFrontmatter(content, binding) {
@@ -292,6 +308,7 @@ class FakeGovernedNoteReplaceRuntime {
         bindingFingerprint: plan.bindingFingerprint,
       },
       target: { kind: "vault-markdown-note", logicalRef: plan.path },
+      ...undoCaptureRefusal({ status: plan.status, failure: CONTENT_CHANGED }),
       beforeProof: { kind: "sha256", digest: plan.beforeSha256 },
       ...(plan.status === "committed"
         ? { afterProof: { kind: "sha256", digest: plan.afterSha256 } }
@@ -378,7 +395,14 @@ function assertPublicError(payload, code, label) {
   );
 }
 
-const { TEXT_PATCH_REFUSAL_MESSAGES } = await import("../dist/services/textPatchRefusals.js");
+const { TEXT_PATCH_REFUSAL_CODES, TEXT_PATCH_REFUSAL_MESSAGES, textPatchRefusalWithoutTools } = await import("../dist/services/textPatchRefusals.js");
+const { mentionsHiddenTool } = await import("../dist/mcp-server/toolExposureGuidance.js");
+// No refusal sends the AI to a tool it does not have, whatever its profile.
+for (const code of TEXT_PATCH_REFUSAL_CODES) {
+  assert.equal(textPatchRefusalWithoutTools(code, () => true), undefined, `${code} keeps its usual text`);
+  const message = textPatchRefusalWithoutTools(code, () => false)?.message ?? TEXT_PATCH_REFUSAL_MESSAGES[code];
+  assert.equal(mentionsHiddenTool(message, new Set()), false, `${code} names a tool that is not listed`);
+}
 // A compiler refusal names its closed reason and the matching action (06/11/2026:
 // a replace_literal on a task line came back as a bare "could not be validated").
 function assertTextPatchRefusal(payload, reasonCode, label) {
@@ -477,20 +501,28 @@ try {
   fake.reset(`---\n${PROTECTED}\nstatut: 'actif' # ancien\ntags: [un, deux]\n---\nneedle\n`);
   const legacy = await call(first, "obsidian_text_patch_plan", { path: FIXTURE_PATH,
     operations: [{ op: "replace_literal", search: "needle", replacement: "nouveau" }], idempotencyKey: "legacy-normalization" });
-  assert.equal(legacy.payload.frontmatterFormat.normalization.applied, true);
+  assert.equal(legacy.payload.frontmatterFormat.normalization.applied, false);
   assert.equal(fake.casRequests, 0);
   const legacyResult = await call(first, "obsidian_text_patch_apply", { planRef: legacy.payload.planRef, idempotencyKey: "legacy-normalization" });
   assert.equal(legacyResult.payload.outcome, "committed");
-  assert.equal(fake.content, `---\n${PROTECTED}\nstatut: actif\ntags:\n  - un\n  - deux\n---\nnouveau\n`);
-  assert.equal((await call(first, "obsidian_text_patch_status", { planRef: legacy.payload.planRef, responseMode: "compact" })).payload.frontmatterFormat.normalization.applied, true);
+  assert.equal(fake.content, `---\n${PROTECTED}\nstatut: 'actif' # ancien\ntags: [un, deux]\n---\nnouveau\n`);
+  assert.equal((await call(first, "obsidian_text_patch_status", { planRef: legacy.payload.planRef, responseMode: "compact" })).payload.frontmatterFormat.normalization.applied, false);
 
   fake.reset(`---\r\n${PROTECTED}\r\nstatut: 'actif'\r\n---\r\nneedle\r\n`);
   const crlf = await call(first, "obsidian_text_patch_plan", { path: FIXTURE_PATH,
     operations: [{ op: "replace_literal", search: "needle", replacement: "été" }],
     frontmatterOperations: [{ op: "set", key: "tags", value: ["un", "deux"] }], idempotencyKey: "crlf-native" });
-  assert.equal(crlf.payload.frontmatterFormat.normalization.applied, true);
+  assert.equal(crlf.payload.frontmatterFormat.normalization.applied, false);
   assert.equal((await call(first, "obsidian_text_patch_apply", { planRef: crlf.payload.planRef, idempotencyKey: "crlf-native" })).payload.outcome, "committed");
-  assert.equal(fake.content, `---\r\n${PROTECTED}\r\nstatut: actif\r\ntags:\r\n  - un\r\n  - deux\r\n---\r\nété\r\n`);
+  assert.equal(fake.content, `---\r\n${PROTECTED}\r\nstatut: 'actif'\r\ntags:\r\n  - un\r\n  - deux\r\n---\r\nété\r\n`);
+
+  // Lines sent with plain line feeds are found in a CRLF note, and none is written alone.
+  fake.reset(`---\r\n${PROTECTED}\r\n---\r\nneedle\r\nnext\r\nlast\r\n`);
+  const lines = await call(first, "obsidian_text_patch_plan", { path: FIXTURE_PATH,
+    operations: [{ op: "replace_literal", search: "needle\nnext", replacement: "one\ntwo" }], idempotencyKey: "crlf-lines" });
+  assert.equal(lines.payload.phase, "planned", JSON.stringify(lines.payload));
+  assert.equal((await call(first, "obsidian_text_patch_apply", { planRef: lines.payload.planRef, idempotencyKey: "crlf-lines" })).payload.outcome, "committed");
+  assert.equal(fake.content, `---\r\n${PROTECTED}\r\n---\r\none\r\ntwo\r\nlast\r\n`);
 
   fake.reset();
   const operations = [
@@ -675,6 +707,49 @@ try {
     }[label], label);
     assert.equal(fake.casRequests, 0, `${label} fails before CAS`);
   }
+  // Tick a task: the plan shows the lines, and nothing else returns them.
+  const TASK = "Water plants 🔁 every day";
+  fake.reset(body(`- [ ] ${TASK}`));
+  fake.taskToggle = { contractVersion: 1, supported: true };
+  fake.taskAnswer = (line) => ({ lines: ["- [ ] next", line.replace("[ ]", "[x]")] });
+  const taskArgs = { path: FIXTURE_PATH, operations: [{ op: "complete_task", text: "Water plants" }], idempotencyKey: "tick-task" };
+  const shown = [{ operationIndex: 0, line: 5, before: `- [ ] ${TASK}`, after: ["- [ ] next", `- [x] ${TASK}`] }];
+  for (const responseMode of ["compact", "detailed"]) {
+    const planned = await call(first, "obsidian_text_patch_plan", { ...taskArgs, responseMode });
+    assert.deepEqual(planned.payload.taskChanges, shown, `the ${responseMode} plan shows the task lines`);
+    taskArgs.planRef = planned.payload.planRef;
+  }
+  assert.equal(fake.content, body(`- [ ] ${TASK}`), "planning writes nothing");
+  const taskRef = { planRef: taskArgs.planRef, idempotencyKey: taskArgs.idempotencyKey };
+  delete taskArgs.planRef;
+  const appliedTask = await call(first, "obsidian_text_patch_apply", taskRef);
+  assert.equal(fake.content, body(`- [ ] next\n- [x] ${TASK}`));
+  const taskStatus = await call(first, "obsidian_text_patch_status", { planRef: taskRef.planRef });
+  assert.equal(taskStatus.payload.outcome, "committed");
+  for (const { payload } of [appliedTask, taskStatus]) assert.doesNotMatch(JSON.stringify(payload), /Water plants/u);
+
+  // Each refusal says what to do. A choice between twins needs their place, not their text.
+  let refusals = 0;
+  const refuseTask = async (content, operation, reasonCode) => {
+    fake.reset(content);
+    const { payload } = await call(first, "obsidian_text_patch_plan",
+      { path: FIXTURE_PATH, operations: [{ op: "complete_task", ...operation }], idempotencyKey: `tick-refused-${refusals += 1}` }, true);
+    assertTextPatchRefusal(payload, reasonCode, reasonCode);
+    assert.equal(fake.plans.size, 0, `${reasonCode} seals no plan`);
+    return payload.error.details;
+  };
+  const twins = await refuseTask(body("- [ ] Same\n## Later\n- [ ] Same"), { text: "Same" }, "task_ambiguous");
+  assert.deepEqual(twins.taskCandidates, [{ line: 5, heading: null, ticked: false }, { line: 7, heading: "Later", ticked: false }]);
+  assert.equal(twins.taskCandidateCount, 2);
+  await refuseTask(body("- [ ] Ship {{operonId:: 01ABC}}"), { text: "Ship" }, "operon_task_refused");
+  for (const refusal of ["tasks_plugin_required", "task_already_in_state", "task_requires_obsidian"]) {
+    fake.taskAnswer = () => ({ refusal });
+    await refuseTask(body(`- [ ] ${TASK}`), { text: TASK }, refusal);
+  }
+  fake.taskToggle = undefined; // a Bridge that came before this route
+  await refuseTask(body(`- [ ] ${TASK}`), { text: TASK }, "task_toggle_bridge_upgrade_required");
+
+  fake.reset(INITIAL);
   const runtimeForCompilerBoundary = new GovernedTextPatchRuntime(fake);
   await assert.rejects(
     runtimeForCompilerBoundary.plan({
@@ -740,6 +815,7 @@ try {
     idempotencyKey: "stale",
   });
   assert.equal(stale.payload.outcome, "conflict");
+  assert.equal(stale.payload.refusal?.reasonCode, "content_changed_since_plan");
   assert.equal(fake.successfulWrites, 0);
 
   fake.reset();
@@ -950,6 +1026,7 @@ try {
   const concurrentCombinedContent = fake.content;
   const staleResult = await call(first, "obsidian_text_patch_apply", { planRef: staleCombined.payload.planRef, idempotencyKey: "combined-stale", responseMode: "compact" });
   assert.equal(staleResult.payload.outcome, "conflict");
+  assert.match(staleResult.payload.refusal?.message ?? "", /new preview with a new idempotencyKey/u, "the compact answer guides too");
   assert.equal(fake.content, concurrentCombinedContent);
   assert.equal(fake.successfulWrites, 0);
   // Opt-in apply confirmation (MCP_APPLY_CONFIRMATION=elicit, dual only).
@@ -1082,7 +1159,7 @@ try {
       "sealed text leaked in MCP response",
     );
   console.log(
-    "PASS: MCP quartet registration, guarded character-limit units, projection proof, no-write planning, exact replay/conflict fencing, body-only rejection, stale and concurrent CAS, lost-response status, exact recovery, empty-body literal replacement, cache authority, opt-in apply confirmation (legacy/no-capability unchanged, decline/cancel/stale write nothing, accept writes once), and redaction.",
+    "PASS: MCP quartet registration, guarded character-limit units, projection proof, no-write planning, exact replay/conflict fencing, body-only rejection, task lines shown by the plan only, stale and concurrent CAS, lost-response status, exact recovery, empty-body literal replacement, cache authority, opt-in apply confirmation (legacy/no-capability unchanged, decline/cancel/stale write nothing, accept writes once), and redaction.",
   );
 } finally {
   await second.close();

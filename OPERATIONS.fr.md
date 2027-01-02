@@ -77,10 +77,12 @@ Variables de réglage utiles :
 - `OBSIDIAN_CACHE_SOURCE=auto|filesystem|rest`
 - `OBSIDIAN_CACHE_CONCURRENCY`
 - `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`
+- `OBSIDIAN_DENIED_FOLDERS` ([interdire des dossiers à l’IA](docs/denied-folders.fr.md))
 - `MCP_WRITE_MODE=readonly|guarded|full`
 - `MCP_GUARDED_MAX_WRITE_CHARS`
 - `MCP_GUARDED_MAX_BATCH_OPERATIONS`
 - `MCP_VAULT_INSTRUCTIONS=off|advise|enforce`, `MCP_VAULT_INSTRUCTIONS_MIN`, `MCP_VAULT_INSTRUCTIONS_FILES` ([instructions d’agent du coffre](docs/vault-instructions.fr.md))
+- `OBSIDIAN_READ_ONLY_FILES` : noms de fichiers qu’aucun agent ne peut écrire sans Obsidian ([fichiers en lecture seule](docs/headless-server-profile.fr.md#fichiers-que-le-propriétaire-garde-en-lecture-seule))
 - `OBSIDIAN_STARTUP_BLOCKING=false` pour un démarrage non bloquant plus confortable
 
 Le comportement d’écriture par défaut est `MCP_WRITE_MODE=full`. Les hôtes qui veulent une posture publique plus stricte peuvent définir explicitement `MCP_WRITE_MODE=guarded` ou `MCP_WRITE_MODE=readonly` ; l’agent n’a pas à choisir un mode à chaque écriture.
@@ -102,7 +104,7 @@ OBSIDIAN_VAULT_EXCLUDE_PATTERNS="tmp/**,**/tmp/**,Efforts/Archives/**"
 npm run check:vault-exclusions -- --vault=/chemin/vers/vault
 ```
 
-Cette politique protège le cache Optimike, la recherche, Tasks et le fallback local Bases. Elle n’empêche pas Obsidian Headless/Sync de télécharger les fichiers. Pour un serveur durable, commencer par un vault copié en pull-only, puis nettoyer le contenu côté Sync ou utiliser un profil/vault serveur spécifique avant toute validation d’écriture guarded.
+Cette politique protège le cache Optimike, la recherche, Tasks et le fallback local Bases. Ce n’est pas un réglage de confidentialité : avec Obsidian ouvert, une note exclue est toujours trouvée, lue et modifiée. Pour fermer un dossier, utiliser [`OBSIDIAN_DENIED_FOLDERS`](docs/denied-folders.fr.md). Elle n’empêche pas Obsidian Headless/Sync de télécharger les fichiers. Pour un serveur durable, commencer par un vault copié en pull-only, puis nettoyer le contenu côté Sync ou utiliser un profil/vault serveur spécifique avant toute validation d’écriture guarded.
 
 ## Modes runtime
 
@@ -157,7 +159,7 @@ Avant chaque passe, le producteur refuse de lancer Sync quand le coffre pourrait
 
 - `vault_root_changed` : le dossier du coffre n’est pas celui de la dernière passe réussie à ce chemin (autre dossier, dossier recréé, autre montage ou montage absent). Le reçu conserve cette identité de dossier (périphérique, inode et date de création) d’un reçu à l’autre. Sur un système de fichiers qui ne fournit pas de date de création, l’identité retombe sur le périphérique et l’inode.
 - `vault_missing_synced_files` : au moins la moitié d’un échantillon des notes que l’état de `ob` répertorie sur le serveur manque dans le dossier du coffre. Le producteur lit `server_files` dans `state.db` en lecture seule, tire au hasard jusqu’à 64 entrées parmi les notes que `ob` garde sur disque (`.md`, `.canvas`, `.base`, non supprimées, hors dossiers en `.` et dossiers exclus de Sync), et vérifie chaque chemin. Ce refus couvre un coffre vidé et un coffre vidé au-delà du seuil, même si le reçu a été perdu. Un volume recréé dont la racine ne contient que des sous-montages comme `Agents/` n’est couvert que tant que moins de la moitié des notes répertoriées vivent dans ces sous-montages : sinon, avec le reçu perdu, l’échantillon les trouve et la passe part (avec le reçu conservé, `vault_root_changed` la refuse). Chaque passe coûte une requête SQLite en lecture seule et au plus 64 appels `lstat`.
-- `sync_state_unknown` : l’état de `ob` est illisible, un chemin répertorié ne peut pas être vérifié, ou le coffre n’a aucune entrée visible et la configuration de `ob` n’est pas là où la version 0.0.14 la range (`~/.obsidian-headless/sync/<vaultId>/config.json`, ou `$XDG_CONFIG_HOME/obsidian-headless/sync/<vaultId>/` sous Linux, avec l’environnement que le producteur transmet à `ob`). `vault_unreadable` : la lecture du dossier du coffre a échoué (`EACCES`, `EPERM`, `EIO`).
+- `sync_state_unknown` : l’état de `ob` est illisible, un chemin répertorié ne peut pas être vérifié, ou le coffre n’a aucune entrée visible et la configuration de `ob` n’est pas là où la version 0.0.14 la range (`~/.obsidian-headless/sync/<vaultId>/config.json`, ou `$XDG_CONFIG_HOME/obsidian-headless/sync/<vaultId>/` sous Linux, avec l’environnement que le producteur transmet à `ob`). `vault_unreadable` : la lecture du dossier du coffre a échoué (`EACCES`, `EPERM`, `EIO`). Pour les deux, le journal du producteur donne entre parenthèses le code de l’erreur qui a causé le refus, sans aucun chemin ; rien entre parenthèses veut dire que la configuration de `ob` est introuvable. La passe suivante revérifie tout : une erreur passagère disparaît d’elle-même.
 
 La garde s’applique aussi en mode `pull-only` : `ob` n’y supprime rien à distance, mais un reçu `ok` se porterait garant du mauvais dossier. La première mise en route reste possible : sans `state.db`, ou avec un `state.db` qui ne répertorie aucune note sur le serveur, la passe part même sur un coffre vide.
 
@@ -327,10 +329,23 @@ Les commandes complètes, états d’échec et gates de release vivent dans
 [Bundle des Bridges, mise à niveau et rollback](docs/bridge-packaging.fr.md).
 
 Mettre à niveau ensemble le MCP et le bundle des Bridges de la même release. Le
-bundle actuel livre Atomic Write Bridge 0.11.2, Operon Bridge 0.9.10 et Bases
-Bridge 1.3.4. Le serveur accepte encore Atomic Write Bridge 0.10.1 et Bases
-Bridge 1.3.2, avec deux différences :
+bundle actuel livre Atomic Write Bridge 0.12.0, Operon Bridge 0.9.11 et Bases
+Bridge 1.3.5. Le serveur accepte encore Atomic Write Bridge 0.10.1 et Bases
+Bridge 1.3.2, avec ces différences :
 
+- Avant Atomic Write Bridge 0.12.0 :
+  - une note supprimée ne peut pas être rendue : l’aperçu refuse avec
+    `undo_bridge_update_required`. Modifications, créations et déplacements
+    s’annulent ; après un déplacement, certaines notes citantes peuvent garder
+    les liens tels qu’Obsidian les a réparés, et sont listées dans
+    `linksRepairedOnly` ;
+  - un déplacement ne crée pas les dossiers absents (`move_destination_not_free`),
+    et une note posée dans un Canvas est refusée (`move_citing_file_unsupported`).
+    Les deux réponses disent que le Bridge est peut-être trop ancien ;
+  - avec Frontmatter Date Manager, modifier une note sans date de création
+    qu’Obsidian Sync vient d’apporter depuis moins d’une minute échoue encore
+    au bout de 55 secondes, au lieu d’un refus en quelques secondes
+    (`date_preparation_sync_arriving`).
 - Atomic Write Bridge 0.10.1 ne peut pas prouver la racine du coffre. Avec
   `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`, le serveur journalise
   `Vault instructions local binding failed (proof_rejected).` et lit les
@@ -842,15 +857,15 @@ Rien ne surveille le backend après son démarrage, et un backend lancé par un 
 4. Après accord du propriétaire : même commande avec `--apply`. Les refus ne
    sont jamais relancés automatiquement ; `closure_effect_settling` et les autres
    raisons réessayables peuvent être relancés plus tard.
-5. Une note `date_preparation_unverified` se libère avec
-   `obsidian_operation_close` et `datePreparationPaths` ; repli hors ligne :
+5. Une note `date_preparation_unverified` se libère au prochain plan de texte ou
+   de propriétés après une minute de calme, ou avec `obsidian_operation_close` et `datePreparationPaths` ; repli hors ligne :
    `scripts/release-date-preparation-lock.mjs`, Obsidian et backend arrêtés.
    Voir [Clôture administrative](docs/administrative-closure.fr.md).
 6. `date_preparation_unverified` nomme le contrôle en échec dans
    `preparationCheck` (liste fermée, sans chemin ni valeur), aussi journalisé
    en avertissement. Les notes verrouillées avant le Bridge 0.9.2 parce que FDM
    y avait écrit leur vraie date de création, antérieure, restent verrouillées
-   après la mise à jour : suivre
+   jusqu'à ce prochain plan ; pour les vérifier d'abord, suivre
    [Notes verrouillées par une préparation des dates](docs/administrative-closure.fr.md#notes-verrouillées-par-une-préparation-des-dates).
 
 ### Tools MCP runtime

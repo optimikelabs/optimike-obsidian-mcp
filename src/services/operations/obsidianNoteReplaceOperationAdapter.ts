@@ -2,8 +2,9 @@ import { z } from "zod/v3";
 import { DatePreparationStatusSchema } from "../datePreparationProvenance.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { receiptDateRewrite } from "./filesystemDatePolicy.js";
-import { applyHeadlessNoteReplace, headlessNoteReplaceRefusal, reconcileHeadlessNoteReplace, recoverHeadlessNoteReplace } from "./headlessNoteReplaceApply.js";
-import { headlessMarkdownPublishable } from "./headlessMarkdownPlanPolicy.js";
+import { applyHeadlessNoteReplace, headlessNoteReplaceRefusal, headlessSealedDatesRefusal, reconcileHeadlessNoteReplace, recoverHeadlessNoteReplace } from "./headlessNoteReplaceApply.js";
+import { isReadOnlyFile } from "../readOnlyFiles.js";
+import { headlessMarkdownPublishable, headlessPatchOutdated, isHeadlessReplacement } from "./headlessMarkdownPlanPolicy.js";
 import { createHash } from "node:crypto";
 import type {
   AtomicWriteCasRequest,
@@ -17,6 +18,7 @@ import type {
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { assertVisibleVaultWritePath } from "../hiddenVaultPath.js";
 import { NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED, supportedAtomicBridgeVersion } from "../atomicBridgeVersion.js";
+import { writeSwitchRefusal } from "../writeSwitchRefusals.js";
 import {
   OPERATION_RUNTIME_CONTRACT_VERSION,
   operationDigest,
@@ -32,11 +34,13 @@ import {
   type ObsidianNoteReplacePlan,
   type ObsidianNoteReplaceProjection,
 } from "./obsidianNoteReplaceJournal.js";
+import { CONTENT_CHANGED, undoCaptureFailure, undoCaptureRefusal } from "./undoRecorder.js";
 import {
   resolveModifiedTimeSettlement,
   type ModifiedTimeSettlementEvidence,
   type ModifiedTimeSettlementPolicy,
 } from "./modifiedTimeSettlement.js";
+import { frontmatterEnvelope, frontmatterLoss, inspectNativeFrontmatter, pluginWrittenForms } from "../obsidianFrontmatterFormat.js";
 
 const SHA256 = /^[a-f0-9]{64}$/u;
 const DatePluginIdSchema = z.enum([
@@ -63,6 +67,8 @@ export type AtomicResourceProfile = {
   backendKind: string;
   requiredExtension: string;
   targetLabel: string;
+  /** Public reason when the Bridge setting that allows these writes is off. */
+  writesDisabledReason: "note_writes_disabled" | "canvas_writes_disabled" | "base_writes_disabled";
 };
 
 const NOTE_PROFILE: AtomicResourceProfile = {
@@ -74,6 +80,7 @@ const NOTE_PROFILE: AtomicResourceProfile = {
   backendKind: "obsidian-vault-process",
   requiredExtension: ".md",
   targetLabel: "Markdown note",
+  writesDisabledReason: "note_writes_disabled",
 };
 
 const StatusSchema = z
@@ -231,6 +238,8 @@ export interface AtomicWriteBackend {
   status(): Promise<AtomicWriteStatusResponse<"obsidian-vault-process" | "headless-filesystem">>;
   read(payload: AtomicWriteReadRequest): Promise<AtomicWriteReadResponse>;
   inspectFrontmatterFormat?(yaml: string): Promise<unknown>;
+  /** The lines that replace one task line, or a refusal. Never writes. */
+  toggleTask?(payload: { path: string; line: string; done: boolean; bindingFingerprint: string }): Promise<unknown>;
   prepareDate?(payload: { contractVersion: 1; path: string; expectedSha256: string; bindingFingerprint: string;
     fence?: { contractVersion: 1; epoch: string; attemptId: string } }): Promise<AtomicWriteReadResponse>;
   resolveEffectFence?(payload: EffectFenceResolveRequest): Promise<EffectFenceResolveResponse>;
@@ -243,6 +252,7 @@ export type ObsidianNoteReplacePlanInput = {
   idempotencyKey: string;
   datePreparation?: OperationReceipt["datePreparation"];
   frontmatterFormat?: OperationReceipt["frontmatterFormat"];
+  frontmatterChanges?: OperationReceipt["frontmatterChanges"];
   expectedBeforeSha256?: string;
   expectedBindingFingerprint?: string;
   idempotencyIdentity?: string;
@@ -465,6 +475,7 @@ function hasBoundedSettlementObservationDelays(
   );
 }
 
+const TARGET_CHANGED = "The atomic-write backend instance or logical target changed.";
 /** The Bridge that answered an unattended observation serves another vault: that says nothing about this row. */
 class ForeignTargetError extends Error {}
 
@@ -516,6 +527,7 @@ function planDigest(
   return operationDigest({
     ...(plan.datePreparation ? { datePreparation: plan.datePreparation } : {}),
     ...(plan.frontmatterFormat ? { frontmatterFormat: plan.frontmatterFormat } : {}),
+    ...(plan.frontmatterChanges ? { frontmatterChanges: plan.frontmatterChanges } : {}),
     ...(plan.headlessMarkdown ? { headlessMarkdown: plan.headlessMarkdown } : {}),
     contractVersion: OPERATION_RUNTIME_CONTRACT_VERSION,
     operationKind: profile.operationKind,
@@ -537,6 +549,18 @@ function planDigest(
 }
 
 export type SettlementCompletionMode = "deferred" | "verified";
+
+/** Epochs seen for operations whose completion is still awaited. */
+const observedCompletionEpochs = new Map<string, string>();
+const CURRENT_COMPLETION_ADD_ON = 3;
+/** The add-on for Frontmatter Date Manager writes its version in its epoch, a version 8 UUID. A random UUID comes from an earlier one. */
+function completionAddOnNotice(plan: ObsidianNoteReplacePlan): Pick<OperationReceipt["postflight"], "completionAddOn"> {
+  const proved = plan.effectProof?.kind === "fdm-completion-v1" ? plan.effectProof.details?.epoch : undefined;
+  const epoch = typeof proved === "string" ? proved : observedCompletionEpochs.get(plan.operationId);
+  if (!epoch || (epoch[14] === "8" && Number.parseInt(epoch.slice(15, 18), 16) >= CURRENT_COMPLETION_ADD_ON)) return {};
+  return { completionAddOn: { state: "outdated",
+    message: "Le module de fin de traitement installé dans Frontmatter Date Manager est ancien : une modification de propriété seule peut rester en attente cinq minutes. Demandez au propriétaire du coffre de le remplacer : node scripts/install-fdm-completion.mjs install (docs/fdm-completion.md)." } };
+}
 
 function receipt(
   profile: AtomicResourceProfile,
@@ -571,6 +595,7 @@ function receipt(
     planDigest: digest,
     ...(plan.datePreparation ? { datePreparation: plan.datePreparation } : {}),
     ...(plan.frontmatterFormat ? { frontmatterFormat: plan.frontmatterFormat } : {}),
+    ...(plan.frontmatterChanges ? { frontmatterChanges: plan.frontmatterChanges } : {}),
     ...(receiptDateRewrite(plan) ? { dateRewrite: receiptDateRewrite(plan) } : {}),
     phase: current.phase,
     outcome: current.outcome,
@@ -584,6 +609,7 @@ function receipt(
           },
         }
       : {}),
+    ...undoCaptureRefusal(plan),
     backend: {
       kind: plan.headlessMarkdown ? "headless-filesystem" : profile.backendKind,
       bindingFingerprint: plan.bindingFingerprint,
@@ -625,6 +651,8 @@ function receipt(
                       plan.modifiedTimeSettlementEvidence.pluginId,
                     settlementObservedAt:
                       plan.modifiedTimeSettlementEvidence.observedAt,
+                    ...(plan.modifiedTimeSettlementEvidence.frontmatterRewritten
+                      ? { settlementFrontmatterRewritten: true } : {}),
                     ...(plan.modifiedTimeSettlementEvidence
                       .authorizedFrontmatterFormatKeys
                       ? {
@@ -655,6 +683,7 @@ function receipt(
             : terminal
               ? "unverified"
               : "not_started",
+      ...completionAddOnNotice(plan),
     },
     admittedAt: plan.createdAt,
     updatedAt: plan.updatedAt,
@@ -662,7 +691,8 @@ function receipt(
     ...(recoverable ? { recoveryRef: planRef(profile, plan.operationId) } : {}),
     recoveryAllowed: recoverable,
     applyAllowed: plan.status === "planned" && (!plan.headlessMarkdown
-      || (plan.headlessMarkdown.family === "note-replace" && headlessMarkdownPublishable(plan.headlessMarkdown))),
+      || (isHeadlessReplacement(plan.headlessMarkdown.family) && headlessMarkdownPublishable(plan.headlessMarkdown)
+        && !headlessPatchOutdated(plan.headlessMarkdown) && !isReadOnlyFile(plan.path))),
   };
 }
 
@@ -767,9 +797,7 @@ export class ObsidianNoteReplaceOperationAdapter
     if (!status.backend.writeEnabled && !this.options.headlessPlanner) {
       const replay = this.replayIfDurableWinner(input, afterSha256);
       if (replay) return replay;
-      throw new Error(
-        `Atomic ${this.profile.targetLabel} writes are disabled in the bridge settings.`,
-      );
+      throw writeSwitchRefusal(this.profile.writesDisabledReason);
     }
     let read;
     try {
@@ -819,6 +847,10 @@ export class ObsidianNoteReplaceOperationAdapter
       status,
       this.options.modifiedTimeProtectedKeys ?? [],
     );
+    const pluginRewrite = this.profile === NOTE_PROFILE && modifiedTimeSettlementPolicy?.integrations.length
+      ? await this.pluginRewrite(input.nextContent, read.bindingFingerprint) : undefined;
+    const frontmatterChanges = [...(input.frontmatterChanges ?? []), ...(pluginRewrite
+      ? [{ cause: "date_plugin_rewrite" as const, plugins: modifiedTimeSettlementPolicy!.integrations.map(item => item.pluginId), ...pluginRewrite.loss }] : [])];
     // Bind every configured/dynamic protected date/key at admission. Older
     // plans without this sealed list keep their original strict settlement.
     const allowsProjectedFormatting =
@@ -850,6 +882,7 @@ export class ObsidianNoteReplaceOperationAdapter
       beforeSha256: read.sha256,
       afterSha256: finalSha256,
       ...(input.frontmatterFormat ? { frontmatterFormat: input.frontmatterFormat } : {}),
+      ...(pluginRewrite ? { pluginFrontmatter: pluginRewrite.yaml } : {}),
       bindingFingerprint: read.bindingFingerprint,
       ...(input.idempotencyIdentity
         ? { idempotencyIdentity: input.idempotencyIdentity }
@@ -870,6 +903,8 @@ export class ObsidianNoteReplaceOperationAdapter
         requestDigest,
         ...(input.datePreparation ? { datePreparation: input.datePreparation } : {}),
         ...(input.frontmatterFormat ? { frontmatterFormat: input.frontmatterFormat } : {}),
+        ...(frontmatterChanges.length ? { frontmatterChanges } : {}),
+        ...(pluginRewrite ? { pluginFrontmatter: pluginRewrite.yaml } : {}),
         ...(input.idempotencyIdentity
           ? { idempotencyIdentity: input.idempotencyIdentity }
           : {}),
@@ -908,6 +943,17 @@ export class ObsidianNoteReplaceOperationAdapter
       }
       return receipt(this.profile, plan);
     }
+    // A switch turned off since the plan leaves the plan usable. Anything else
+    // is judged by `execute`, which reads the status again once it owns the plan.
+    const before = await this.readStatus().then((status) => ({ status }), (error: unknown) => ({ error }));
+    if ("status" in before && !before.status.backend.writeEnabled &&
+        before.status.backend.bindingFingerprint === plan.bindingFingerprint) {
+      // Another caller may have taken the plan during that read: only a plan
+      // still in `planned` proves that nothing was changed.
+      const current = this.required(reference);
+      if (current.status !== "planned") return receipt(this.profile, current);
+      throw writeSwitchRefusal(this.profile.writesDisabledReason);
+    }
     let applying: ObsidianNoteReplacePlan;
     try {
       applying = this.journal.transition(
@@ -923,8 +969,12 @@ export class ObsidianNoteReplaceOperationAdapter
     }
     return receipt(
       this.profile,
-      await this.execute(applying, false, completionMode),
+      await this.execute(applying, false, completionMode, "error" in before ? before : undefined),
     );
+  }
+
+  private async readStatus() {
+    return StatusSchema.parse(await this.backend.status());
   }
 
   /**
@@ -952,8 +1002,11 @@ export class ObsidianNoteReplaceOperationAdapter
 
   async status(reference: string, unattended = false): Promise<OperationReceipt> {
     const plan = this.required(reference);
-    if (plan.headlessMarkdown?.family === "note-replace" && this.options.headlessPlanner) {
-      return receipt(this.profile, await reconcileHeadlessNoteReplace(this.journal, this.options.headlessPlanner, plan));
+    if (isHeadlessReplacement(plan.headlessMarkdown?.family) && this.options.headlessPlanner) {
+      const settled = await reconcileHeadlessNoteReplace(this.journal, this.options.headlessPlanner, plan);
+      const answer = receipt(this.profile, settled);
+      return answer.applyAllowed && await this.options.headlessPlanner.addsCreationDate(settled).catch(() => false)
+        ? { ...answer, applyAllowed: false, refusal: headlessSealedDatesRefusal() } : answer;
     }
     if (plan.status === "applying" || plan.status === "outcome_unknown") {
       try {
@@ -971,10 +1024,15 @@ export class ObsidianNoteReplaceOperationAdapter
     return receipt(this.profile, plan);
   }
 
-  /** Only a complete replacement published by the note-replace option; every other headless plan stays refused. */
+  /** Only a change of an existing note whose families are published; every other headless plan stays refused. */
   private headlessReplacement(plan: ObsidianNoteReplacePlan) {
     const planner = this.options.headlessPlanner;
-    if (!planner || plan.headlessMarkdown?.family !== "note-replace" || !headlessMarkdownPublishable(plan.headlessMarkdown)) {
+    const seal = plan.headlessMarkdown;
+    if (!planner || !isHeadlessReplacement(seal?.family) || !headlessMarkdownPublishable(seal)) {
+      // One patch family alone publishes its apply tool, which can then receive a composed plan it must not publish.
+      if (planner && seal?.composedFrontmatter) throw new McpError(BaseErrorCode.FORBIDDEN,
+        "This plan changes the body and the frontmatter: applying it needs both text-patch and frontmatter-patch in OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES.",
+        { reasonCode: "headless_markdown_plan_forbidden", retryable: false, ...(plan.status === "planned" ? { mutationMayHaveApplied: false } : {}) });
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
     }
     return planner;
@@ -1097,11 +1155,14 @@ export class ObsidianNoteReplaceOperationAdapter
     plan: ObsidianNoteReplacePlan,
     recoveredFromUnknown: boolean,
     completionMode: SettlementCompletionMode,
+    unreadableStatus?: { error: unknown },
   ): Promise<ObsidianNoteReplacePlan> {
     const executionAttemptId = this.requiredExecutionAttemptId(plan);
     let casDispatched = false;
     try {
-      const status = StatusSchema.parse(await this.backend.status());
+      // The Bridge just failed to answer: do not wait for it a second time.
+      if (unreadableStatus) throw unreadableStatus.error;
+      const status = await this.readStatus();
       if (status.backend.bindingFingerprint !== plan.bindingFingerprint) {
         return this.transitionOrReload(
           plan,
@@ -1242,7 +1303,7 @@ export class ObsidianNoteReplaceOperationAdapter
             plan,
             ["applying"],
             "conflict",
-            error.message,
+            error.details?.reasonCode === CONTENT_CHANGED ? CONTENT_CHANGED : error.message,
             executionAttemptId,
           );
         }
@@ -1277,7 +1338,7 @@ export class ObsidianNoteReplaceOperationAdapter
           plan,
           ["applying"],
           "conflict",
-          error.message,
+          CONTENT_CHANGED,
           executionAttemptId,
         );
       }
@@ -1292,6 +1353,13 @@ export class ObsidianNoteReplaceOperationAdapter
           NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED,
           executionAttemptId,
         );
+      }
+      const unkept = casDispatched ? undefined : undoCaptureFailure(error);
+      if (unkept) {
+        // An earlier uncertain attempt may have written: this refusal then settles nothing.
+        return recoveredFromUnknown
+          ? this.uncertain(plan, unkept, executionAttemptId)
+          : this.transitionOrReload(plan, ["applying"], "rejected", unkept, executionAttemptId);
       }
       // Likewise for a date plugin turned on after the plan: refused before the first CAS, nothing was sent.
       const datePluginTurnedOn =
@@ -1367,13 +1435,9 @@ export class ObsidianNoteReplaceOperationAdapter
     );
     const matchesTarget = sameBackendTarget(plan, read);
     if (!matchesTarget && unattended) throw new ForeignTargetError();
-    if (
-      matchesTarget &&
-      this.modifiedTimeSettlementObservationRemainingMs(plan) > 0
-    ) {
-      return plan;
-    }
-    if (matchesTarget && read.sha256 === plan.afterSha256) {
+    if (!matchesTarget) return this.transitionOrReload(plan, ["applying"], "conflict", TARGET_CHANGED, executionAttemptId);
+    if (this.modifiedTimeSettlementObservationRemainingMs(plan) > 0) return plan;
+    if (read.sha256 === plan.afterSha256) {
       return this.transitionOrReload(
         plan,
         ["applying"],
@@ -1382,9 +1446,7 @@ export class ObsidianNoteReplaceOperationAdapter
         executionAttemptId,
       );
     }
-    const settlement = matchesTarget
-      ? this.modifiedTimeSettlement(plan, read.content)
-      : undefined;
+    const settlement = this.modifiedTimeSettlement(plan, read.content);
     if (settlement) {
       return this.commitWithModifiedTimeSettlementOrReload(
         plan,
@@ -1392,11 +1454,7 @@ export class ObsidianNoteReplaceOperationAdapter
         executionAttemptId,
       );
     }
-    if (
-      recoveredFromUnknown &&
-      matchesTarget &&
-      read.sha256 !== plan.beforeSha256
-    ) {
+    if (recoveredFromUnknown && read.sha256 !== plan.beforeSha256) {
       return this.uncertain(
         plan,
         "CAS conflict reconciliation found neither sealed hash after an earlier uncertain attempt.",
@@ -1459,6 +1517,10 @@ export class ObsidianNoteReplaceOperationAdapter
       try {
         const read = ReadSchema.parse(await this.backend.read({contractVersion: 1, path: plan.path, completionToken: token}));
         if (!sameBackendTarget(plan, read) || read.sha256 !== createHash('sha256').update(read.content, 'utf8').digest('hex')) return plan;
+        if (read.completion?.token === token) {
+          observedCompletionEpochs.set(plan.operationId, read.completion.epoch);
+          if (observedCompletionEpochs.size > 512) observedCompletionEpochs.delete(observedCompletionEpochs.keys().next().value!);
+        }
         // A known outstanding effect never becomes safe merely because the old delay elapsed.
         if (read.completion?.token === token && read.completion.state === 'pending') return plan;
         if (read.completion?.token === token && read.completion.state === 'complete') completionRead = read;
@@ -1486,7 +1548,7 @@ export class ObsidianNoteReplaceOperationAdapter
             plan,
             ["applying"],
             "conflict",
-            "Atomic compare-and-swap conflict.",
+            CONTENT_CHANGED,
             attemptId,
           )
         : this.uncertain(
@@ -1507,7 +1569,7 @@ export class ObsidianNoteReplaceOperationAdapter
         plan,
         [plan.status],
         "conflict",
-        "The atomic-write backend instance or logical target changed.",
+        TARGET_CHANGED,
         executionAttemptId,
       );
     }
@@ -1565,6 +1627,38 @@ export class ObsidianNoteReplaceOperationAdapter
     return plan;
   }
 
+  /** An active date plugin writes the whole header again through Obsidian, which drops comments and spelling.
+   * That exact form is sealed next to the requested one; undefined when both are the same. Obsidian also writes the
+   * lines between the two "---" with LF, whatever the rest of the note uses. */
+  private async pluginRewrite(content: string, bindingFingerprint: string) {
+    if (!this.backend.inspectFrontmatterFormat || !frontmatterEnvelope(content)) return undefined;
+    let format;
+    try {
+      format = await inspectNativeFrontmatter(this.backend as Required<Pick<AtomicWriteBackend, "status" | "inspectFrontmatterFormat">>, content, bindingFingerprint);
+    } catch (error) {
+      // A Bridge without the format capability: only the date line may differ after the write, as before.
+      if (error instanceof McpError && error.details?.reasonCode === "frontmatter_format_capability_missing") return undefined;
+      throw error;
+    }
+    const windowsLines = frontmatterEnvelope(content)!.yaml.includes("\r\n");
+    if (!format.normalized && !windowsLines) return undefined;
+    return { yaml: frontmatterEnvelope(format.content)!.yaml,
+      loss: { ...frontmatterLoss(content, format.content), ...(windowsLines ? { lineEndings: "LF" as const } : {}) } };
+  }
+
+  /** What an active date plugin would leave of this text once it has saved its date; empty when it changes nothing else. */
+  async pluginForms(content: string): Promise<string[]> {
+    const status = StatusSchema.parse(await this.backend.status());
+    if (!settlementPolicy(status, this.options.modifiedTimeProtectedKeys ?? [])?.integrations.length) return [];
+    return this.rewrittenForms(content, status.backend.bindingFingerprint);
+  }
+  /** What Obsidian leaves of this text when it writes the header again; empty when it changes nothing, or cannot read the header. */
+  async rewrittenForms(content: string, bindingFingerprint?: string): Promise<string[]> {
+    const rewrite = await this.pluginRewrite(content, bindingFingerprint ?? StatusSchema.parse(await this.backend.status()).backend.bindingFingerprint)
+      .catch((error) => { if (error instanceof McpError && error.code === BaseErrorCode.VALIDATION_ERROR) return undefined; throw error; });
+    return rewrite ? pluginWrittenForms(content, rewrite.yaml) : [];
+  }
+
   private modifiedTimeSettlement(
     plan: ObsidianNoteReplacePlan,
     observedContent: string,
@@ -1583,7 +1677,21 @@ export class ObsidianNoteReplaceOperationAdapter
       applyStartedAtEpochMs: plan.executionStartedAtEpochMs,
       settlementObservedAtEpochMs: (this.options.now ?? Date.now)(),
     };
-    return resolveModifiedTimeSettlement(plan.nextContent, observedContent, plan.modifiedTimeSettlementPolicy, window);
+    const exact = resolveModifiedTimeSettlement(plan.nextContent, observedContent, plan.modifiedTimeSettlementPolicy, window);
+    if (exact || plan.pluginFrontmatter === undefined) return exact;
+    // The same words, with the line endings of the note or with the LF Obsidian writes: nothing else is compared loosely.
+    const forms = pluginWrittenForms(plan.nextContent, plan.pluginFrontmatter);
+    for (const rewritten of forms) {
+      const dated = resolveModifiedTimeSettlement(rewritten, observedContent, plan.modifiedTimeSettlementPolicy, window);
+      if (dated) return { ...dated, frontmatterRewritten: true };
+    }
+    // The plugin may write the header again and leave the same date (same minute).
+    const integration = plan.modifiedTimeSettlementPolicy.integrations[0];
+    return integration && forms.includes(observedContent)
+      ? { contractVersion: 1, kind: "modified-time-frontmatter", pluginId: integration.pluginId, propertyName: integration.propertyName,
+        observedSha256: createHash("sha256").update(observedContent, "utf8").digest("hex"),
+        observedAt: new Date(window.settlementObservedAtEpochMs).toISOString(), frontmatterRewritten: true }
+      : undefined;
   }
 
   private async awaitModifiedTimeSettlementObservation(

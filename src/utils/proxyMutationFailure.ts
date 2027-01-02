@@ -1,3 +1,6 @@
+const startsWithBatch = (args: unknown) =>
+  String((args as { planRef?: unknown } | null | undefined)?.planRef).startsWith("obsidian-note-move-batch:v1:");
+
 /** A transport failure cannot prove whether a dispatched governed write occurred. */
 export function proxyMutationFailure(name: string, args: unknown) {
   const prefixes: Record<string, string> = {
@@ -9,11 +12,14 @@ export function proxyMutationFailure(name: string, args: unknown) {
     obsidian_canvas_create_apply: "obsidian-canvas-create:v1:",
     obsidian_note_move_apply: "obsidian-note-move:v1:",
     obsidian_note_delete_apply: "obsidian-note-delete:v1:",
+    obsidian_undo_apply: "obsidian-undo:v1:",
     obsidian_canvas_patch_apply: "obsidian-canvas-patch:v1:",
     bases_formula_patch_apply: "obsidian-base-formula-patch:v1:",
     bases_config_patch_apply: "obsidian-base-config-patch:v1:",
     bases_rows_patch_apply: "obsidian-base-rows-patch:v1:",
   };
+  // A batch is applied by the same tool under its own reference.
+  if (name === "obsidian_note_move_apply" && startsWithBatch(args)) prefixes[name] = "obsidian-note-move-batch:v1:";
   const prefix = prefixes[name];
   if (!prefix || !args || typeof args !== "object" || Array.isArray(args)) return undefined;
   const descriptor = Object.getOwnPropertyDescriptor(args, "planRef");

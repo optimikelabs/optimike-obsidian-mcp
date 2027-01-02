@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import {
-  NATIVE_MOVE_MAX_REFERENCES, nativeDigest, nativeGraphDigest, nativeNotePath, sealNativeMove,
+  NATIVE_MOVE_BASE_REFERENCES, NATIVE_MOVE_MAX_REFERENCES, nativeDigest, nativeGraphDigest, nativeNotePath, sealNativeMove, verifyNativeMovePreflight,
   type NativeMoveApply, type NativeSemanticNote,
 } from "../../../src/services/nativeNoteMoveContract.js";
 import {
-  NativeNoteMoveService, NativeMoveBeforeEffectConflict, linkCoverageRefusal, nativeMoveRefusal, type NativeMoveHost,
+  NativeNoteMoveService, NativeMoveBeforeEffectConflict, NativeMoveBlockedByFile, NativeMoveUnsettled, linkCoverageRefusal, nativeMoveRefusal, type NativeMoveHost,
 } from "./nativeNoteMove.js";
+import { canvasReferences } from "./canvasReferences.js";
 import { projectNoteLinks } from "./noteLinks.js";
 import { LegacyMoveObservation, LegacyMoveSnapshot } from "./legacyWireSchemas.js";
 
@@ -20,16 +21,28 @@ function fixture() {
   let generation = 0;
   let epoch = "first";
   let binding = "a".repeat(64);
+  let folders: string[] | null = [];
+  let editing = "";
   const notes = new Map<string, NativeSemanticNote>();
   notes.set("Old/Source.md", { path: "Old/Source.md", sha256: digest("source"),
     references: [], backlinks: [{ sourcePath: "Back.md", count: 1 }], unresolved: [] });
   notes.set("Back.md", { path: "Back.md", sha256: digest("back"), references: [{
     kind: "link", targetPath: "Old/Source.md", unresolvedPath: null, subpath: "#Heading", anchor: "valid:heading",
   }], backlinks: [], unresolved: [] });
+  /** `count` notes cite the source. */
+  const crowd = (count: number) => {
+    const source = notes.get("Old/Source.md")!;
+    notes.clear();
+    notes.set(source.path, { ...source, backlinks: Array.from({ length: count }, (_, i) => ({ sourcePath: `C${i}.md`, count: 1 })) });
+    for (let i = 0; i < count; i++) notes.set(`C${i}.md`, { path: `C${i}.md`, sha256: digest(String(i)), backlinks: [], unresolved: [],
+      references: [{ kind: "link", targetPath: source.path, unresolvedPath: null, subpath: "", anchor: "not_requested" }] });
+  };
   const host: NativeMoveHost = {
     binding: () => binding, enabled: () => enabled, preference: () => preference,
     clock: () => ({ epoch, resolved: generation }),
-    absent: async (path) => !notes.has(path), parentExists: () => true,
+    attracted: () => [], absent: async (path) => !notes.has(path), missingFolders: () => folders, assertSettled: (paths) => {
+      if (editing && paths.includes(editing)) throw new NativeMoveBlockedByFile("note_being_edited", editing);
+    },
     note: async (path) => {
       const note = notes.get(path);
       if (!note) throw new Error("not_found");
@@ -59,9 +72,10 @@ function fixture() {
       destinationPath: p.destinationPath, bindingFingerprint: p.bindingFingerprint,
       preconditionDigest: p.preconditionDigest };
   }
-  return { host, service, notes, plan, writes: () => writes,
+  return { host, service, notes, plan, crowd, writes: () => writes,
     tick: (ms = 101) => { now += ms; }, resolve: () => { generation++; },
     setPreference: (value: boolean | null) => { preference = value; },
+    setFolders: (value: string[] | null) => { folders = value; }, edit: (path: string) => { editing = path; },
     disable: () => { enabled = false; }, rebind: () => { binding = "b".repeat(64); },
     restart: () => { epoch = "second"; generation = 0; } };
 }
@@ -115,14 +129,14 @@ test("M3 oversized link coverage is refused with its limit, never sealed partial
     links: Array.from({ length: outgoing }, (_, i) => ({ link: "N" + i, original: "[[N" + i + "]]" })),
     embeds: [], frontmatterLinks: [],
     resolvedLinks: Object.fromEntries(Array.from({ length: backlinks }, (_, i) => ["B" + i + ".md", { "Hub.md": 1 }])),
-    unresolvedLinks: {}, limit: NATIVE_MOVE_MAX_REFERENCES,
+    unresolvedLinks: {}, limit: NATIVE_MOVE_BASE_REFERENCES,
     parseLinktext: (link) => ({ path: link, subpath: "" }),
     resolveLink: (link) => link + ".md", validateSubpath: () => ({ status: "not_requested" }),
   }).coverage;
-  assert.equal(linkCoverageRefusal(project(NATIVE_MOVE_MAX_REFERENCES, 2)), null);
+  assert.equal(linkCoverageRefusal(project(NATIVE_MOVE_BASE_REFERENCES, 2)), null);
   assert.equal(linkCoverageRefusal(project(653, 2)), "move_reference_limit");
   // A linking note with more than 200 backlinks hits the per-note bound, not the 16-note neighborhood.
-  assert.equal(linkCoverageRefusal(project(2, NATIVE_MOVE_MAX_REFERENCES + 1)), "move_reference_limit");
+  assert.equal(linkCoverageRefusal(project(2, NATIVE_MOVE_BASE_REFERENCES + 1)), "move_reference_limit");
   const unavailable = { ...project(2, 2), outgoing: { available: false, truncated: false } };
   assert.equal(linkCoverageRefusal(unavailable), "metadata_snapshot_unavailable");
 
@@ -137,6 +151,103 @@ test("M3 oversized link coverage is refused with its limit, never sealed partial
   assert.equal(nativeMoveRefusal(new Error("Old/Source.md")).error.reasonCode, "native_move_failed");
   assert.equal(JSON.stringify(nativeMoveRefusal(refused)).includes("Source"), false);
   assert.equal(f.writes(), 0);
+});
+
+test("a large index keeps the digest of its links, however few notes cite the moved one", async () => {
+  const paths = ["Old/Source.md", "New/Destination.md"] as const;
+  const index = (f: ReturnType<typeof fixture>, name: string, links: number) => { f.notes.get(name)!.references = Array.from({ length: links }, (_, i) => (
+    { kind: "link" as const, targetPath: i || name === paths[0] ? `N${i}.md` : paths[0], unresolvedPath: null, subpath: "", anchor: "not_requested" })); };
+  for (const name of ["Back.md", paths[0]]) {
+    const f = fixture();
+    index(f, name, NATIVE_MOVE_BASE_REFERENCES);
+    const small = await f.service.preflight(...paths, 200);
+    assert.deepEqual([small, LegacyMoveSnapshot.safeParse(small).success], [await f.service.preflight(...paths), true], "the same seal as before up to two hundred links");
+    for (const links of [NATIVE_MOVE_BASE_REFERENCES + 1, NATIVE_MOVE_MAX_REFERENCES]) {
+      index(f, name, links);
+      const plan = await f.service.preflight(...paths, 200);
+      assert.deepEqual(plan.notes.map((note) => Object.keys(note)), [["path", "sha256"], ["path", "sha256"]]);
+      assert.deepEqual({ ...verifyNativeMovePreflight(JSON.parse(JSON.stringify(plan))), linked: plan.linked }, plan);
+      assert.deepEqual(await f.service.preflight(...paths, 200), plan, "the same vault, the same seal");
+      assert.ok(Buffer.byteLength(JSON.stringify({ ...plan, linked: [] })) < 1024);
+    }
+    index(f, name, NATIVE_MOVE_MAX_REFERENCES + 1);
+    await assert.rejects(f.service.preflight(...paths, 200), /unbounded/u);
+    // A link that changed since the plan, in a text that did not: refused.
+    index(f, name, NATIVE_MOVE_MAX_REFERENCES);
+    const sent = async () => { const plan = await f.service.preflight(...paths, 200); return { contractVersion: 1 as const, operationId: randomUUID(), sourcePath: paths[0], destinationPath: paths[1],
+      bindingFingerprint: plan.bindingFingerprint, preconditionDigest: plan.preconditionDigest }; };
+    const stale = await sent();
+    f.notes.get(name)!.references[7].targetPath = "Else.md";
+    assert.deepEqual([(await f.service.apply(stale)).outcome, f.writes()], ["conflict", 0]);
+    const fresh = await sent();
+    assert.equal((await f.service.apply(fresh)).outcome, "committed");
+    f.resolve();
+    await f.service.status(fresh.operationId, fresh.preconditionDigest); f.tick();
+    assert.equal((await f.service.status(fresh.operationId, fresh.preconditionDigest)).graphPostflight, "verified");
+  }
+});
+
+test("up to two hundred notes may cite the moved one, for a server that asks for it", async () => {
+  const f = fixture(), paths = ["Old/Source.md", "New/Destination.md"] as const;
+  const reason = (limit?: number) => f.service.preflight(...paths, limit).then(() => "sealed", (error) => nativeMoveRefusal(error).error.reasonCode);
+  f.crowd(16);
+  const small = await f.service.preflight(...paths, 200);
+  assert.deepEqual(small, await f.service.preflight(...paths), "the same seal as before up to sixteen");
+  assert.equal(LegacyMoveSnapshot.safeParse(small).success, true);
+  f.crowd(17);
+  assert.deepEqual([await reason(), await reason(200)], ["move_neighborhood_limit", "sealed"], "a server that names no limit is refused as before");
+  f.crowd(201);
+  assert.equal(await reason(200), "move_neighborhood_limit");
+
+  f.crowd(200);
+  const plan = await f.service.preflight(...paths, 200);
+  assert.deepEqual({ ...verifyNativeMovePreflight(JSON.parse(JSON.stringify(plan))), linked: plan.linked }, plan);
+  assert.ok(Buffer.byteLength(JSON.stringify(plan)) < 32 * 1024);
+  for (const change of [{ expectedGraphDigest: digest("other") }, { updateLinks: false }, { notes: plan.notes.slice(1) },
+    { notes: plan.notes.map((note, i) => i ? note : { ...note, references: [] }) }, { notes: [...plan.notes, { path: "More.md", sha256: digest("m") }] }])
+    assert.throws(() => verifyNativeMovePreflight({ ...plan, ...change }));
+  const request = (preconditionDigest = plan.preconditionDigest): NativeMoveApply => ({ contractVersion: 1, operationId: randomUUID(), sourcePath: paths[0],
+    destinationPath: paths[1], bindingFingerprint: plan.bindingFingerprint, preconditionDigest });
+  // Neither a text nor a link may have changed since, although the links themselves are not in the plan.
+  const kept = f.notes.get("C7.md")!;
+  f.notes.set("C7.md", { ...kept, sha256: digest("typed") });
+  assert.equal((await f.service.apply(request())).outcome, "conflict");
+  f.notes.set("C7.md", { ...kept, references: [...kept.references, { ...kept.references[0], targetPath: "Else.md" }] });
+  assert.equal((await f.service.apply(request())).outcome, "conflict");
+  f.notes.set("C7.md", kept);
+  const sent = request();
+  assert.equal((await f.service.apply(sent)).outcome, "committed");
+  const seen = async () => (await f.service.status(sent.operationId, sent.preconditionDigest)).graphPostflight;
+  // Obsidian is still writing them after the five seconds that are enough for a few notes.
+  f.resolve(); f.notes.get("C7.md")!.references[0].targetPath = null; f.tick(6000);
+  assert.equal(await seen(), "pending");
+  f.notes.get("C7.md")!.references[0].targetPath = paths[1]; f.tick(6000);
+  assert.equal(await seen(), "pending"); f.tick();
+  assert.equal(await seen(), "verified");
+  f.notes.get("C7.md")!.references[0].targetPath = null; f.tick(6000);
+  assert.equal(await seen(), "failed", "a link that is never repaired is still told");
+});
+
+test("the links are checked even when something was written in the moved note since", async () => {
+  for (const [same, verdict] of [[true, "verified"], [false, "indeterminate"]] as const) {
+    const f = fixture(), rename = f.host.rename;
+    f.host.rename = async (...args) => ({ ...await rename(...args), sameFile: () => same });
+    const p = await f.plan(); await f.service.apply(p); f.resolve();
+    f.notes.get("New/Destination.md")!.sha256 = digest("dated"); f.tick(6000);
+    await f.service.status(p.operationId, p.preconditionDigest); f.tick();
+    assert.equal((await f.service.status(p.operationId, p.preconditionDigest)).graphPostflight, verdict);
+  }
+});
+
+test("a plan waits for a vault that is still being written, not for a note that is not there", async () => {
+  const f = fixture(), note = f.host.note;
+  let left = 2;
+  f.host.note = async (path) => { if (left-- > 0) throw new NativeMoveUnsettled(); return note(path); };
+  assert.equal((await f.plan()).sourcePath, "Old/Source.md");
+  f.host.note = async () => { left++; throw new Error("metadata_snapshot_unavailable"); };
+  left = 0;
+  await assert.rejects(f.plan(), /metadata_snapshot_unavailable/u);
+  assert.equal(left, 1, "asked once");
 });
 
 test("M3 missing preference never assumes ON", async () => {
@@ -247,4 +358,42 @@ test("M3 eviction never discards an uncertain receipt or turns it into a replay"
   assert.equal((await f.service.apply(p)).outcome, "outcome_unknown");
   assert.equal((await f.service.status(p.operationId, p.preconditionDigest)).outcome, "outcome_unknown");
   assert.equal(f.writes(), 0);
+});
+
+test("a missing destination folder is announced, sealed, and a different one at apply time refuses", async () => {
+  const f = fixture(); f.setFolders(["New"]);
+  const plan = await f.service.preflight("Old/Source.md", "New/Destination.md");
+  assert.deepEqual(plan.createsFolders, ["New"]);
+  assert.deepEqual(verifyNativeMovePreflight(plan), plan);
+  assert.throws(() => verifyNativeMovePreflight({ ...plan, createsFolders: ["Elsewhere"] }), /invalid_move_snapshot/);
+  const request = await f.plan();
+  f.setFolders([]);
+  assert.equal((await f.service.apply(request)).outcome, "conflict");
+  f.setFolders(null);
+  await assert.rejects(f.plan(), /destination_not_free/);
+  assert.equal(f.writes(), 0);
+});
+
+test("a citing file with unsaved changes stops the move before its effect and is named", async () => {
+  const f = fixture(); const planned = await f.plan();
+  f.edit("Back.md");
+  const refused = await f.plan().then(() => null, (error) => error);
+  assert.deepEqual([nativeMoveRefusal(refused).error.reasonCode, (nativeMoveRefusal(refused).error as { blockingPath?: string }).blockingPath], ["note_being_edited", "Back.md"]);
+  const observed = await f.service.apply(planned);
+  assert.deepEqual([observed.outcome, observed.reason], ["conflict", "note_being_edited"]);
+  assert.equal(LegacyMoveObservation.safeParse(observed).success, true);
+  assert.equal(f.writes(), 0);
+});
+
+test("a Canvas is sealed by its cards and by the links of its text cards", () => {
+  const content = JSON.stringify({ nodes: [{ type: "file", file: "A.md", subpath: "#Part" }, { type: "text", text: "[[A]] [[B#x]]" }, { type: "group", label: "[[A]]" }] });
+  const canvas = canvasReferences(content, { "A.md": 2, "B.md": 1 })!;
+  assert.deepEqual(canvas.cards.map((card) => [card.targetPath, card.subpath]), [["A.md", "#Part"]]);
+  assert.deepEqual(canvas.links.map((link) => link.targetPath), ["A.md", "B.md"]);
+  assert.equal(canvasReferences("{ broken", {}), undefined);
+  // A card left on the old path is a different graph: such a move is never certified.
+  const board = (file: string): NativeSemanticNote => ({ path: "Board.canvas", sha256: digest(file), backlinks: [], unresolved: [], references: canvasReferences(JSON.stringify({ nodes: [{ type: "file", file }] }), {})!.cards });
+  const expected = nativeGraphDigest([board("A.md")], "A.md", "New/A.md");
+  assert.equal(nativeGraphDigest([board("New/A.md")]), expected);
+  assert.notEqual(nativeGraphDigest([board("A.md")]), expected);
 });

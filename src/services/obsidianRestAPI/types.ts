@@ -82,10 +82,11 @@ export type EffectFenceResolveResponse = {
 
 export type AtomicWriteStatusResponse<Backend extends "obsidian-vault-process" | "headless-filesystem" = "obsidian-vault-process"> = {
   frontmatterFormat?: { contractVersion: 1; supported: boolean };
+  taskToggle?: { contractVersion: number; supported: boolean };
   datePreparation?: { contractVersion: 1; supported: true; fileStatProvenance?: { contractVersion: 1 } };
   effectFence?: { contractVersion: 1; supported: true; epoch: string; requireFence: boolean; legacyQuiescent: boolean };
   noteCreate?: { supported: boolean; enabled: boolean; bindingFingerprint?: string };
-  nativeMove?: { supported: boolean; enabled: boolean; bindingFingerprint?: string };
+  nativeMove?: { supported: boolean; enabled: boolean; bindingFingerprint?: string; waitingLinks?: boolean; maxNeighbors?: number };
   ok: true;
   contractVersion: 1;
   plugin: { id: string; version: string };
@@ -507,6 +508,10 @@ export interface BaseQueryRow {
   };
   props: Record<string, unknown>;
   computed?: Record<string, unknown>;
+  /** The full length of each list of `props` that the Bridge cut. */
+  truncated?: Record<string, number>;
+  /** The title of its group in a grouped view; null for a note without a value. */
+  group?: string | null;
 }
 
 /**
@@ -519,6 +524,15 @@ export interface BaseQueryResponse extends Partial<UpstreamSyncEvidence> {
   total: number;
   page: number;
   rows: BaseQueryRow[];
+  /** The groups of the view in the order of the screen: given by a Bases Bridge from 1.3.5, absent otherwise. */
+  groups?: {
+    property: string;
+    order: string;
+    total: number;
+    list: Array<{ key: string | null; rows: number; before?: number; position?: number }>;
+  };
+  /** From the Bridge to this server only: the rows follow a sort on a property the view does not show. */
+  viewSort?: "applied";
   evaluate?: boolean;
   source?: "engine" | "fallback" | "local-fallback" | "filesystem-selection" | "filesystem-declared";
   freshness?: "local-disk";

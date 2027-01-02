@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { ensureLocalBackendRunning } from "../dist/runtime/localBackend.js";
@@ -66,6 +67,31 @@ await assert.rejects(
   /automatic startup is disabled/u,
   "require-existing mode must fail closed without spawning a detached backend",
 );
+
+// An application closed while it started the server leaves its lock: the next one must not wait.
+{
+  const url = new URL(`http://127.0.0.1:${await unusedPort()}/healthz`);
+  const lock = path.join(os.tmpdir(), "optimike-mcp-runtime", `optimike-launcher-lock-test-${url.port}.lock`);
+  const start = () =>
+    ensureLocalBackendRunning({
+      serviceName: "optimike-launcher-lock-test",
+      url,
+      command: process.execPath,
+      args: ["-e", `require("http").createServer((q, r) => r.end("{}")).listen(${url.port}, "127.0.0.1"); setTimeout(() => process.exit(), 5000)`],
+      cwd: process.cwd(),
+      env: process.env,
+      startupTimeoutMs: 4_000,
+    });
+  await mkdir(path.dirname(lock), { recursive: true });
+  try {
+    await writeFile(lock, String(process.pid));
+    await assert.rejects(start(), /Timed out/u, "the lock of a live process is respected");
+    await writeFile(lock, String(spawnSync(process.execPath, ["-e", ""]).pid));
+    await start();
+  } finally {
+    await rm(lock, { force: true });
+  }
+}
 
 const output = [];
 const child = spawn(process.execPath, ["scripts/run-http.mjs"], {

@@ -77,7 +77,10 @@ export function toolCallRefusal(
   const message = reasonCode === "tool_requires_obsidian" &&
     name === "obsidian_note_links" && surface?.registrationMode === "headless-readonly"
     ? "Open Obsidian Desktop and connect to the live runtime, or enable the headless link index with a filesystem cache. Then refresh the tool list."
-    : defaultMessage;
+    // Set by the installer, which keeps the standard tools only.
+    : reasonCode === "tool_not_exposed" && process.env.MCP_BACKEND_ENTRY
+      ? "This tool is not part of this installation, which offers the standard tools only. Nothing was changed. Choose a tool of the list."
+      : defaultMessage;
   if (modern) throw new ProtocolError(ProtocolErrorCode.InvalidParams, message, details);
   return {
     content: [{

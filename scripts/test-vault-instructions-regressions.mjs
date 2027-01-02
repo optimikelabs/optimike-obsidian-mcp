@@ -113,6 +113,7 @@ const { installMcpToolPublicErrorBoundary } = await import("../dist/mcp-server/t
 const { registerObsidianReadNoteTool } = await import("../dist/mcp-server/tools/obsidianReadNoteTool/index.js");
 const { McpError, BaseErrorCode } = await import("../dist/types-global/errors.js");
 const gate = await import("../dist/mcp-server/vaultInstructionsGate.js");
+const { shortAnswer, withAffectedPaths } = await import("../dist/mcp-server/shortAnswer.js");
 const core = await import("../dist/services/vaultInstructions.js");
 const { VaultInstructionsSealJournal } = await import("../dist/services/vaultInstructionsSeal.js");
 const { ObsidianRestApiService } = await import("../dist/services/obsidianRestAPI/service.js");
@@ -205,7 +206,7 @@ function makeRuntime(root, overrides = {}) {
 const counts = new Map();
 const bump = (name) => counts.set(name, (counts.get(name) ?? 0) + 1);
 const count = (name) => counts.get(name) ?? 0;
-const receipt = (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }], isError: false });
+const receipt = (value) => withAffectedPaths({ content: [{ type: "text", text: JSON.stringify(shortAnswer(value)) }], isError: false }, value);
 const moveReceipt = { affectedPaths: undefined };
 
 function registerFakeTools(server) {
@@ -218,7 +219,8 @@ function registerFakeTools(server) {
     bump("obsidian_text_patch_apply");
     return receipt({ planRef: params.planRef, phase: "committed" });
   });
-  server.registerTool("obsidian_note_move_plan", { inputSchema: mcpSchema({ sourcePath: text, destinationPath: text, idempotencyKey: text }) }, async (params) => {
+  server.registerTool("obsidian_note_move_plan", { inputSchema: mcpSchema({ sourcePath: text.optional(), destinationPath: text.optional(), idempotencyKey: text,
+    moves: z.array(z.object({ sourcePath: text, destinationPath: text })).optional() }) }, async (params) => {
     bump("obsidian_note_move_plan");
     return receipt({
       planRef: `move:${params.idempotencyKey}`,
@@ -230,6 +232,14 @@ function registerFakeTools(server) {
   server.registerTool("obsidian_note_move_apply", { inputSchema: mcpSchema({ planRef: text, idempotencyKey: text }) }, async (params) => {
     bump("obsidian_note_move_apply");
     return receipt({ planRef: params.planRef, phase: "terminal", outcome: "committed" });
+  });
+  server.registerTool("obsidian_undo_plan", { inputSchema: mcpSchema({ changeRef: text, idempotencyKey: text }) }, async (params) => {
+    bump("obsidian_undo_plan");
+    return receipt({ planRef: `undo:${params.idempotencyKey}`, state: "planned", ...(moveReceipt.affectedPaths ? { affectedPaths: moveReceipt.affectedPaths } : {}) });
+  });
+  server.registerTool("obsidian_undo_apply", { inputSchema: mcpSchema({ planRef: text, idempotencyKey: text }) }, async (params) => {
+    bump("obsidian_undo_apply");
+    return receipt({ planRef: params.planRef, state: "done" });
   });
   server.registerTool(
     "operon_convert_task",
@@ -398,6 +408,22 @@ await check("P1-3 a move whose backlink lives under an unread Secret/AGENTS.md i
   await s.close();
 });
 
+await check("a move that many notes cite needs the instructions of all of them, also of those its short answer does not name", async () => {
+  const s = await session({ "AGENTS.md": RULES, "Public/A.md": "a\n", "Secret/AGENTS.md": SECRET, "Secret/Index.md": "[[Public/A]]\n" });
+  moveReceipt.affectedPaths = [...Array.from({ length: 199 }, (_, i) => `Public/N${i}.md`), "Public/A.md", "Secret/Index.md"];
+  await s.connection.read("AGENTS.md");
+  const plan = { sourcePath: "Public/A.md", destinationPath: "Public/B.md", idempotencyKey: "many" };
+  const refused = await s.connection.call("obsidian_note_move_plan", plan);
+  assert.equal(reason(refused.json), "vault_instructions_unread");
+  assert.ok(states(refused.json).some(([filePath, state]) => filePath === "Secret/AGENTS.md" && state === "unread"));
+  await s.connection.read("Secret/AGENTS.md");
+  const planned = (await s.connection.call("obsidian_note_move_plan", plan)).json;
+  assert.deepEqual([planned.vaultInstructions.sealed, planned.affectedPaths.length, planned.affectedPathsTotal, planned.vaultInstructions.targets.length], [true, 10, 201, 10]);
+  assert.ok(planned.vaultInstructions.targetsTotal >= 201);
+  moveReceipt.affectedPaths = undefined;
+  await s.close();
+});
+
 await check("P1-3 enforce refuses a move plan whose rewritten notes cannot be determined", async () => {
   const s = await session({ "AGENTS.md": RULES, "Public/A.md": "a\n" });
   moveReceipt.affectedPaths = undefined;
@@ -405,6 +431,41 @@ await check("P1-3 enforce refuses a move plan whose rewritten notes cannot be de
   const refused = await s.connection.call("obsidian_note_move_plan", { sourcePath: "Public/A.md", destinationPath: "Public/B.md", idempotencyKey: "mv2" });
   assert.equal(reason(refused.json), "vault_instructions_target_unresolved");
   assert.equal(refused.json.vaultInstructions.sealed, false);
+  await s.close();
+});
+
+await check("a batch of moves needs the instructions of every folder it leaves or enters", async () => {
+  const s = await session({ "AGENTS.md": RULES, "Public/A.md": "a\n", "Public/B.md": "b\n", "Secret/AGENTS.md": SECRET, "Secret/C.md": "c\n" });
+  moveReceipt.affectedPaths = ["Public/A.md", "Public/B.md"];
+  await s.connection.read("AGENTS.md");
+  for (const [key, last] of [["b1", { sourcePath: "Public/B.md", destinationPath: "Secret/B.md" }], ["b2", { sourcePath: "Secret/C.md", destinationPath: "Public/C.md" }]]) {
+    const before = count("obsidian_note_move_plan");
+    const refused = await s.connection.call("obsidian_note_move_plan", { moves: [{ sourcePath: "Public/A.md", destinationPath: "Public/A2.md" }, last], idempotencyKey: key });
+    assert.equal(reason(refused.json), "vault_instructions_unread");
+    assert.equal(count("obsidian_note_move_plan"), before, "refused before anything is planned");
+  }
+  await s.connection.read("Secret/AGENTS.md");
+  const plan = { moves: [{ sourcePath: "Public/A.md", destinationPath: "Public/A2.md" }, { sourcePath: "Public/B.md", destinationPath: "Secret/B.md" }], idempotencyKey: "b3" };
+  assert.equal((await s.connection.call("obsidian_note_move_plan", plan)).json.vaultInstructions.sealed, true);
+  moveReceipt.affectedPaths = undefined;
+  await s.close();
+});
+
+await check("an undo names no note: the instructions of every note its plan would write are required", async () => {
+  const s = await session({ "AGENTS.md": RULES, "Public/A.md": "a\n", "Secret/AGENTS.md": SECRET, "Secret/Index.md": "[[Public/A]]\n" });
+  moveReceipt.affectedPaths = ["Public/A.md", "Secret/Index.md"];
+  await s.connection.read("AGENTS.md");
+  const plan = { changeRef: "change", idempotencyKey: "un1" }, before = count("obsidian_undo_apply");
+  const refused = await s.connection.call("obsidian_undo_plan", plan);
+  assert.equal(reason(refused.json), "vault_instructions_unread");
+  assert.match(refused.json.error.message, /This undo would write notes.*nothing was undone/u);
+  assert.equal(reason((await s.connection.call("obsidian_undo_apply", { planRef: "undo:un1", idempotencyKey: "un1" })).json), "vault_instructions_plan_unsealed");
+  assert.equal(count("obsidian_undo_apply"), before);
+  await s.connection.read("Secret/AGENTS.md");
+  assert.equal((await s.connection.call("obsidian_undo_plan", plan)).json.vaultInstructions.sealed, true);
+  assert.equal((await s.connection.call("obsidian_undo_apply", { planRef: "undo:un1", idempotencyKey: "un1" })).result.isError, false);
+  moveReceipt.affectedPaths = undefined;
+  assert.equal(reason((await s.connection.call("obsidian_undo_plan", { changeRef: "change", idempotencyKey: "un2" })).json), "vault_instructions_target_unresolved");
   await s.close();
 });
 

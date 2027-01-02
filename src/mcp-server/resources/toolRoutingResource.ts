@@ -25,8 +25,9 @@ runtime- and profile-dependent; never infer that an absent tool can be emulated 
   call status before recover; never issue a new blind mutation.
 - Deterministic append/prepend/literal replacement in the Markdown body: prefer
   \`obsidian_text_patch_plan\`, then its matching apply/status/recover tools. It
-  compiles to the same durable note CAS and refuses frontmatter, task lines and
-  ambiguous targets. Use \`obsidian_update_note\` or \`obsidian_search_replace\`
+  compiles to the same durable note CAS and refuses frontmatter and ambiguous
+  targets. Its \`complete_task\` operation ticks an ordinary checkbox (Tasks
+  plugin included); an Operon task goes through \`operon_transition_task\`. Use \`obsidian_update_note\` or \`obsidian_search_replace\`
   only for an intentional direct compatibility/create path when the governed
   family is unavailable; they have no durable receipt.
 - Top-level frontmatter set/delete in live/hybrid mode: prefer
@@ -82,10 +83,12 @@ const HEADLESS_PUBLICATION_GUIDANCE = `
 
 A receipt with \`applyAllowed: true\` can continue with steps 3 and 4. After
 an interrupted publication, status reads the journal and the note without
-writing. It settles a note creation. A note replacement is settled by
-\`obsidian_note_replace_recover\` with the same \`planRef\` and
-\`idempotencyKey\`, without writing the note again; that tool is listed only
-while note replacements are enabled. A \`refusal\` names the reason.
+writing. It settles a note creation. A note replacement, text patch or
+frontmatter patch is settled by the recover tool of its own family
+(\`obsidian_note_replace_recover\`, \`obsidian_text_patch_recover\` or
+\`obsidian_frontmatter_patch_recover\`) with the same \`planRef\` and
+\`idempotencyKey\`, without writing the note again; each is listed only while
+its family is enabled for application. A \`refusal\` names the reason.
 With \`mutationMayHaveApplied: true\`, read the note before planning again.
 `;
 

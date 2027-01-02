@@ -11,6 +11,7 @@ import {
 } from "../mcp-server/toolProfiles.js";
 import { getToolSurfaceEntry } from "../mcp-server/toolSurfaceRegistry.js";
 import { supportsNoteBomBridgeVersion } from "./atomicBridgeVersion.js";
+import { bridgeUpdates, type BridgeUpdates } from "./bridgeUpdates.js";
 import { effectiveAtomicWriteDateProtection } from "./operations/obsidianNoteReplaceOperationAdapter.js";
 import type {
   ToolRegistrationMode,
@@ -46,6 +47,7 @@ export type CapabilityId =
   | "governed-note-write"
   | "governed-native-move"
   | "governed-note-delete"
+  | "governed-undo"
   | "governed-note-create"
   | "governed-base-create"
   | "governed-canvas-create"
@@ -189,6 +191,8 @@ export interface CapabilityManifest {
     cancelled: number;
   };
   capabilities: readonly CapabilityManifestEntry[];
+  /** Present only when Obsidian runs a Bridge older than the one delivered with this server. */
+  bridgeUpdates?: BridgeUpdates;
   /**
    * Opt-in apply confirmation of the serving process (behind the stdio proxy:
    * the shared backend). Present only with MCP_PROTOCOL_MODE=dual, so legacy
@@ -280,6 +284,8 @@ export interface GovernedRuntimeAvailability {
   canvas: boolean;
   base: boolean;
   asset: boolean;
+  /** The kept texts are switched on. */
+  undo?: boolean;
 }
 
 const TOOL_FAMILIES: Readonly<Record<CapabilityId, readonly string[]>> = {
@@ -319,6 +325,11 @@ const TOOL_FAMILIES: Readonly<Record<CapabilityId, readonly string[]>> = {
     "obsidian_note_delete_plan",
     "obsidian_note_delete_apply",
     "obsidian_note_delete_status",
+  ],
+  "governed-undo": [
+    "obsidian_undo_plan",
+    "obsidian_undo_apply",
+    "obsidian_undo_status",
   ],
   "governed-note-write": [
     "obsidian_note_replace_plan",
@@ -696,6 +707,7 @@ function atomicCapability(
     | "governed-note-write"
     | "governed-native-move"
     | "governed-note-delete"
+    | "governed-undo"
     | "governed-note-create"
     | "governed-base-create"
     | "governed-canvas-create"
@@ -1381,6 +1393,8 @@ export function projectCapabilityManifest(
     atomicCapability(input, "governed-note-write"),
     atomicCapability(input, "governed-native-move"),
     atomicCapability(input, "governed-note-delete"),
+    // Ready to undo an edit; undoing another change needs the grant of its inverse, and its preview says so.
+    atomicCapability(input, "governed-undo"),
     atomicCapability(input, "governed-note-create"),
     atomicCapability(input, "governed-base-create"),
     atomicCapability(input, "governed-canvas-create"),
@@ -1743,6 +1757,7 @@ export async function collectCapabilityManifest(options: {
           ...TOOL_FAMILIES["governed-frontmatter-write"],
         ]
       : []),
+    ...(!options.governedRuntimes.undo ? TOOL_FAMILIES["governed-undo"] : []),
     ...(!options.governedRuntimes.canvas
       ? TOOL_FAMILIES["governed-canvas-write"]
       : []),
@@ -1760,7 +1775,14 @@ export async function collectCapabilityManifest(options: {
           options.headlessMarkdownPublicationFamilies?.includes(getToolSurfaceEntry(name)?.family ?? "") === true))),
   );
   const admission = httpAdmissionController.getSnapshot();
-  return projectCapabilityManifest({
+  const pluginVersion = (observed: NormalizedProbe<{ plugin?: unknown }>) =>
+    observed.state === "ready" ? record(observed.value.plugin).version : undefined;
+  const updates = bridgeUpdates({
+    "obsidian-atomic-write-bridge": pluginVersion(atomicWrite),
+    "obsidian-bases-bridge": pluginVersion(baseAtomicWrite),
+    "optimike-operon-bridge": operon.state === "ready" ? record(record(operon.value.live).bridge).version : undefined,
+  });
+  const manifest = projectCapabilityManifest({
     profile: options.profile,
     registrationMode: options.registrationMode,
     profileToolNames,
@@ -1795,4 +1817,5 @@ export async function collectCapabilityManifest(options: {
       cancelled: admission.cancelled,
     },
   });
+  return updates ? { ...manifest, bridgeUpdates: updates } : manifest;
 }

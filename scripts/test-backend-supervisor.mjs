@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -93,10 +95,14 @@ function supervise(port, options = {}) {
     "1",
     ...(options.extra ?? []),
   ];
-  const result = spawnSync(shell, args, { encoding: "utf8", timeout: 60_000 });
+  // Files, not pipes: the backend inherits them, and a pipe it keeps open would hold spawnSync until its timeout.
+  const errors = path.join(work, `stderr-${port}.log`);
+  const output = openSync(errors, "w");
+  const result = spawnSync(shell, args, { stdio: ["ignore", output, output], timeout: 60_000 });
+  closeSync(output);
   return {
     status: result.status,
-    stderr: result.stderr,
+    stderr: readFileSync(errors, "utf8"),
     state,
     markers,
     starts: () =>
@@ -129,6 +135,30 @@ function stopStartedBackends(run) {
 }
 
 try {
+  // 0. The Windows Task Scheduler starts a task below the normal priority by default, and its children inherit it:
+  // on a busy computer such a backend waits for all the others. The supervisor and its backend run at the normal one.
+  if (process.platform === "win32") {
+    const port = await freePort();
+    const before = os.getPriority();
+    os.setPriority(0, os.constants.priority.PRIORITY_BELOW_NORMAL);
+    let run;
+    try {
+      run = supervise(port);
+    } finally {
+      os.setPriority(0, before);
+    }
+    assert.equal(run.status, 0, run.stderr + run.log());
+    const pid = Number(run.starts()[0].slice("started-".length));
+    const priority = os.getPriority(pid);
+    stopStartedBackends(run);
+    assert.equal(priority, os.constants.priority.PRIORITY_NORMAL, "the backend runs at the normal priority");
+    assert.match(run.log(), /started below the normal priority/u);
+    console.log("PASS: a supervisor started at a low priority runs its backend at the normal one.");
+  }
+  for (const doc of ["docs/backend-supervision.md", "docs/backend-supervision.fr.md"]) {
+    assert.match(readFileSync(doc, "utf8"), /New-ScheduledTaskSettingsSet -Priority 4 /u, doc + ": the task runs at the normal priority");
+  }
+
   // 1. A backend that is not running is started and answers /healthz.
   {
     const port = await freePort();
@@ -240,5 +270,9 @@ try {
   console.log("Backend supervisor contract passed.");
 } finally {
   for (const child of spawned) child.kill();
-  rmSync(work, { recursive: true, force: true });
+  try {
+    rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    // Windows frees the folder of a stopped backend a little later: this must not hide a failed assertion.
+  }
 }

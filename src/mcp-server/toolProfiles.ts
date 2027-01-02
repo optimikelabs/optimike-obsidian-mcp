@@ -34,6 +34,7 @@ const STANDARD_GROUPS = [
   "metadata.direct.frontmatter",
   "metadata.governed",
   "bases.read",
+  "bases.config",
   "semantic.canonical",
   "runtime.status",
   "validation",
@@ -92,14 +93,14 @@ export const TOOL_PROFILES: Readonly<
   standard: {
     id: "standard",
     description:
-      "General Obsidian work: read/search, canonical semantic search, bounded direct note edits, governed note/frontmatter lifecycles when available, Bases reads, format validation and runtime status.",
+      "General Obsidian work: read/search, canonical semantic search, bounded direct note edits, governed note/frontmatter lifecycles when available, Bases reads and governed settings (filters, sorts, views), format validation and runtime status.",
     groups: STANDARD_GROUPS,
     preferCanonicalAlternatives: true,
   },
   authoring: {
     id: "authoring",
     description:
-      "Content and structure authoring: standard plus tags, Bases writes/formulas and Canvas mutation surfaces appropriate to the active runtime.",
+      "Content and structure authoring: standard plus tags, Base creation, rows and formulas, and Canvas mutation surfaces appropriate to the active runtime.",
     groups: AUTHORING_GROUPS,
     preferCanonicalAlternatives: true,
   },

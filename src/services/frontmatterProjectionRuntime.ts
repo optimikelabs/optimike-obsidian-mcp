@@ -14,7 +14,7 @@ import {
 } from "./operations/contract.js";
 import { assertWriteAllowed } from "./writePolicy.js";
 import { assertVisibleVaultWritePath } from "./hiddenVaultPath.js";
-import { DatePreparationPlanFailure, frontmatterAssessment } from "./obsidianFrontmatterFormat.js";
+import { DatePreparationPlanFailure, frontmatterAssessment, frontmatterLoss, requestedPropertyChange, type FrontmatterChange } from "./obsidianFrontmatterFormat.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import {
   PROJECTED_IDEMPOTENCY_KEY_PREFIX,
@@ -255,10 +255,45 @@ function projectedReceipt(
   };
 }
 
+/** Compiles on the note's own bytes. A header the compiler cannot edit in place (a one-line mapping, an explicit tag)
+ * is first written in Obsidian's own format, and what that loses is named. */
+export async function compileOnSource(
+  noteRuntime: Pick<GovernedNoteReplaceRuntime, "inspectFrontmatter" | "renderFrontmatterEntries">,
+  content: string,
+  operations: FrontmatterPatchOperation[],
+  bindingFingerprint: string,
+) {
+  const format = await noteRuntime.inspectFrontmatter(content, bindingFingerprint);
+  const compile = async (base: string) =>
+    compileFrontmatterPatch(base, operations, await noteRuntime.renderFrontmatterEntries(base, operations, bindingFingerprint));
+  let base = content;
+  let compiled;
+  try {
+    compiled = await compile(content);
+  } catch (error) {
+    if (!format.normalized || !(error instanceof McpError) || error.code !== BaseErrorCode.VALIDATION_ERROR) throw error;
+    base = format.content;
+    compiled = await compile(base);
+  }
+  const { warnings } = await noteRuntime.inspectFrontmatter(compiled.nextContent, bindingFingerprint);
+  const changes: FrontmatterChange[] = [
+    ...(base === content ? [] : [{ cause: "server_rewrite" as const, ...frontmatterLoss(content, base) }]),
+    ...requestedPropertyChange(compiled.removedComments),
+  ];
+  return { compiled, format: frontmatterAssessment(content, base, warnings), changes };
+}
+
 export class GovernedFrontmatterRuntime {
   constructor(private readonly noteRuntime: GovernedNoteReplaceRuntime) {}
 
   async plan(
+    input: GovernedFrontmatterPlanInput,
+  ): Promise<FrontmatterProjectionReceipt> {
+    try { return await this.planPatch(input); }
+    finally { await this.noteRuntime.reconcilePublications?.("frontmatter-patch", "plan"); }
+  }
+
+  private async planPatch(
     input: GovernedFrontmatterPlanInput,
   ): Promise<FrontmatterProjectionReceipt> {
     await this.noteRuntime.authorizeHeadlessPlan?.("frontmatter-patch", input.path);
@@ -292,12 +327,7 @@ export class GovernedFrontmatterRuntime {
 
     const source = await this.noteRuntime.readForProjection(input.path, true);
     try {
-    const normalized = await this.noteRuntime.inspectFrontmatter(source.content, source.bindingFingerprint);
-    const nativeEntries = await this.noteRuntime.renderFrontmatterEntries(normalized.content, operations, source.bindingFingerprint);
-    const compiled = compileFrontmatterPatch(normalized.content, operations, nativeEntries);
-    const finalFormat = await this.noteRuntime.inspectFrontmatter(compiled.nextContent, source.bindingFingerprint);
-    if (finalFormat.normalized) throw new McpError(BaseErrorCode.CONFLICT, "The compiled patch is not in the native frontmatter format.", { reason: "frontmatter_native_render_invalid" });
-    const format = frontmatterAssessment(source.content, normalized.content, finalFormat.warnings);
+    const { compiled, format, changes } = await compileOnSource(this.noteRuntime, source.content, operations, source.bindingFingerprint);
     const projection: StoredProjection = {
       contractVersion: 1,
       kind: OPERATION_KIND,
@@ -312,6 +342,7 @@ export class GovernedFrontmatterRuntime {
       expectedBeforeSha256: source.sha256,
       datePreparation: source.datePreparation,
       frontmatterFormat: format,
+      frontmatterChanges: changes,
       expectedBindingFingerprint: source.bindingFingerprint,
       idempotencyIdentity: intentDigest,
       projection,
@@ -336,6 +367,8 @@ export class GovernedFrontmatterRuntime {
     const before = this.noteRuntime.inspect(childPlanRef);
     const projection = storedProjection(before, publicKey);
     assertDomainWritePolicy("apply", before, projection);
+    // Before the apply, never after it: a publication this apply leaves unconfirmed stays prepared until its status.
+    await this.noteRuntime.reconcilePublications?.("frontmatter-patch", "apply");
     const child = await this.noteRuntime.apply(
       childPlanRef,
       before.idempotencyKey,

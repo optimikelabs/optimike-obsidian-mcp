@@ -17,7 +17,8 @@ import { DECLARED_BASE_FEATURES } from "../../services/headlessDeclaredBaseFeatu
 import {
   NOTE_NAME_REASON_CODES, checkNoteName, isNoteNameHint, isNoteNameReasonCode,
 } from "../../services/noteNameRules.js";
-import { NATIVE_MOVE_PUBLIC_REASON_CODES, isNativeMoveHint } from "../../services/nativeNoteMoveRefusals.js";
+import { NATIVE_MOVE_PUBLIC_REASON_CODES, isNativeMoveHint, isPlainVaultPath } from "../../services/nativeNoteMoveRefusals.js";
+import { insteadOfTool } from "../../mcp-server/deniedFoldersGate.js";
 import { refusalGuidance } from "../../services/refusalGuidance.js";
 import { isDatePreparationCheck } from "../../services/datePreparationProvenance.js";
 import {
@@ -25,12 +26,15 @@ import {
   APPLY_CONFIRMATION_REFUSAL_MESSAGES,
   isApplyConfirmationRefusalCode,
 } from "../../services/applyConfirmation.js";
+import { DISK_FULL_MESSAGES } from "./diskFullMessages.js";
 import { OBSIDIAN_CONNECTION_MESSAGES, isObsidianConnectionReason } from "../../services/obsidianConnectionRefusals.js";
 import {
   OPERON_REFUSAL_CODES, OPERON_REFUSAL_MESSAGES, isOperonRefusalCode,
 } from "../../services/operon/refusalCodes.js";
+import { BASE_REFUSAL_MESSAGES, isBaseRefusalCode } from "../../services/baseRefusals.js";
+import { installedBySetup, isWriteSwitchRefusalCode, serverWriteModeMessage, WRITE_SWITCHES, writeSwitchMessage } from "../../services/writeSwitchRefusals.js";
 import {
-  TEXT_PATCH_REFUSAL_CODES, TEXT_PATCH_REFUSAL_MESSAGES, isTextPatchRefusalCode,
+  TEXT_PATCH_REFUSAL_CODES, TEXT_PATCH_REFUSAL_MESSAGES, isPublicTaskCandidates, isTextPatchRefusalCode, type PublicTaskCandidates,
 } from "../../services/textPatchRefusals.js";
 import {
   activeRequestCorrelationId,
@@ -256,9 +260,16 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "hint",
   "suggestedPath",
   "suggestedName",
+  // Native move refusal: the one file whose links could not be repaired safely.
+  "blockingPath",
+  // Tasks with the same text: line, section title and state of each one. Never their text.
+  "taskCandidates",
+  "taskCandidateCount",
   // Asset host refusal: the hostname the caller itself supplied, nothing more.
   "refusedHost",
   "retryable",
+  // UTC instant from which a retryable refusal can be sent again.
+  "retryAt",
   "affectedNoteCount",
   "recoveryAllowed",
   "applyAllowed",
@@ -273,9 +284,9 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "outcome",
 ]);
 
-type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck | UnknownWorkflowFilters;
+type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck | UnknownWorkflowFilters | PublicTaskCandidates;
 
-const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName", "refusedHost", "unknownFilters"]);
+const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName", "blockingPath", "refusedHost", "unknownFilters", "taskCandidates"]);
 
 // A reasonCode is released only from the server's own closed catalogue
 // (SAFE_PUBLIC_REASON_CODES), so it carries no caller content. It must survive
@@ -319,8 +330,13 @@ export function isPublicReasonCode(value: string): boolean {
 export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   ...HEADLESS_SEARCH_MESSAGES.keys(),
   ...Object.keys(OBSIDIAN_CONNECTION_MESSAGES),
+  ...Object.keys(DISK_FULL_MESSAGES),
   "global_search_timeout",
   "global_search_unreadable",
+  "undo_note_changed", "undo_path_taken", "undo_note_missing", "undo_folder_missing", "undo_text_expired", "undo_note_too_large",
+  "undo_not_recorded", "undo_not_applied", "undo_origin_uncertain", "undo_already_undone", "undo_permission_missing",
+  "undo_requires_obsidian", "undo_bridge_update_required", "undo_capture_failed", "undo_plan_unavailable", "undo_key_mismatch",
+  "undo_step_refused", "undo_step_uncertain",
   "link_index_building",
   "link_index_refresh_failed",
   "link_index_version_newer",
@@ -343,9 +359,17 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "headless_entry_changed",
   "headless_markdown_plan_changed",
   "headless_markdown_plan_forbidden",
+  "headless_markdown_plan_outdated",
+  "headless_markdown_sync_running_retry",
   "headless_markdown_publish_path_forbidden",
   "headless_publication_create_only",
   "hidden_path_write_refused",
+  "read_only_file",
+  "denied_folder",
+  "denied_folder_missing",
+  "denied_folders_tool_off",
+  "denied_folders_template_code",
+  "denied_folders_mismatch",
   "headless_recovery_database_blocked",
   "headless_markdown_invalid_path",
   "headless_create_target_exists",
@@ -353,6 +377,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "headless_markdown_plan_protected_key",
   "headless_note_path_spelling",
   "headless_date_policy_unavailable",
+  "headless_date_key_unsupported",
   "upstream_sync_write_blocked",
   "proposal_input_invalid",
   "proposal_authority_mismatch",
@@ -372,31 +397,14 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   BASE_FORMULA_ENGINE_REFUSAL,
   ...NOTE_NAME_REASON_CODES,
   ...NATIVE_MOVE_PUBLIC_REASON_CODES,
+  "move_batch_refused", "move_batch_duplicate", "move_batch_cycle", "move_input_ambiguous", "move_note_changed", "move_note_missing",
+  "move_requires_obsidian", "move_step_refused", "move_step_uncertain", "move_links_unverified", "move_unannounced_file",
   ...OPERON_REFUSAL_CODES,
   ...TEXT_PATCH_REFUSAL_CODES,
+  ...Object.keys(BASE_REFUSAL_MESSAGES),
+  ...Object.keys(WRITE_SWITCHES),
   ...APPLY_CONFIRMATION_REFUSAL_CODES,
   "atomic_bridge_version_unsupported",
-  "base_config_filter_invalid",
-  "base_config_last_view",
-  "base_config_name_invalid",
-  "base_config_operation_unsupported",
-  "base_config_patch_size",
-  "base_config_plan_not_found",
-  "base_config_projection_conflict",
-  "base_config_projection_mismatch",
-  "base_config_reference_invalid",
-  "base_config_result_invalid",
-  "base_config_section_invalid",
-  "base_config_source_too_large",
-  "base_config_target_missing",
-  "base_config_value_invalid",
-  "base_config_view_ambiguous",
-  "base_config_view_exists",
-  "base_config_view_invalid",
-  "base_config_view_missing",
-  "base_config_view_type_unknown",
-  "base_config_yaml_invalid",
-  "base_config_yaml_unsupported",
   "canvas_field_invalid",
   "canvas_field_unsupported",
   "canvas_node_type_invalid",
@@ -432,21 +440,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "atomic_write_status_not_sealed",
   "backend_binding_changed",
   "base_changed_during_selection",
-  "base_formula_expression_size",
-  "base_formula_layout_unsupported",
-  "base_formula_name_unsupported",
-  "base_formula_not_found",
-  "base_formula_operation_count",
-  "base_formula_plan_not_found",
-  "base_formula_projection_conflict",
-  "base_formulas_mapping_ambiguous",
-  "base_last_formula_delete_unsupported",
-  "base_mixed_line_endings",
   "base_or_selection_changed",
-  "base_yaml_extension_unsupported",
-  "base_yaml_invalid",
-  "base_yaml_reference_unsupported",
-  "base_yaml_root_not_mapping",
   "body_drift",
   "canvas_compiled_content_too_large",
   "canvas_edge_changed_before_incident_removal",
@@ -492,8 +486,6 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "create_result_identity_mismatch",
   "create_seal_mismatch",
   "date_preparation_failed",
-  "duplicate_base_formula",
-  "duplicate_base_formula_operation",
   "duplicate_frontmatter_key",
   "duplicate_patch_target",
   "empty_patch",
@@ -505,6 +497,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "frontmatter_projection_missing_or_invalid",
   "frontmatter_unclosed",
   "frontmatter_value_too_deep",
+  "frontmatter_value_not_well_formed",
   "frontmatter_value_too_large",
   "frontmatter_yaml_invalid",
   "incomplete_or_unsupported_selection",
@@ -517,7 +510,6 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "invalid_row_key",
   "operon_recovery_blocked_by_path_scope",
   "delete_backlink_limit",
-  "delete_bridge_grant_disabled",
   "delete_domain_mismatch",
   "delete_key_intent_conflict",
   "delete_key_mismatch",
@@ -546,12 +538,10 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "native_move_reference_unavailable",
   "native_move_seal_mismatch",
   "native_move_target_mismatch",
-  "file_create_disabled",
   "file_create_failed",
   "file_create_parent_missing",
   "file_create_request_invalid",
   "file_create_target_exists",
-  "note_create_disabled",
   "note_create_failed",
   "note_create_request_invalid",
   "note_create_target_exists",
@@ -582,6 +572,8 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "text_patch_projection_missing_or_invalid",
   "text_patch_total_too_large",
   "text_patch_value_invalid",
+  "text_patch_value_not_well_formed",
+  "note_content_not_well_formed",
   "text_patch_value_too_large",
   "too_many_patch_operations",
   "unsupported_date_property_configuration",
@@ -608,7 +600,10 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "date_preparation_unverified",
   "date_preparation_bridge_upgrade_required",
   "date_preparation_fdm_pending",
+  "date_preparation_sync_arriving",
   "date_preparation_not_started",
+  "date_preparation_would_remove_comments",
+  "date_preparation_would_change_values",
   "note_replace_base_changed",
   "note_write_bridge_upgrade_required",
   "markdown_bom_base_projection_unsupported",
@@ -618,6 +613,7 @@ export const SAFE_PUBLIC_REASON_CODES: ReadonlySet<string> = new Set<string>([
   "frontmatter_format_capability_missing",
   "frontmatter_format_changed",
   "frontmatter_empty_mapping_date_management",
+  "create_dates_require_frontmatter",
   "REVISION_CONFLICT",
   "OPERON_BRIDGE_REQUEST_INVALID",
   "OPERON_BRIDGE_UNAUTHORIZED",
@@ -755,7 +751,7 @@ const TARGET_BASE_FEATURES = new Set([
 
 function isSafeDiagnosticString(field: string, value: string): boolean {
   if (field === "requestId") return UUID.test(value);
-  if (field === "timestamp") {
+  if (field === "timestamp" || field === "retryAt") {
     return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u.test(value);
   }
   if (field === "transport") {
@@ -784,6 +780,7 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
   }
   if (field === "hint") return isNoteNameHint(value) || isNativeMoveHint(value);
   if (field === "refusedHost") return isDnsHostname(value);
+  if (field === "blockingPath") return isPlainVaultPath(value);
   // A suggestion is only released if it satisfies the shared name rule itself.
   if (CALLER_DERIVED_PUBLIC_FIELDS.has(field)) return checkNoteName(value, { extensions: null }).ok;
   if (field === "operationId") {
@@ -808,6 +805,7 @@ function isSafeDiagnosticValue(
   if (field === "validationIssues") return isPublicToolInputIssues(value);
   if (field === "unknownFilters") return isPublicUnknownWorkflowFilters(value);
   if (field === "formulaCheck") return isPublicFormulaCheck(value);
+  if (field === "taskCandidates") return isPublicTaskCandidates(value);
   if (typeof value === "string") return isSafeDiagnosticString(field, value);
   if (typeof value === "boolean") {
     return new Set([
@@ -820,7 +818,7 @@ function isSafeDiagnosticValue(
   if (typeof value === "number") {
     if (field === "targetBaseOffset") return Number.isInteger(value) && value >= 0 && value <= 4096;
     if (field === "declaredBaseOffset") return Number.isInteger(value) && value >= 0 && value <= 4096;
-    if (field === "affectedNoteCount") return Number.isInteger(value) && value >= 0 && value <= 1_000_000;
+    if (field === "affectedNoteCount" || field === "taskCandidateCount") return Number.isInteger(value) && value >= 0 && value <= 1_000_000;
     return (
       field === "httpStatus" &&
       Number.isInteger(value) &&
@@ -877,6 +875,7 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   const searchMessage = typeof reasonCode === "string" ? HEADLESS_SEARCH_MESSAGES.get(reasonCode) : undefined;
   if (searchMessage) return searchMessage;
   if (isObsidianConnectionReason(reasonCode)) return OBSIDIAN_CONNECTION_MESSAGES[reasonCode];
+  if (reasonCode === "disk_full" || reasonCode === "disk_full_after_write") return DISK_FULL_MESSAGES[reasonCode];
   if (reasonCode === "operon_bridge_capability_unavailable")
     return "The installed Operon Bridge does not offer this operation. Ask the vault owner to update it or check its permissions.";
   if (reasonCode === "global_search_unreadable")
@@ -903,6 +902,20 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
     return "The filesystem link index contains an invalid reference. Rebuild it with a fresh filesystem cache database.";
   if (reasonCode === "hidden_path_write_refused")
     return "Direct write tools refuse hidden vault paths (a path segment starting with '.'). Retrying will not change the result.";
+  if (reasonCode === "read_only_file")
+    return "The vault owner protected this file: it can be read, but not changed, created, moved, renamed or deleted here. Nothing was written. Do not retry, and do not try another tool or path: if it must change, ask the vault owner.";
+  if (reasonCode === "denied_folder")
+    return "The vault owner closed one or more folders to AI access. This request targets such a folder, or cannot be answered without it. Do not look for another route.";
+  if (reasonCode === "denied_folder_missing")
+    return "A folder listed in OBSIDIAN_DENIED_FOLDERS was renamed, moved or deleted. Vault access stays closed until the owner corrects the setting and restarts the server, or restores the folder.";
+  if (reasonCode === "denied_folders_tool_off")
+    return "This tool is turned off because the vault owner closed one or more folders to AI access, and its answer cannot be separated from them.";
+  if (reasonCode === "denied_folders_template_code")
+    return "Nothing was written: the text, or the note, task or template it comes from, holds <%, the start of a Templater command. While the vault owner closes folders to AI access, tools do not write or copy code that a plugin of Obsidian could run on the closed notes.";
+  if (reasonCode === "denied_folders_mismatch")
+    return installedBySetup()
+      ? "The list of folders closed to AI access changed after this session started. Nothing was sent to the vault. Ask the person to restart this AI application: its tools then answer again, with the new list."
+      : "This client closes vault folders with OBSIDIAN_DENIED_FOLDERS, but the shared server does not close the same ones. Nothing was sent to it. The owner must give both the same setting, then restart the server.";
   if (reasonCode === "headless_publication_create_only")
     return "Headless publication only allows the configured Markdown note families in configured agent directories.";
   if (reasonCode === "headless_markdown_invalid_path")
@@ -956,11 +969,21 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "invalid_frontmatter")
     return "Le frontmatter doit être une table YAML valide sans clés dupliquées.";
   if (reasonCode === "date_preparation_unverified")
-    return "La préparation des dates a pu modifier ou normaliser la note. Utilisez obsidian_operation_close avec datePreparationPaths pour une revue administrative avant reprise.";
+    return "La préparation des dates a pu ajouter des dates à la note ou en normaliser l'en-tête, sans vérification possible : les plans sur cette note sont bloqués par un verrou. Relisez la note et dites à la personne ce qui a changé, ou que vous ne pouvez pas le savoir si vous ne l'aviez pas lue avant. Attendez une minute, puis relancez le plan : le verrou se lève dès que cette préparation ne peut plus agir. Avec le profil operational ou full, obsidian_operation_close et datePreparationPaths le lèvent aussi.";
   if (reasonCode === "date_preparation_bridge_upgrade_required")
     return "La note n'a pas encore de date de création et le Bridge installé ne peut pas prouver celle que le gestionnaire de dates écrirait. Rien n'a été modifié et la note n'est pas verrouillée. Demandez au propriétaire du coffre de mettre à jour l'Atomic Write Bridge (0.9.2 ou plus), puis relancez le plan. Ne réessayez pas avant.";
+  if (reasonCode === "date_preparation_would_remove_comments")
+    return "La note n'a pas encore de date de création, et la faire dater par le plugin de dates supprimerait les commentaires de ses propriétés. Rien n'a été modifié. Demandez au propriétaire du coffre d'ajouter cette date dans Obsidian ou de déplacer ces commentaires dans le corps de la note, puis relancez le plan. Ne réessayez pas avant.";
+  if (reasonCode === "date_preparation_would_change_values")
+    return "La note n'a pas encore de date de création, et la faire dater par le plugin de dates changerait le texte d'une valeur de ses propriétés, comme 1.50 qui devient 1.5 ou 007 qui devient 7. Rien n'a été modifié. Demandez au propriétaire du coffre d'ajouter lui-même la date de création dans Obsidian, en mode source, puis relancez le plan : il nommera avant l'accord ce que le plugin de dates réécrira. Les guillemets transforment un nombre en texte : ne les conseillez que pour un code ou un numéro de téléphone, comme 007 ou 0612345678. Ne réessayez pas avant.";
+  if (reasonCode === "headless_date_key_unsupported")
+    return "Nothing was written. This note has a date property whose name is between quotes, or written in another unusual way, and without Obsidian this server cannot update that date. Remove the quotes around the name of that property with obsidian_note_replace_plan, keeping its value, then plan this change again; or make the change while Obsidian is open.";
+  if (reasonCode === "create_dates_require_frontmatter")
+    return "La note n'a pas été créée. Un plugin de dates est actif dans ce coffre et le contenu n'a aucune propriété : ajoutez au moins une propriété en tête de la note, puis relancez le plan.";
   if (reasonCode === "date_preparation_fdm_pending")
     return "Le gestionnaire de dates ou une autre préparation occupe encore la file ; rien n'a été modifié par cette préparation. Relancez le plan dans une trentaine de secondes.";
+  if (reasonCode === "date_preparation_sync_arriving")
+    return "Obsidian Sync vient d'apporter cette note, et le gestionnaire de dates n'y écrit rien pendant environ une minute. Rien n'a été modifié et la note n'est pas verrouillée. Relancez le plan à partir de l'heure indiquée dans retryAt (UTC). Si ce refus revient trois fois, arrêtez et dites à la personne qu'Obsidian Sync n'a pas fini d'apporter cette note.";
   if (reasonCode === "date_preparation_not_started")
     return "La préparation des dates n'a pas démarré ; rien n'a été modifié par cette préparation. Relisez la note puis relancez le plan.";
   if (reasonCode === "note_write_bridge_upgrade_required")
@@ -972,7 +995,7 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
   if (reasonCode === "note_replace_date_preparation_required")
     return "La note doit recevoir une date de création. Ouvrez-la et enregistrez-la dans Obsidian, attendez que le gestionnaire de dates ait terminé, puis relisez-la avec obsidian_read_note et reconstruisez le remplacement à partir du contenu et de l’empreinte renvoyés.";
   if (reasonCode === "note_replace_date_preparation_locked")
-    return "Une préparation de date précédente reste verrouillée. Demandez au propriétaire du coffre de la vérifier avec obsidian_operation_close et datePreparationPaths. Après résolution, relisez la note avec obsidian_read_note avant de reconstruire le remplacement.";
+    return "Une préparation de date précédente reste verrouillée. Après une minute de calme, un plan obsidian_text_patch ou obsidian_frontmatter_patch sur cette note lève le verrou ; avec le profil operational ou full, obsidian_operation_close et datePreparationPaths le lèvent aussi. Après résolution, relisez la note avec obsidian_read_note avant de reconstruire le remplacement.";
   if (reasonCode === "effect_attempt_limit_reached")
     return "La limite de tentatives de cette opération est atteinte. Consultez son statut avant toute nouvelle action ; ne rejouez pas un effet incertain.";
   if (reasonCode === "atomic_bridge_version_unsupported")
@@ -985,16 +1008,17 @@ function reasonedPublicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): 
     return "The note is linked from other notes. Inspect them with obsidian_note_links, then replan with acknowledgeBacklinks=true to delete it anyway; those links will become unresolved, they are not rewritten.";
   if (reasonCode === "delete_trash_preference_permanent")
     return "The vault's Deleted files preference is permanent deletion. This operation only moves a note to a trash and never deletes outright; ask the vault owner to change the preference.";
-  if (reasonCode === "delete_bridge_grant_disabled")
-    return "Governed note deletion is not enabled in the Atomic Write Bridge settings. Ask the vault owner to enable it.";
   if (reasonCode === "operon_recovery_blocked_by_path_scope")
     return "Operon recovery is disabled by policy while OPERON_MUTATION_ALLOWED_PATH_PREFIXES is set; this is a refusal, not an empty list, and retrying will not change it. Do not replay the original mutation or relax the allowlist. Keep any known recoveryRef, inspect the affected task with authorized reads, and ask the vault owner to review it.";
   if (isOperonRefusalCode(reasonCode)) return OPERON_REFUSAL_MESSAGES[reasonCode];
   if (isApplyConfirmationRefusalCode(reasonCode)) return APPLY_CONFIRMATION_REFUSAL_MESSAGES[reasonCode];
   if (code === BaseErrorCode.VALIDATION_ERROR && isTextPatchRefusalCode(reasonCode))
     return TEXT_PATCH_REFUSAL_MESSAGES[reasonCode];
+  if (isBaseRefusalCode(reasonCode)) return BASE_REFUSAL_MESSAGES[reasonCode];
   if (typeof reasonCode === "string" && NATIVE_MOVE_PUBLIC_REASON_CODES.includes(reasonCode))
     return "The note move was refused. See reasonCode and hint.";
+  if (isWriteSwitchRefusalCode(reasonCode)) return writeSwitchMessage(reasonCode);
+  if (reasonCode === "write_mode_readonly" || reasonCode === "write_requires_full_mode") return serverWriteModeMessage(reasonCode);
   if (code === BaseErrorCode.VALIDATION_ERROR && isNoteNameReasonCode(reasonCode))
     return "The note path is not a valid name on every platform and in Obsidian. See hint and suggestedPath.";
   switch (code) {
@@ -1561,6 +1585,9 @@ export function publicMcpToolErrorPayload(
     retryable: publicDetails.retryable,
     mutationMayHaveApplied: publicDetails.mutationMayHaveApplied,
   });
+  const instead = reasonCode === "denied_folders_tool_off" ? ` ${insteadOfTool(options.toolName)}` : "";
+  const text = publicErrorMessage(code, reasonCode, publicDetails.retryable);
+  const message = (guidance.nextAction === "retry" ? text : text.replace(/\bRetry later\./u, "Follow nextAction.")) + instead;
   return {
     ok: false,
     requestId:
@@ -1569,9 +1596,9 @@ export function publicMcpToolErrorPayload(
         : undefined,
     error: {
       code,
-      message: guidance.nextAction === "retry"
-        ? publicErrorMessage(code, reasonCode, publicDetails.retryable)
-        : publicErrorMessage(code, reasonCode, publicDetails.retryable).replace(/\bRetry later\./u, "Follow nextAction."),
+      // The fixed texts speak of a refusal before any write: this one came after a possible change.
+      message: guidance.mutationMayHaveApplied
+        ? message.replaceAll("Nothing was changed.", "The file may already have changed: read it again first.") : message,
       details: { ...publicDetails, ...(indexFreshness && { indexFreshness }), ...guidance },
     },
   };

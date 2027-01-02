@@ -133,6 +133,7 @@ own locked install, e.g. `npm --prefix plugins/obsidian-operon-bridge ci`.
 | Operon | `npm run check:operon` |
 | Atomic write / Bases Bridge | `npm run check:atomic-write` / `npm run check:bases-bridge` |
 | Governed family | Relevant `npm run test:governed-frontmatter`, `npm run test:governed-base`, `npm run test:governed-canvas` or `npm run test:governed-text-patch` |
+| Folders closed to AI access, or any new tool | `npm run test:denied-folders` |
 | Tool surface / model routing | `npm run test:profiles` and `npm run test:tool-routing` |
 
 For a focused server script importing `dist/`, run `npm run build` first; use the
@@ -147,6 +148,8 @@ packaging, and `test:tool-routing` (the scorer's clean-checkout rebuild).
 `.github/workflows/runtime.yml` runs broad cross-platform checks on PRs;
 `mcp-2026-dual-stack.yml` adds its path-selected matrix and gateway gate, and
 `p6-tool-routing-evaluation.yml` owns the authoritative routing scorer run.
+`macos.yml` runs the installer, closed folders, undo, moves and stdio suites on macOS;
+it is not a required check.
 Pull request CI skips all jobs for draft PRs and runs when the PR is marked ready
 for review and on subsequent pushes while it stays ready, subject to the existing
 filters.

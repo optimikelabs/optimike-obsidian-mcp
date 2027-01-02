@@ -13,6 +13,7 @@ export const TOOL_GROUP_IDS = [
   "assets.governed",
   "admin",
   "bases.compat",
+  "bases.config",
   "bases.direct",
   "bases.governed",
   "bases.read",
@@ -168,6 +169,9 @@ const GOVERNED_OPERATION_TOOL_NAMES = [
   "obsidian_note_delete_plan",
   "obsidian_note_delete_apply",
   "obsidian_note_delete_status",
+  "obsidian_undo_plan",
+  "obsidian_undo_apply",
+  "obsidian_undo_status",
   "obsidian_note_replace_plan",
   "obsidian_note_replace_apply",
   "obsidian_note_replace_status",
@@ -325,7 +329,7 @@ function defineTool(
 
 /** Recovery is a domain contract, not a mandatory synthetic fourth tool. */
 export function governedLifecycleRoles(family: string): readonly GovernedLifecycleRole[] {
-  return ["note-move", "note-delete", "note-create", "base-create", "canvas-create", "base-rows", "asset-import"].includes(family)
+  return ["note-move", "note-delete", "note-create", "base-create", "canvas-create", "base-rows", "asset-import", "undo"].includes(family)
     ? ["plan", "apply", "status"]
     : ["plan", "apply", "status", "recover"];
 }
@@ -445,6 +449,7 @@ export const TOOL_SURFACE_REGISTRY: readonly ToolSurfaceEntry[] = [
   // and `full` profiles, never by `standard` or `authoring`.
   ...governedFamily("obsidian_note_delete", "notes.direct.admin", "note-delete"),
   ...governedFamily("obsidian_note_create", "notes.governed", "note-create"),
+  ...governedFamily("obsidian_undo", "notes.governed", "undo"),
 
   defineTool(
     "obsidian_manage_frontmatter",
@@ -535,7 +540,7 @@ export const TOOL_SURFACE_REGISTRY: readonly ToolSurfaceEntry[] = [
     "base-formula-patch",
   ),
   ...governedFamily("bases_create", "bases.governed", "base-create"),
-  ...governedFamily("bases_config_patch", "bases.governed", "base-config-patch"),
+  ...governedFamily("bases_config_patch", "bases.config", "base-config-patch"),
 
   defineTool(
     "obsidian_manage_canvas",

@@ -65,6 +65,7 @@ function assertValidJsonSchema2020_12(schema, location) {
 function checkTools(tools, label) {
   assert.ok(tools.length > 0, `${label}: tools/list must not be empty`);
   for (const tool of tools) {
+    assert.equal(tool.inputSchema.$schema, undefined, `${label}.${tool.name}: the dialect is not sent with every input`);
     assertValidJsonSchema2020_12(
       tool.inputSchema,
       `${label}.${tool.name}.inputSchema`,

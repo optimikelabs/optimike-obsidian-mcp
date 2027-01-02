@@ -1,12 +1,17 @@
 import { inspectInstructionsRoot, instructionsRootProof } from "../../../src/services/vaultInstructionsRoot.js";
+import { REVIEW_WRITE_REQUEST_COMMAND, writeRequestFile } from "../../../src/setup/writeRequest.js";
 import type { LocalRestApiPublicApi } from "obsidian-local-rest-api";
+import { fileBeingEdited, finishEditorSaves, showWrittenContent } from "../../shared/openEditors";
 import { describeRestRoutes } from "../../shared/restOpenApi";
 import { settingsText } from "../../shared/settingsLanguage";
 import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
 import {
   parseLinktext,
   parseYaml,
   stringifyYaml,
+  Modal,
+  Notice,
   Plugin,
   PluginSettingTab,
   getLanguage,
@@ -27,13 +32,14 @@ import {
   parseCanvasReadRequest,
   parseNoteInspectRequest,
   parseNoteLinksRequest,
+  parseResolveLinksRequest,
   parseReadRequest,
   parseDatePreparationRequest,
   sha256,
 } from "./contract.js";
 import { getFrontmatterDateIntegrationContract } from "./modifiedTimeIntegrations.js";
 import { dateManagementScope, createTemplateDateGuard } from "./dateManagementScope.js";
-import { createDatePreparation, DatePreparationDeferred, DatePreparationError, FILE_STAT_PROVENANCE_CONTRACT_VERSION } from "./datePreparation.js";
+import { createDatePreparation, DatePreparationArriving, DatePreparationDeferred, DatePreparationUnchanged, DatePreparationError, FILE_STAT_PROVENANCE_CONTRACT_VERSION } from "./datePreparation.js";
 import { readNoteUtf8 } from "./readNoteUtf8.js";
 import { createFdmCompletion } from './fdmCompletion.js';
 import { projectNoteLinks } from "./noteLinks.js";
@@ -42,7 +48,9 @@ import { createNoteCreateRoutes } from "./noteCreateRoutes.js";
 import { createVaultFileCreateRoutes } from "./vaultFileCreateRoutes.js";
 import { createNativeNoteMoveRoutes } from "./nativeNoteMoveRoutes.js";
 import { createNoteDeleteRoutes } from "./noteDeleteRoutes.js";
+import { createWriteRequestWindow } from "./writeRequestWindow.js";
 import { inspectFrontmatterFormat, InvalidFrontmatter } from "./frontmatterFormat.js";
+import { parseTaskToggleRequest, TASK_TOGGLE_CONTRACT_VERSION, toggleTaskLine } from "./taskToggle.js";
 import {
   EFFECT_FENCE_CONTRACT_VERSION,
   EFFECT_FENCE_MAX_ATTEMPTS_PER_REQUEST,
@@ -140,7 +148,7 @@ type AtomicPublicErrorDescriptor = {
   code: string;
   reasonCode: string;
   status: "blocked" | "conflict" | "not_found" | "rejected";
-  retryable: false;
+  retryable: boolean;
   message: string;
 };
 
@@ -215,6 +223,15 @@ const ATOMIC_PUBLIC_ERRORS: Record<string, AtomicPublicErrorDescriptor> = {
     code: "date_preparation_fdm_pending", reasonCode: "date_preparation_fdm_pending", status: "conflict", retryable: false,
     message: "The date manager still has pending work for this note; nothing was prepared. Plan again shortly.",
   },
+  date_preparation_sync_arriving: {
+    code: "date_preparation_sync_arriving", reasonCode: "date_preparation_sync_arriving", status: "conflict", retryable: true,
+    message: "Obsidian Sync just brought this note and the date manager leaves it alone for now; nothing was prepared. Plan again from retryAt.",
+  },
+  // Internal: tells the server that it can release the lock of this attempt.
+  date_preparation_unchanged: {
+    code: "date_preparation_unchanged", reasonCode: "date_preparation_unchanged", status: "blocked", retryable: false,
+    message: "The date manager did not date this note; its content is unchanged and nothing is pending.",
+  },
   effect_fence_refused: {
     code: "effect_fence_refused", reasonCode: "effect_fence_refused", status: "blocked", retryable: false,
     message: "The write attempt was revoked, replayed or superseded; it produced no effect.",
@@ -237,7 +254,7 @@ const ATOMIC_PUBLIC_ERRORS: Record<string, AtomicPublicErrorDescriptor> = {
 
 function safeErrorDetails(
   details: unknown,
-): { actualSha256: string } | undefined {
+): { actualSha256: string } | { retryAt: string } | undefined {
   if (!isObjectLike(details)) {
     return undefined;
   }
@@ -246,6 +263,8 @@ function safeErrorDetails(
   } catch {
     return undefined;
   }
+  const retryAt = safeProperty(details, "retryAt");
+  if (typeof retryAt === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(retryAt)) return { retryAt };
   const actualSha256 = safeProperty(details, "actualSha256");
   return typeof actualSha256 === "string" &&
     /^[a-f0-9]{64}$/u.test(actualSha256)
@@ -418,7 +437,43 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
     });
     // Themes and snippets define callout types; rebuild the catalog when CSS changes.
     this.registerEvent(this.app.workspace.on("css-change", () => this.noteInspector.invalidateCallouts()));
+    this.watchWriteRequests(basePath);
     void this.registerRestExtension();
+  }
+
+  /** The installer never turns writing on: it leaves a request, and the person answers here. */
+  private watchWriteRequests(basePath: string): void {
+    const directory = join(basePath, this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`);
+    const requests = createWriteRequestWindow({
+      get file() { return join(directory, writeRequestFile(basePath)); },
+      vault: basePath,
+      allowed: () => this.allowWrites && this.allowNoteCreates,
+      movesOpen: () => this.allowNativeMoves,
+      allow: async () => {
+        const before = [this.allowWrites, this.allowNoteCreates] as const;
+        this.allowWrites = this.allowNoteCreates = true;
+        try {
+          await this.saveSettings();
+        } catch (error) {
+          [this.allowWrites, this.allowNoteCreates] = before;
+          throw error;
+        }
+      },
+      window: () => new Modal(this.app),
+      notice: (message) => void new Notice(message, 10_000),
+      text: settingsText(getLanguage),
+    });
+    this.register(() => requests.dispose());
+    this.addCommand({
+      id: REVIEW_WRITE_REQUEST_COMMAND,
+      name: settingsText(getLanguage)("Answer a pending write request", "Répondre à une demande d’écriture en attente"),
+      checkCallback: (checking) => {
+        const pending = requests.pending();
+        if (pending && !checking) requests.review();
+        return pending;
+      },
+    });
+    this.app.workspace.onLayoutReady(() => requests.review());
   }
 
   async saveSettings(): Promise<void> {
@@ -544,7 +599,9 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
             datePreparation: { contractVersion: 1, supported: true, fileStatProvenance: { contractVersion: FILE_STAT_PROVENANCE_CONTRACT_VERSION } },
             effectFence: this.effectFence.capability(),
             frontmatterFormat: { contractVersion: 1, supported: typeof (this.app as any).metadataTypeManager?.getAssignedWidget === "function" },
+            noteLinks: { resolve: true },
             noteInspect: { contractVersion: NOTE_INSPECT_CONTRACT_VERSION, supported: true },
+            taskToggle: { contractVersion: TASK_TOGGLE_CONTRACT_VERSION, supported: true },
             nativeMove: this.nativeMove?.capabilities() ?? { supported: false, enabled: false },
             noteCreate: this.noteCreate?.capabilities() ?? { supported: false, enabled: false },
             baseCreate: this.baseCreate?.capabilities() ?? { supported: false, enabled: false },
@@ -627,6 +684,31 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
         });
 
       api
+        .addRoute(`${ATOMIC_WRITE_REST_PREFIX}/tasks/toggle-preview`)
+        .post(async (req: any, res: any) => {
+          let request: ReturnType<typeof parseTaskToggleRequest>;
+          try {
+            request = parseTaskToggleRequest(req?.body);
+          } catch {
+            sendJson(res, 400, errorPayload("invalid_request"));
+            return;
+          }
+          try {
+            assertBindingFingerprint(request.bindingFingerprint, this.bindingFingerprint);
+            // Computes the lines only. The caller seals them in a plan, applied by /notes/cas.
+            sendJson(res, 200, {
+              ok: true,
+              contractVersion: TASK_TOGGLE_CONTRACT_VERSION,
+              bindingFingerprint: this.bindingFingerprint,
+              ...await toggleTaskLine(this.app, request),
+            });
+          } catch (error) {
+            const conflict = safeInstanceOf(error, BindingConflictError);
+            sendJson(res, conflict ? 409 : 500, errorPayload(conflict ? "binding_conflict" : "read_error"));
+          }
+        });
+
+      api
         .addRoute(`${ATOMIC_WRITE_REST_PREFIX}/canvas/read`)
         .post(async (req: any, res: any) => {
           let request: ReturnType<typeof parseCanvasReadRequest>;
@@ -697,6 +779,8 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
             let beforeSha256 = "";
             let settleEffect: (() => void) | undefined;
             let written: string;
+            let hideWrite: (() => void) | undefined;
+            await finishEditorSaves(this.app, [request.path]);
             try {
               written = await this.app.vault.process(
                 this.file(request.path, "canvas"),
@@ -706,12 +790,17 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
                     request.expectedSha256,
                     request.nextContent,
                   );
+                  if (fileBeingEdited(this.app, [request.path])) throw new HashConflictError(result.beforeSha256);
                   // Effect point: the fence and the CAS decide in the same synchronous callback.
                   settleEffect = this.effectFence.enter(request.fence);
+                  hideWrite = showWrittenContent(this.app, request.path, current, result.content);
                   beforeSha256 = result.beforeSha256;
                   return result.content;
                 },
               );
+            } catch (error) {
+              hideWrite?.();
+              throw error;
             } finally {
               settleEffect?.();
             }
@@ -756,6 +845,26 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
               errorPayload(notFound ? "canvas_not_found" : "write_error"),
             );
           }
+        });
+
+      api
+        .addRoute(ATOMIC_WRITE_REST_PREFIX + "/notes/links/resolve")
+        .post(async (req: any, res: any) => {
+          let request: ReturnType<typeof parseResolveLinksRequest>;
+          try {
+            request = parseResolveLinksRequest(req?.body);
+          } catch {
+            sendJson(res, 400, errorPayload("invalid_request"));
+            return;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            contractVersion: ATOMIC_WRITE_CONTRACT_VERSION,
+            path: request.path,
+            targets: request.links.map(
+              (link) => this.app.metadataCache.getFirstLinkpathDest(link, request.path)?.path ?? null,
+            ),
+          });
         });
 
       api
@@ -913,6 +1022,7 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
         try {
           assertBindingFingerprint(request.bindingFingerprint, this.bindingFingerprint);
           this.templateDateGuard?.ensure();
+          await finishEditorSaves(this.app, [request.path]);
           const prepared = await this.datePreparation(request);
           const content = prepared.content;
           sendJson(res, 200, { ok: true, contractVersion: 1, path: request.path, content,
@@ -922,7 +1032,9 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
           if (safeInstanceOf(error, BindingConflictError)) sendJson(res, 409, errorPayload("binding_conflict"));
           else if (safeInstanceOf(error, EffectFenceRefused)) sendJson(res, 403, errorPayload("effect_fence_refused"));
           else if (safeInstanceOf(error, DatePreparationDeferred)) sendJson(res, 409, errorPayload("date_preparation_fdm_pending"));
+          else if (error instanceof DatePreparationArriving) sendJson(res, 409, errorPayload("date_preparation_sync_arriving", undefined, { retryAt: new Date(error.retryAtMs).toISOString() }));
           else if (safeInstanceOf(error, HashConflictError)) sendJson(res, 409, errorPayload("hash_conflict", undefined, safeHashConflictDetails(error)));
+          else if (safeInstanceOf(error, DatePreparationUnchanged)) sendJson(res, 422, errorPayload("date_preparation_unchanged"));
           else if (safeInstanceOf(error, DatePreparationError)) sendJson(res, 422, errorPayload("atomic_write_creation_property_missing"));
           else sendJson(res, 500, errorPayload("date_preparation_failed"));
         }
@@ -960,6 +1072,7 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
             );
             this.templateDateGuard?.ensure();
             let beforeSha256 = "";
+            await finishEditorSaves(this.app, [request.path]);
             const completionToken = await this.fdmCompletion.beginForPath(request.path);
             let written: string;
             let settleEffect: (() => void) | undefined;
@@ -971,6 +1084,7 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
                   request.expectedSha256,
                   request.nextContent,
                 );
+                if (fileBeingEdited(this.app, [request.path])) throw new HashConflictError(result.beforeSha256);
                 // Effect point: a revocation handled before this callback refuses the
                 // write; one handled after it observes effect_in_progress/settled.
                 settleEffect = this.effectFence.enter(request.fence);

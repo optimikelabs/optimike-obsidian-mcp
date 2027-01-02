@@ -4,6 +4,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { requireAtomicBridgeVersion } from "./atomicBridgeVersion.js";
 import type { AtomicWriteBackend } from "./operations/obsidianNoteReplaceOperationAdapter.js";
 import type { OperationReceipt } from "./operations/contract.js";
+import { changesValueText, clipComments, describeFrontmatterLoss, type FrontmatterLoss } from "./frontmatterSource.js";
 
 const WarningSchema = z.object({
   key: z.string().max(1024),
@@ -20,6 +21,42 @@ export type FrontmatterAssessment = {
   normalization: { applied: boolean; reason?: string; sourceSha256?: string; normalizedSha256?: string; beforeFrontmatterSha256?: string; afterFrontmatterSha256?: string };
   typeWarnings: FrontmatterTypeWarning[];
 };
+
+/** What a plan changes in the header beyond the requested values, in words, before the caller applies it.
+ * - requested_property: comments inside the lines of a property the caller changes or deletes;
+ * - server_rewrite: a header the compiler cannot edit in place is written in Obsidian's own format;
+ * - date_plugin_rewrite: the active date plugin may write the header again after this write. */
+export type FrontmatterChange = FrontmatterLoss & {
+  cause: "requested_property" | "server_rewrite" | "date_plugin_rewrite";
+  plugins?: string[];
+  /** The note uses CRLF: Obsidian writes the lines between the two "---" with LF. */
+  lineEndings?: "LF";
+};
+
+export function requestedPropertyChange(removedComments: string[]): FrontmatterChange[] {
+  return removedComments.length ? [{ cause: "requested_property", ...clipComments(removedComments), reformattedProperties: [] }] : [];
+}
+
+export function frontmatterLoss(before: string, after: string): FrontmatterLoss {
+  return describeFrontmatterLoss(frontmatterEnvelope(before)?.yaml ?? "", frontmatterEnvelope(after)?.yaml ?? "");
+}
+
+/** True when a rewritten header would no longer hold the same words in its values. */
+export function frontmatterValuesChange(before: string, after: string): boolean {
+  return changesValueText(frontmatterEnvelope(before)?.yaml ?? "", frontmatterEnvelope(after)?.yaml ?? "");
+}
+
+/** The same note with another header text between its delimiters. */
+export function withFrontmatter(content: string, yaml: string): string {
+  const envelope = frontmatterEnvelope(content);
+  return envelope ? content.slice(0, envelope.start) + yaml + content.slice(envelope.end) : content;
+}
+
+/** What a date plugin may leave of `content` when it writes the header again as `yaml`: with the line endings of the
+ * note, or with the LF Obsidian writes. */
+export function pluginWrittenForms(content: string, yaml: string): string[] {
+  return [...new Set([yaml, yaml.replace(/\r\n/gu, "\n")])].map((form) => withFrontmatter(content, form));
+}
 
 export function frontmatterAssessment(source: string, normalized: string, warnings: FrontmatterTypeWarning[]): FrontmatterAssessment {
   const digest = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
@@ -91,7 +128,9 @@ export async function inspectNativeFrontmatter(backend: Pick<AtomicWriteBackend,
   const envelope = frontmatterEnvelope(content);
   if (!envelope) return { content, warnings: [] as FrontmatterTypeWarning[], normalized: false, bindingFingerprint: binding };
   let result: z.infer<typeof ResultSchema>;
-  try { result = ResultSchema.parse(await backend.inspectFrontmatterFormat(envelope.yaml)); } catch (error) {
+  // Obsidian reads a header of comments alone as null, which the Bridge refuses: it holds no property, like an empty one.
+  const hasProperties = envelope.yaml.split("\n").some(line => !/^\s*(?:#|$)/u.test(line));
+  try { result = ResultSchema.parse(await backend.inspectFrontmatterFormat(hasProperties ? envelope.yaml : "")); } catch (error) {
     if (error instanceof McpError && error.code === BaseErrorCode.VALIDATION_ERROR && error.details?.reasonCode === "invalid_frontmatter") {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The frontmatter must be a valid YAML mapping without duplicate keys.", { reasonCode: "invalid_frontmatter" });
     }

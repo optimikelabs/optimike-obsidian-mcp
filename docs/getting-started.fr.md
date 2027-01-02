@@ -11,6 +11,77 @@ Il faut [Node.js](https://nodejs.org) 22.13 ou plus récent, Git et Obsidian
 Desktop. Les commandes ci-dessous marchent dans PowerShell et dans un terminal
 macOS ou Linux.
 
+## Le plus court : une phrase pour votre IA
+
+Dans Claude Code ou Codex, collez :
+
+```text
+Installe-moi Optimike Obsidian MCP : lance « npx -y optimike-obsidian-mcp@latest guide » et suis les instructions affichées. Si npx manque, aide-moi d’abord à installer Node.js LTS depuis https://nodejs.org.
+```
+
+Il faut [Node.js](https://nodejs.org) 22.13 ou plus récent et Obsidian Desktop.
+L’installateur de Node.js demande votre mot de passe administrateur sur Mac, et l’accord
+d’un administrateur sous Windows ; la suite n’en demande pas. Claude Desktop seul ne peut
+pas exécuter la phrase : collez-la dans Claude Code ou Codex, et Claude Desktop sera
+relié aussi.
+
+Votre IA demande quel coffre relier (ou crée un coffre d’essai) et si vous voulez qu’elle
+y écrive. Il vous reste au plus trois gestes :
+
+1. Dans Obsidian, choisir **Faire confiance à l’auteur et activer les modules** s’il le
+   demande. Cela démarre tous les modules communautaires déjà listés dans ce coffre, pas
+   seulement ceux qui viennent d’être installés.
+2. Si vous voulez l’écriture, choisir **Autoriser** dans la fenêtre « Laisser votre IA
+   écrire dans ce coffre ? ». La fermer, ou choisir **Garder la lecture seule**, laisse
+   l’IA en lecture seule. La question est posée même si les réglages d’écriture du coffre
+   sont déjà activés, par exemple dans un coffre copié ou synchronisé.
+3. Redémarrer votre application d’IA à la fin.
+
+| Vous voulez                        | Commande                                                   |
+| ---------------------------------- | ---------------------------------------------------------- |
+| Voir chaque changement avant       | `npx -y optimike-obsidian-mcp@latest setup --dry-run`      |
+| Mettre à jour serveur et extensions | `npx -y optimike-obsidian-mcp@latest update`              |
+| Revenir à la version précédente    | `npx -y optimike-obsidian-mcp@latest rollback`             |
+| Demander, ou interdire, l’écriture | `npx -y optimike-obsidian-mcp@latest setup --writes on` (ou `off`) |
+| Fermer un dossier à l’IA           | `npx -y optimike-obsidian-mcp@latest setup --denied-folders "Journal"` |
+| Le rouvrir                         | `npx -y optimike-obsidian-mcp@latest setup --reopen-folders "Journal"` |
+| Retirer ce qui a été installé      | `npx -y optimike-obsidian-mcp@latest uninstall`            |
+
+Bon à savoir :
+
+- Les fichiers de réglages de Claude et de Codex sont sauvegardés, et seule
+  l’entrée de ce serveur change. La clé API reste dans les réglages d’Obsidian :
+  elle n’est jamais affichée ni copiée.
+- Un seul coffre est relié à la fois. Relancer `setup` ne casse jamais une
+  installation : la commande la poursuit ou la répare.
+- Une mise à jour recharge une fois la fenêtre d’Obsidian. Une session d’IA déjà
+  ouverte marque une courte pause, puis continue avec le nouveau serveur ;
+  redémarrez-la pour voir les nouveaux outils.
+- Écrire veut dire créer et modifier des notes. Seul votre clic dans
+  Obsidian l’autorise. Déplacer garde son propre réglage, coupé au départ, dans ceux
+  d’Optimike Atomic Write Bridge. Cette installation ne supprime pas vos notes. Annuler une
+  création met à la corbeille la note que l’IA vient de créer, si **Autoriser les suppressions
+  gouvernées de notes** est activé.
+  [Ce que cela protège, et ce que cela ne protège pas](../SECURITY.fr.md#installateur-et-autorisation-décrire).
+- Nommez les dossiers à fermer : les outils de ce serveur n’en montrent pas les notes à l’IA
+  et n’y écrivent pas. Elle peut encore vérifier un titre ou un lien qu’elle devine, ou lire
+  ces notes par un autre accès à votre disque. Répétez `--denied-folders` pour chaque dossier.
+  Fermer est immédiat ; seul votre clic dans Obsidian rouvre un dossier. Les mises à jour les
+  gardent fermés. Pendant ce temps, les Bases ne s’interrogent pas, et la recherche est un peu
+  plus lente (environ 1 s au lieu de 0,7 s sur 10 000 notes d’essai).
+  [En savoir plus sur les dossiers fermés](denied-folders.fr.md).
+- Avec plusieurs coffres, donnez le chemin complet du coffre plutôt que son numéro.
+- Avec nvm ou un autre gestionnaire de versions de Node.js, relancez `setup` avant de
+  supprimer la version utilisée aujourd’hui : les applications d’IA démarrent le serveur
+  avec elle.
+- Une installation faite à la main, comme ci-dessous, n’est pas remplacée en
+  silence : la commande s’arrête et demande. Le remplacement garde les réglages des plugins
+  dans Obsidian et les dossiers qu’elle ferme, et commence en lecture seule. La commande nomme
+  un serveur posé à la main qu’elle laisse en place, par exemple dans le `.mcp.json` d’un
+  projet : celui-là garde ses propres droits.
+
+La suite de cette page décrit la même installation à la main, depuis les sources.
+
 ## 1. Laisser le serveur parler à Obsidian
 
 1. Dans Obsidian, installez et activez l’extension communautaire
@@ -28,10 +99,10 @@ Ouvrez la [dernière version publiée](https://github.com/optimikelabs/optimike-
 Notez son numéro et téléchargez `optimike-bridge-bundle-v<version>.zip` depuis la
 même page : l’étape 3 en a besoin.
 
-Remplacez `v4.1.1` par ce numéro :
+Remplacez `v4.2.0` par ce numéro :
 
 ```bash
-git clone --branch v4.1.1 https://github.com/optimikelabs/optimike-obsidian-mcp.git
+git clone --branch v4.2.0 https://github.com/optimikelabs/optimike-obsidian-mcp.git
 cd optimike-obsidian-mcp
 npm install
 npm run build
@@ -43,9 +114,10 @@ pour l’étape 3.
 
 ## 3. Installer les extensions Obsidian de la même version
 
-Lire et chercher dans les notes marche sans cette étape. Les Bases, les
-écritures vérifiées et les tâches Operon ont besoin des extensions livrées avec
-la version, appelées Bridges.
+Lire et chercher dans les notes marche sans cette étape, mais sans le Bridge
+Atomic Write une recherche s’arrête à 1 000 notes candidates et signale un
+résultat partiel. Les Bases, les écritures vérifiées et les tâches Operon ont
+besoin des extensions livrées avec la version, appelées Bridges.
 
 1. Décompressez le zip hors de votre coffre, et ouvrez un terminal dans le
    dossier qui contient `install-bridge-bundle.mjs`.
@@ -57,10 +129,10 @@ la version, appelées Bridges.
    ```
 
 3. Ouvrez Obsidian. Dans **Paramètres → Modules complémentaires**, activez ceux
-   dont vous avez besoin : **Optimike Atomic Write Bridge** pour les écritures
-   vérifiées, **Bases Bridge (REST)** pour les Bases, le Bridge Operon seulement
-   si vous utilisez Operon. L’installateur copie les trois ; ceux que vous
-   laissez désactivés ne font rien.
+   dont vous avez besoin : **Optimike Atomic Write Bridge** pour les recherches
+   complètes et les écritures vérifiées, **Bases Bridge (REST)** pour les Bases,
+   le Bridge Operon seulement si vous utilisez Operon. L’installateur copie les
+   trois ; ceux que vous laissez désactivés ne font rien.
 
 L’installateur contrôle chaque fichier et garde une sauvegarde. Empreintes,
 mises à jour et retour arrière : [Paquet de Bridges](bridge-packaging.fr.md).
@@ -162,8 +234,8 @@ kill "$pid"
 
 Redémarrer l’ordinateur a le même effet.
 
-Le profil par défaut, `standard`, montre 32 outils. Pour modifier des Bases et
-des Canvas ou gérer des tâches Operon, choisissez un autre
+Le profil par défaut, `standard`, montre 39 outils. Pour modifier des Canvas ou
+des formules de Bases, ou gérer des tâches Operon, choisissez un autre
 [profil](tool-surface-profiles.fr.md).
 
 ## 6. Vérifier que tout marche
@@ -190,7 +262,7 @@ Gardez Obsidian ouvert sur le coffre et demandez à votre IA, dans cet ordre :
 | L’IA ne montre pas le serveur, ou dit que `node` est introuvable | Une application de bureau ne voit pas toujours les réglages de votre terminal. Lancez `node -p "process.execPath"` et mettez le chemin complet affiché dans `command`, avec des barres obliques sous Windows |
 | `local-rest` n’est pas prêt                                      | Obsidian est ouvert sur ce coffre, le serveur HTTP de l’étape 1 est actif, l’adresse et la clé sont les bonnes                                                                                               |
 | Votre IA liste les notes d’un autre coffre                       | Deux coffres utilisent le même port. Fermez l’autre, ou changez son port dans Local REST API                                                                                                                 |
-| La lecture marche mais les écritures sont refusées               | Le Bridge est activé (étape 3), le réglage aussi (étape 4), et `MCP_WRITE_MODE` n’est pas `readonly`. Déplacer et supprimer demandent `full`                                                                 |
+| La lecture marche mais les écritures sont refusées               | Le Bridge est activé (étape 3), le réglage aussi (étape 4), et `MCP_WRITE_MODE` n’est pas `readonly`. Déplacer et supprimer demandent `full`. Le refus nomme le réglage coupé et son emplacement                                                                 |
 | L’installateur refuse le commit                                  | Le zip et le serveur viennent de la même version (étapes 2 et 3)                                                                                                                                             |
 | Autre chose                                                      | [Diagnostic des capacités](capability-doctor.fr.md)                                                                                                                                                          |
 

@@ -16,7 +16,9 @@ configuration](../../docs/vault-instructions.md#read-instruction-files-from-loca
 - `GET /extensions/obsidian-atomic-write-bridge/status`
 - `POST /extensions/obsidian-atomic-write-bridge/notes/read`
 - `POST /extensions/obsidian-atomic-write-bridge/notes/links` (read-only semantic observation)
+- `POST /extensions/obsidian-atomic-write-bridge/notes/links/resolve` (read-only: the note each of at most 200 link paths leads to)
 - `POST /extensions/obsidian-atomic-write-bridge/notes/inspect` (read-only vault-aware check of candidate Markdown)
+- `POST /extensions/obsidian-atomic-write-bridge/tasks/toggle-preview` (read-only: the lines a click on one checkbox gives, computed by the Tasks plugin when it is active)
 - `POST /extensions/obsidian-atomic-write-bridge/notes/cas`
 - `POST /extensions/obsidian-atomic-write-bridge/canvas/read`
 - `POST /extensions/obsidian-atomic-write-bridge/canvas/cas`
@@ -116,6 +118,20 @@ Copy `build/main.js` and `build/manifest.json` to:
 
 Enable Local REST API first, then enable Optimike Atomic Write Bridge.
 
+## Write requests from the installer
+
+`optimike-obsidian-mcp setup --writes on` leaves `write-request-<computer>.json` in this
+plugin's folder, one name per computer and vault. The plugin then asks the person in a
+window, even when the two switches are already on. **Allow** turns on `allowWrites` and
+`allowNoteCreates`, never `allowNativeMoves`: when the person had already turned it on,
+the window names it and says what the click makes possible.
+**Keep read-only**, or closing the window, changes no setting. The
+plugin then writes `"answer": "allowed"` or `"refused"` in the same file, after the
+settings are saved, and the installer removes the file once it has read the answer. If the
+answer cannot be saved, the person sees a notice and the installer can ask again. A
+request that is damaged or older than 30 minutes is removed without a question; the
+requests of other computers are left alone.
+
 ## Version 0.11.1 — creations whose folder is gone
 
 The `inspect` routes for created notes, Bases and Canvases answer
@@ -180,9 +196,21 @@ These are primitive copies of `TFile.stat` observed just before the FDM command,
 
 `GET …/status` advertises the capability as `datePreparation: { contractVersion: 1, supported: true, fileStatProvenance: { contractVersion: 1 } }`. The MCP compares the added creation date exactly with `ctimeMs` and the added or changed modification date with `mtimeMs` or its observation window; it refuses to start a preparation when this capability is absent. See [governed text patch, date preparation](../../docs/governed-text-patch-p4.md).
 
+The route also refuses, with the note untouched, in two cases an MCP can act on. `409 date_preparation_sync_arriving` (`retryable: true`, `details.retryAt` in UTC): FDM 1.7.0 reports through `isArriving` that Obsidian Sync just brought the note; the Bridge waited at most five seconds. `422 date_preparation_unchanged`: FDM ignored the command, the note kept its exact bytes and FDM has nothing pending. Earlier MCP versions treat both as before.
+
+## Version 0.12.0 — up to 200 files may cite a moved note
+
+`GET …/status` gives the limit as `nativeMove.maxNeighbors: 200`. A server that can follow that many sends `maxNeighbors` with the preflight; without it, the limit stays 16 and the answer keeps its earlier form. Such a server may also move a note among files of up to 2000 links, unresolved links or backlinks each (200 before, and still 200 for a Canvas); `move_reference_limit` then names the file in `blockingPath`. Beyond 16 citing files, or when a note holds more than 200 links, `notes` holds only `path` and `sha256`, and `expectedGraphDigest` is part of `preconditionDigest`. `attracted` then names the files that do not cite the moved note but another one of the same name, and `linked`, outside the digest, gives every other path that these notes cite or that cites them, so that the server can refuse a move that touches a closed folder. A preflight that meets files still being written waits for them up to ten seconds.
+
 ## Version 0.9.1 — native-move refusal reasons
 
 A native move refused because the source or a note linking to it holds more than 200 links, unresolved links or backlinks now answers `move_reference_limit` instead of `metadata_snapshot_unavailable`; `move_neighborhood_limit` stays for more than 16 notes linking to the source. The bounds are unchanged. No setting or route changes.
+
+## Giving a note back
+
+Used by the MCP to [undo](../../docs/undo.md) a deletion. `note-create/preflight` and `/apply` accept `restore: true` (advertised as `noteCreate.restore`): the note comes back byte for byte under the name it had, so the rules on new names, readable properties and creation dates do not apply. The rest does: the `allowNoteCreates` setting, an existing parent folder, no other note at this path or under a name that differs only by case, exclusive create.
+
+`notes/links/resolve` takes `{ contractVersion, path, links }` and returns `targets`, in the same order: the vault path that `metadataCache.getFirstLinkpathDest` gives for each link path written in `path`, or `null`. It is advertised as `noteLinks.resolve`.
 
 ## Version 0.9.0 — exclusive Base and Canvas creation
 

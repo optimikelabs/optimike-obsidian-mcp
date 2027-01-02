@@ -142,11 +142,11 @@ function parse(result) {
   );
 }
 
-async function connectProxy({ modern, elicit, onElicit, proxyConfirmation = "elicit" }) {
+async function connectProxy({ modern, elicit, onElicit, proxyConfirmation = "elicit", profile = "full" }) {
   const Transport = modern ? ModernStdio : LegacyStdio;
   const transport = new Transport({
     command: process.execPath,
-    args: [path.resolve("dist/stdio-proxy.js"), "--tool-profile", "full"],
+    args: [path.resolve("dist/stdio-proxy.js"), "--tool-profile", profile],
     cwd: backend.root,
     env: {
       ...backend.env,
@@ -237,6 +237,27 @@ try {
     assert.equal(content, `${before.content}${sealed.idempotencyKey}\n`);
     assert.equal(asked.length, 2);
     await client.close();
+  }
+
+  // Catches: the proxy passing on a refusal that sends the client to a tool its profile hides. The backend has them all.
+  {
+    const before = content;
+    content = `${initial}- [ ] Ship {{operonId:: 01ABC}}\n`;
+    for (const [profile, action] of [["standard", "ask_person"], ["operational", "fix_request"]]) {
+      const client = await connectProxy({ modern: false, elicit: false, profile });
+      const listed = new Set((await client.listTools()).tools.map((tool) => tool.name));
+      const { error } = parse(await client.callTool({
+        name: "obsidian_text_patch_plan",
+        arguments: { path: note, idempotencyKey: `operon-${profile}`, operations: [{ op: "complete_task", text: "Ship" }] },
+      }));
+      assert.equal(error.details.reasonCode, "operon_task_refused");
+      const named = error.message.match(/\b(?:obsidian|operon)_[a-z_]+/gu) ?? [];
+      assert.deepEqual(named.filter((name) => !listed.has(name)), [], `${profile} names only listed tools`);
+      assert.equal(named.includes("operon_transition_task"), profile === "operational", `${profile} names the tool when it is there`);
+      assert.equal(error.details.nextAction, action);
+      await client.close();
+    }
+    content = before;
   }
 
   // Catches: a 2025-11-25 host error surfacing as free text, or writing.

@@ -24,8 +24,8 @@ import {
 } from "../../utils/index.js"; // Added requestContextService
 import type { NoteCreateApply } from "../noteCreateContract.js";
 import { VAULT_FILE_CREATE_PROFILES, type VaultFileCreateApply, type VaultFileCreateKind } from "../vaultFileCreateContract.js";
-import type { NativeMoveApply } from "../nativeNoteMoveContract.js";
-import { NATIVE_MOVE_BRIDGE_REASONS } from "../nativeNoteMoveRefusals.js";
+import type { NativeMoveApply, WaitingLink } from "../nativeNoteMoveContract.js";
+import { NATIVE_MOVE_BLOCKING_REASONS, NATIVE_MOVE_BRIDGE_REASONS } from "../nativeNoteMoveRefusals.js";
 import type { NoteDeleteApply } from "../noteDeleteContract.js";
 import * as activeFileMethods from "./methods/activeFileMethods.js";
 import * as atomicWriteMethods from "./methods/atomicWriteMethods.js";
@@ -41,6 +41,8 @@ import { requestLogMetadata } from "./requestLogMetadata.js";
 import { obsidianConnectionReason } from "../obsidianConnectionRefusals.js";
 import { encodeVaultPath } from "../../utils/obsidian/obsidianApiUtils.js";
 import { assertVisibleVaultWritePath } from "../hiddenVaultPath.js";
+import { deniedFolders } from "../deniedFolders.js";
+import { guardObsidianRequest } from "../deniedFoldersRest.js";
 import {
   ApiStatusResponse, // Import PatchOptions type
   AtomicWriteCasRequest,
@@ -141,13 +143,21 @@ function instructionsLeaseAgent(agent: http.Agent): http.Agent {
   return agent;
 }
 
+function leaseAgents(maxSockets: number) {
+  return {
+    httpAgent: instructionsLeaseAgent(new http.Agent({ keepAlive: false, maxSockets })),
+    httpsAgent: instructionsLeaseAgent(new https.Agent({
+      rejectUnauthorized: config.obsidianVerifySsl, keepAlive: false, maxSockets,
+    })),
+  };
+}
+
 export class ObsidianRestApiService {
   private axiosInstance: AxiosInstance;
   private apiKey: string;
-  private readonly leaseHttpAgent = instructionsLeaseAgent(new http.Agent({ keepAlive: false, maxSockets: 1 }));
-  private readonly leaseHttpsAgent = instructionsLeaseAgent(new https.Agent({
-    rejectUnauthorized: config.obsidianVerifySsl, keepAlive: false, maxSockets: 1,
-  }));
+  private readonly instructionsLeaseAgents = leaseAgents(1);
+  // The instructions lease keeps its only socket for as long as the vault stays open.
+  private readonly searchLeaseAgents = leaseAgents(4);
 
   constructor() {
     const apiKey = config.obsidianApiKey; // Get from central config
@@ -183,6 +193,15 @@ export class ObsidianRestApiService {
     });
   }
 
+  /** Every method of this service goes through the denied folders guard. */
+  private _request<T = any>(
+    requestConfig: AxiosRequestConfig,
+    context: RequestContext,
+    operationName: string,
+  ): Promise<T> {
+    return guardObsidianRequest<T>(requestConfig, request => this.sendRequest(request, context, operationName));
+  }
+
   /**
    * Private helper to make requests and handle common errors.
    * @param config - Axios request configuration.
@@ -191,7 +210,7 @@ export class ObsidianRestApiService {
    * @returns The response data.
    * @throws {McpError} If the request fails.
    */
-  private async _request<T = any>(
+  private async sendRequest<T = any>(
     requestConfig: AxiosRequestConfig,
     context: RequestContext,
     operationName: string,
@@ -254,14 +273,20 @@ export class ObsidianRestApiService {
 
             if (axiosError.response) {
               // Only Bridge-defined codes may cross this boundary; never forward messages or paths.
-              const bridgeReasons = new Set(["request_rejected", "invalid_frontmatter", "resource_not_found", "write_not_authorized", "backend_binding_changed", "resource_changed", "read_failed", "write_failed", "atomic_write_creation_property_missing", "date_preparation_failed", "note_create_target_exists", "note_create_disabled", "note_create_request_invalid", "note_create_failed", "file_create_target_exists", "file_create_disabled", "file_create_request_invalid", "file_create_failed", "file_create_parent_missing", "effect_fence_refused", "date_preparation_fdm_pending", "note_has_backlinks", "trash_preference_permanent", "trash_preference_unavailable", "note_delete_disabled", "delete_backlink_limit", "note_not_found", "physical_path_unsupported", "invalid_note_path", ...NATIVE_MOVE_BRIDGE_REASONS]);
-              const payload = axiosError.response.data as { error?: { reasonCode?: unknown } } | undefined;
+              const bridgeReasons = new Set(["request_rejected", "invalid_frontmatter", "resource_not_found", "write_not_authorized", "backend_binding_changed", "resource_changed", "read_failed", "write_failed", "atomic_write_creation_property_missing", "date_preparation_failed", "note_create_target_exists", "note_create_disabled", "note_create_request_invalid", "note_create_failed", "file_create_target_exists", "file_create_disabled", "file_create_request_invalid", "file_create_failed", "file_create_parent_missing", "note_create_parent_missing", "effect_fence_refused", "date_preparation_fdm_pending", "date_preparation_sync_arriving", "date_preparation_unchanged", "note_has_backlinks", "trash_preference_permanent", "trash_preference_unavailable", "note_delete_disabled", "delete_backlink_limit", "note_not_found", "physical_path_unsupported", "invalid_note_path", ...NATIVE_MOVE_BRIDGE_REASONS]);
+              const payload = axiosError.response.data as { error?: { reasonCode?: unknown; details?: { retryAt?: unknown }; blockingPath?: unknown } } | undefined;
               const reason = payload && typeof payload === "object" && payload.error && typeof payload.error === "object" ? payload.error.reasonCode : undefined;
               bridgeReasons.add("base_query_selection_unavailable");
               bridgeReasons.add("base_query_row_disappeared");
               bridgeReasons.add("base_view_not_found");
               bridgeReasonCode = typeof reason === "string" && bridgeReasons.has(reason) ? reason : undefined;
-              const publicReason = bridgeReasonCode ? { reasonCode: bridgeReasonCode } : connectionDetails;
+              // The error boundary below keeps retryAt only when it is a UTC instant.
+              const retryAt = bridgeReasonCode === "date_preparation_sync_arriving" ? payload?.error?.details?.retryAt : undefined;
+              // The file that stands in the way of a move is the only path a refusal may name.
+              const blockingPath = bridgeReasonCode && NATIVE_MOVE_BLOCKING_REASONS.has(bridgeReasonCode) ? payload?.error?.blockingPath : undefined;
+              const publicReason = bridgeReasonCode
+                ? { reasonCode: bridgeReasonCode, ...(retryAt === undefined ? {} : { retryAt }), ...(typeof blockingPath === "string" ? { blockingPath } : {}) }
+                : connectionDetails;
               // Handle specific HTTP status codes
               switch (axiosError.response.status) {
                 case 400:
@@ -455,12 +480,22 @@ export class ObsidianRestApiService {
     return this._request({ method: "POST", url: "/extensions/obsidian-atomic-write-bridge/frontmatter/format", data: payload }, context, "inspectAtomicFrontmatterFormat");
   }
 
+  /** The lines a click on this task gives in the open vault. Computes only. */
+  previewAtomicTaskToggle(payload: { contractVersion: 1; path: string; line: string; done: boolean; bindingFingerprint: string }, context: RequestContext): Promise<unknown> {
+    return this._request({ method: "POST", url: "/extensions/obsidian-atomic-write-bridge/tasks/toggle-preview", data: payload }, context, "previewAtomicTaskToggle");
+  }
+
   /** Inspect or irreversibly revoke recorded write attempts at the Bridge effect point. */
   resolveAtomicWriteEffectFence(
     payload: EffectFenceResolveRequest,
     context: RequestContext,
   ): Promise<EffectFenceResolveResponse> {
     return this._request({ method: "POST", url: "/extensions/obsidian-atomic-write-bridge/effect-fence/resolve", data: payload }, context, "resolveAtomicWriteEffectFence");
+  }
+
+  /** Where Obsidian leads each link path written in a note. */
+  resolveNoteLinks(payload: { contractVersion: 1; path: string; links: string[] }, context: RequestContext): Promise<unknown> {
+    return this._request({ method: "POST", url: "/extensions/obsidian-atomic-write-bridge/notes/links/resolve", data: payload }, context, "resolveNoteLinks");
   }
 
   prepareAtomicWriteDate(
@@ -471,7 +506,7 @@ export class ObsidianRestApiService {
   }
 
   noteCreatePreflight(
-    payload: { contractVersion: 1; path: string },
+    payload: { contractVersion: 1; path: string; restore?: true },
     context: RequestContext,
   ): Promise<unknown> {
     return this._request(
@@ -536,6 +571,7 @@ export class ObsidianRestApiService {
       contractVersion: 1;
       sourcePath: string;
       destinationPath: string;
+      maxNeighbors?: number;
     },
     context: RequestContext,
   ): Promise<unknown> {
@@ -547,6 +583,21 @@ export class ObsidianRestApiService {
       },
       context,
       "nativeNoteMovePreflight",
+    );
+  }
+
+  nativeNoteMoveWaiting(
+    payload: { contractVersion: 1; destinationPath: string },
+    context: RequestContext,
+  ): Promise<{ links: WaitingLink[] }> {
+    return this._request(
+      {
+        method: "POST",
+        url: "/extensions/obsidian-atomic-write-bridge/native-note-move/waiting",
+        data: payload,
+      },
+      context,
+      "nativeNoteMoveWaiting",
     );
   }
 
@@ -727,12 +778,28 @@ export class ObsidianRestApiService {
   // --- Vault Methods ---
 
   /** A read-only Desktop root proof, valid while its direct REST connection is alive. */
-  async attestInstructionsRoot(challenge: string, signal: AbortSignal) {
+  attestInstructionsRoot(challenge: string, signal: AbortSignal) {
+    return this.attestVaultRoot(challenge, signal, this.instructionsLeaseAgents);
+  }
+
+  /** Connections reused by the parallel note reads of one search, then closed. */
+  openReadConnections(maxSockets: number): vaultMethods.ReadAgents & { close(): void } {
+    const httpAgent = new http.Agent({ keepAlive: true, maxSockets });
+    const httpsAgent = new https.Agent({ rejectUnauthorized: config.obsidianVerifySsl, keepAlive: true, maxSockets });
+    return { httpAgent, httpsAgent, close() { httpAgent.destroy(); httpsAgent.destroy(); } };
+  }
+
+  /** The same proof of the mounted vault folder, held for one search. */
+  attestSearchRoot(challenge: string, signal: AbortSignal) {
+    return this.attestVaultRoot(challenge, signal, this.searchLeaseAgents);
+  }
+
+  private async attestVaultRoot(challenge: string, signal: AbortSignal, agents: ReturnType<typeof leaseAgents>) {
     const response = await this.axiosInstance.get<import("node:http").IncomingMessage>(
       "/extensions/obsidian-atomic-write-bridge/status", {
         headers: { "X-Optimike-Instructions-Challenge": challenge },
         // Never occupy a slot in the ordinary REST pool with this long-lived response.
-        httpAgent: this.leaseHttpAgent, httpsAgent: this.leaseHttpsAgent, validateStatus: () => true,
+        ...agents, validateStatus: () => true,
         signal, maxRedirects: 0, responseType: "stream", decompress: false, timeout: 0,
       },
     );
@@ -771,6 +838,7 @@ export class ObsidianRestApiService {
     filePath: string,
     options: { maxBytes: number; signal?: AbortSignal; timeoutMs?: number },
   ): Promise<{ status: "ok"; body: unknown } | { status: "not_found" } | { status: "too_large" }> {
+    deniedFolders().assertAllowed(filePath);
     try {
       const response = await this.axiosInstance.request<unknown>({
         method: "GET",
@@ -810,7 +878,7 @@ export class ObsidianRestApiService {
     filePath: string,
     format: "markdown" | "json" = "markdown",
     context: RequestContext,
-    options?: { preserveBom?: boolean; signal?: AbortSignal },
+    options?: { preserveBom?: boolean; signal?: AbortSignal; agents?: vaultMethods.ReadAgents },
   ): Promise<string | NoteJson> {
     return vaultMethods.getFileContent(
       this._request.bind(this),

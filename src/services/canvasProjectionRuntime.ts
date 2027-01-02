@@ -24,6 +24,7 @@ import {
   type ObsidianNoteReplaceProjection,
   type PendingOperationRowsInput,
   type PendingOperationRowsPage,
+  startExecutionLeaseHeartbeat,
 } from "./operations/obsidianNoteReplaceJournal.js";
 import { RestCanvasAtomicWriteBackend } from "./operations/restCanvasAtomicWriteBackend.js";
 import { assertWriteAllowed } from "./writePolicy.js";
@@ -92,6 +93,7 @@ export const CANVAS_ATOMIC_PROFILE: AtomicResourceProfile = {
   backendKind: "obsidian-vault-process-canvas",
   requiredExtension: ".canvas",
   targetLabel: "Canvas file",
+  writesDisabledReason: "canvas_writes_disabled",
 };
 
 export type GovernedCanvasPlanInput = {
@@ -283,7 +285,7 @@ function assertPolicy(
 
 export class GovernedCanvasRuntime {
   private closed = false;
-  private readonly heartbeat: NodeJS.Timeout;
+  private readonly stopHeartbeat: () => void;
 
   constructor(
     private readonly backend: RestCanvasAtomicWriteBackend,
@@ -291,19 +293,13 @@ export class GovernedCanvasRuntime {
     private readonly adapter: ObsidianNoteReplaceOperationAdapter,
     heartbeatMs: number,
   ) {
-    this.heartbeat = setInterval(() => {
-      try {
-        this.journal.renewExecutionLease();
-      } catch (error) {
-        logger.warning(
-          `Governed Canvas lease renewal failed; retrying: ${error instanceof Error ? error.message : String(error)}`,
-          requestContextService.createRequestContext({
-            operation: "governedCanvasLeaseRenewal",
-          }),
-        );
-      }
-    }, heartbeatMs);
-    this.heartbeat.unref();
+    this.stopHeartbeat = startExecutionLeaseHeartbeat(this.journal, heartbeatMs, (error) =>
+      logger.warning(
+        `Governed Canvas lease renewal failed; retrying: ${error instanceof Error ? error.message : String(error)}`,
+        requestContextService.createRequestContext({
+          operation: "governedCanvasLeaseRenewal",
+        }),
+      ));
   }
 
   listPendingOperationRows(
@@ -420,7 +416,7 @@ export class GovernedCanvasRuntime {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    clearInterval(this.heartbeat);
+    this.stopHeartbeat();
     this.journal.close();
   }
 

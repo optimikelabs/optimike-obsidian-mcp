@@ -53,13 +53,13 @@ Le runtime répond à ce que le backend peut exécuter. Il ne décide pas combie
 
 | Besoin                                               | Profil      | Taille live/hybrid complète |
 | ---------------------------------------------------- | ----------- | --------------------------: |
-| Travail général sur le coffre                        | `standard`  |                          32 |
-| Notes, tags, Bases et Canvas                         | `authoring` |                          56 |
+| Travail général, filtres, tris et vues des Bases     | `standard`  |                          39 |
+| Notes, tags, Bases et Canvas                         | `authoring` |                          59 |
 | Workflows Tasks / Operon                             | `tasks`     |                          38 |
-| Usage courant complet, préférence gouvernée | `operational` | 99 |
-| Surface complète explicite, admin et spécialisations | `full`      |                          106 |
+| Usage courant complet, préférence gouvernée | `operational` | 102 |
+| Surface complète explicite, admin et spécialisations | `full`      |                          109 |
 
-Les tailles ci-dessus excluent les trois outils optionnels d’assets : la configuration locale actuelle expose 102 outils operational et 109 full. Le lanceur local configure explicitement operational ; le défaut générique du paquet reste standard. En 3.0, l’absence de profil sélectionne `standard`. `smart_semantic_search` est le seul nom de recherche sémantique enregistré ; les anciens alias `smart_search` et `smart-search` ont été supprimés. `full` reste disponible par opt-in explicite pour toute la surface du runtime actif. `bases_upsert_config` reste une voie de compatibilité whole-Base réservée à `full` ; l’authoring normal utilise la création/écriture de lignes bornée et la famille gouvernée des formules.
+Les tailles ci-dessus excluent les trois outils optionnels d’assets : la configuration locale actuelle expose 105 outils operational et 112 full. Le lanceur local configure explicitement operational ; le défaut générique du paquet reste standard. En 3.0, l’absence de profil sélectionne `standard`. `smart_semantic_search` est le seul nom de recherche sémantique enregistré ; les anciens alias `smart_search` et `smart-search` ont été supprimés. `full` reste disponible par opt-in explicite pour toute la surface du runtime actif. `bases_upsert_config` reste une voie de compatibilité whole-Base réservée à `full` ; l’authoring normal utilise la création/écriture de lignes bornée et la famille gouvernée des formules.
 
 Sélectionner le profil avant `tools/list` :
 
@@ -73,11 +73,19 @@ Le chemin `/mcp` sans qualificatif utilise désormais `standard` ; `/mcp/full` r
 
 ## Démarrage rapide
 
-**Première installation ? Suivre [Première installation](docs/getting-started.fr.md)** : réglages d’Obsidian, serveur, extensions, interrupteurs d’écriture, Claude Desktop, Claude Code ou Codex, et une première note vérifiée.
+**Collez ceci dans Claude Code ou Codex** (Claude Desktop seul ne peut pas l’exécuter, mais il sera relié aussi). Il faut [Node.js](https://nodejs.org) 22.13 ou plus récent, dont l’installateur demande votre mot de passe administrateur, et Obsidian Desktop.
+
+```text
+Installe-moi Optimike Obsidian MCP : lance « npx -y optimike-obsidian-mcp@latest guide » et suis les instructions affichées. Si npx manque, aide-moi d’abord à installer Node.js LTS depuis https://nodejs.org.
+```
+
+Votre IA vous montre ce qui va changer, demande quel coffre relier et si elle peut y écrire, installe le serveur et les extensions, relie Claude Code, Codex et Claude Desktop, puis vérifie que tout répond. L’écriture reste coupée tant que vous n’avez pas cliqué sur **Autoriser** dans Obsidian. La page qu’elle lit est [llms-install.md](llms-install.md) (en anglais). Plus tard, collez `Mets à jour Optimike Obsidian MCP : lance « npx -y optimike-obsidian-mcp@latest update » et suis ce qui s’affiche.` Le serveur et les extensions changent ensemble : Obsidian peut recharger sa fenêtre une fois, après avoir enregistré la note ouverte. La version précédente revient seule si la vérification échoue.
+
+**Vous préférez le faire à la main, ou depuis les sources ? Suivre [Première installation](docs/getting-started.fr.md)** : réglages d’Obsidian, serveur, extensions, interrupteurs d’écriture, Claude Desktop, Claude Code ou Codex, et une première note vérifiée.
 
 **ChatGPT, ou Claude sur le web et au téléphone ? Suivre [Utiliser son coffre depuis ChatGPT et Claude](docs/connect-from-anywhere.fr.md)** : le tunnel d’OpenAI, ou votre propre adresse HTTPS protégée.
 
-En bref, avec Node.js `>=22.13.0` :
+Depuis les sources, en bref, avec Node.js `>=22.13.0` :
 
 ```bash
 git clone https://github.com/optimikelabs/optimike-obsidian-mcp.git
@@ -87,23 +95,14 @@ npm run build
 node dist/stdio-proxy.js --tool-profile standard
 ```
 
-Binaires du package :
-
-```text
-optimike-obsidian-mcp
-optimike-obsidian-mcp-proxy
-```
+Binaires du package : `optimike-obsidian-mcp` (le serveur ; avec `guide`, `setup`, `update`, `rollback` ou `uninstall`, l’installateur) et `optimike-obsidian-mcp-proxy`.
 
 Configuration Codex (`OBSIDIAN_BASE_URL` demande le serveur HTTP de Local REST API, coupé par défaut) :
 
 ```toml
 [mcp_servers.optimike-obsidian-mcp-stdio]
 command = "node"
-args = [
-  "/chemin/vers/optimike-obsidian-mcp/dist/stdio-proxy.js",
-  "--tool-profile",
-  "standard"
-]
+args = ["/chemin/vers/optimike-obsidian-mcp/dist/stdio-proxy.js", "--tool-profile", "standard"]
 
 [mcp_servers.optimike-obsidian-mcp-stdio.env]
 OBSIDIAN_VAULT = "/chemin/vers/coffre"
@@ -120,9 +119,9 @@ N’activer que les surfaces utilisées :
 
 - [Local REST API](https://github.com/coddingtonbear/obsidian-local-rest-api) pour notes, métadonnées et tags en live ;
 - **Bases Bridge** inclus pour Bases live et le CAS de formules gouvernées ;
-- **Optimike Atomic Write Bridge** inclus pour les cycles remplacement de note, patch texte du corps, Frontmatter et Canvas `plan → apply → status → recover`, la suppression gouvernée de note et la création gouvernée de Bases et de Canvas. Installer les Bridges de la même release que le serveur ([versions minimales](docs/installation-options.fr.md)) ;
+- **Optimike Atomic Write Bridge** inclus pour les cycles remplacement de note, patch texte du corps, Frontmatter et Canvas `plan → apply → status → recover`, la suppression gouvernée de note, la création gouvernée de Bases et de Canvas, et l’[annulation](docs/undo.fr.md) des changements faits aux notes. Installer les Bridges de la même release que le serveur ([versions minimales](docs/installation-options.fr.md)) ;
 - **Smart Connections** pour l’index sémantique local ;
-- **Operon Developer API V1** et **Optimike Operon Bridge 0.9.10** pour les tâches gouvernées. Optimike MCP `3.9.1` certifie Operon officiel `3.9.3` sur Developer API V1 avec Operon CLI `1.2.0` et Local REST API `5.1.0` ; l’admission suit la [qualification proportionnée](docs/bridge-packaging.fr.md#qualification-proportionnée-des-releases), avec gate Pilot 2 au SHA exact pour les parcours modifiés ou non qualifiés. Le contrat public Developer API et la frontière task-workflow additive n’ont pas dérivé depuis `3.6.2` ; Pilot 2 vérifie preview/apply natifs, replay idempotent, refus des révisions périmées, médias typés, restauration exacte et zéro recovery en attente. Les futures releases non refusées restent `compatible-provisional` jusqu’à preuve séparée. Les trois Bridges inclus [récupèrent leurs routes Local REST après un démarrage tardif ou un rechargement](docs/bridge-lifecycle.fr.md), sans redémarrer le MCP ni modifier les autorisations d’écriture. Leur [bundle de release unique et vérifié](docs/bridge-packaging.fr.md) préserve les réglages plugin et permet un rollback clôturé.
+- **Operon Developer API V1** et **Optimike Operon Bridge 0.9.11** pour les tâches gouvernées. Optimike MCP `3.9.1` certifie Operon officiel `3.9.3` sur Developer API V1 avec Operon CLI `1.2.0` et Local REST API `5.1.0` ; l’admission suit la [qualification proportionnée](docs/bridge-packaging.fr.md#qualification-proportionnée-des-releases), avec gate Pilot 2 au SHA exact pour les parcours modifiés ou non qualifiés. Le contrat public Developer API et la frontière task-workflow additive n’ont pas dérivé depuis `3.6.2` ; Pilot 2 vérifie preview/apply natifs, replay idempotent, refus des révisions périmées, médias typés, restauration exacte et zéro recovery en attente. Les futures releases non refusées restent `compatible-provisional` jusqu’à preuve séparée. Les trois Bridges inclus [récupèrent leurs routes Local REST après un démarrage tardif ou un rechargement](docs/bridge-lifecycle.fr.md), sans redémarrer le MCP ni modifier les autorisations d’écriture. Leur [bundle de release unique et vérifié](docs/bridge-packaging.fr.md) préserve les réglages plugin et permet un rollback clôturé.
 - **Obsidian Tasks** pour le parsing Markdown Tasks-compatible.
 
 Les mutations Operon exigent le réglage de mutation du Bridge plus :
@@ -207,7 +206,7 @@ Les suites runtime utilisent des coffres jetables et s’exécutent en CI Linux/
 - [Configuration External Roots](docs/external-roots-setup.fr.md)
 - [Profil serveur headless](docs/headless-server-profile.fr.md)
 - [Compatibilité gateways](docs/gateway-compatibility.fr.md)
-- [Instructions d’agent du coffre (AGENTS.md)](docs/vault-instructions.fr.md)
+- [Instructions d’agent du coffre (AGENTS.md)](docs/vault-instructions.fr.md) et [interdire des dossiers à l’IA](docs/denied-folders.fr.md) (`setup --denied-folders "<dossier>"`). Nommez les dossiers à fermer : les outils de ce serveur n’en montrent pas les notes à l’IA et n’y écrivent pas. Elle peut encore vérifier un titre ou un lien qu’elle devine, ou lire ces notes par un autre accès à votre disque.
 - [Index des ADR](docs/adr/README.md)
 
 ## Crédits

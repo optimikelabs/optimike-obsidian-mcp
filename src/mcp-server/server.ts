@@ -37,6 +37,8 @@ import path from "node:path";
 import { z } from "zod/v3";
 // Import validated configuration and environment details.
 import { config, environment } from "../config/index.js";
+import { assertNoTemplateCodeCopied } from "../services/deniedFolders.js";
+import { installDeniedFoldersGate } from "./deniedFoldersGate.js";
 // Import core utilities: ErrorHandler, logger, requestContextService.
 import {
   ErrorHandler,
@@ -112,6 +114,7 @@ import {
   installVaultInstructionsGate,
   vaultInstructionsServerText,
 } from "./vaultInstructionsGate.js";
+import { installChangeTraceGate } from "./changeTraceGate.js";
 import { defaultVaultInstructionsRuntime } from "./vaultInstructionsRuntime.js";
 import { mcpSchema } from "./mcpSchema.js";
 
@@ -741,6 +744,8 @@ function registerHeadlessGuardedWriteTools(
           allowInGuarded: true,
           context,
         });
+        // Asked for every note first: a protected file among them stops the rename before it changes any.
+        for (const candidate of candidates) await vaultFileService.assertNotReadOnly(candidate.replace(/^\/+/u, ""), context);
         const results = [];
         for (const candidate of candidates) {
           if (params.dryRun) {
@@ -910,7 +915,10 @@ function registerHeadlessGuardedWriteTools(
             "File changed since the caller-provided expectedMtime.",
           );
         }
-        // Same name rule as the real move, so a dry run does not promise a refused name.
+        // Same rules as the real move, so a dry run does not promise a refused one.
+        await vaultFileService.assertNotReadOnly(params.sourcePath, context);
+        await vaultFileService.assertNotReadOnly(params.targetPath, context);
+        assertNoTemplateCodeCopied(current.content);
         await vaultFileService.assertNewFileName(
           params.targetPath,
           vaultFileService.resolveVaultPath(params.targetPath, context),
@@ -1033,6 +1041,7 @@ function registerHeadlessGuardedWriteTools(
             );
           }
           if (params.dryRun) {
+            await vaultFileService.assertNotReadOnly(operation.filePath, context);
             const current = await vaultFileService.read(
               operation.filePath,
               context,
@@ -1157,7 +1166,10 @@ function registerHeadlessGuardedWriteTools(
             );
           }
           if (params.dryRun) {
+            await vaultFileService.assertNotReadOnly(item.sourcePath, context);
             if (params.operation !== "batch_delete") {
+              await vaultFileService.assertNotReadOnly(targetPath!, context);
+              assertNoTemplateCodeCopied(current.content);
               await vaultFileService.assertNewFileName(
                 targetPath!,
                 vaultFileService.resolveVaultPath(targetPath!, context),
@@ -1901,7 +1913,9 @@ async function createMcpServerInstance(
     advertiseOnCatalogue: config.mcpTransportType === "http",
     ...(publicationSession && { publicationSession: true }),
   });
+  installDeniedFoldersGate(server, config.obsidianRuntimeMode);
   installVaultInstructionsGate(server, vaultInstructions);
+  installChangeTraceGate(server, governedNoteReplaceRuntime?.undoRecorder, vaultInstructions?.settings);
 
   try {
     logger.debug(

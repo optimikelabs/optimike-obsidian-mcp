@@ -29,8 +29,23 @@ export const ENGINE_SAMPLE_ROWS = 100;
  * every row of the Base: smaller chunks keep each call short.
  */
 export const ENGINE_VALUE_CHUNK_ROWS = 100;
+/** The same when a formula of the Base reads backlinks: each one reads the links of the whole vault, for each row. */
+const BACKLINK_CHUNK_ROWS = 20;
 /** Most rows a request filter or sort on `formula.*` computes; past it, it is not evaluated. */
 export const ENGINE_MAX_FORMULA_FILTER_ROWS = 1000;
+/**
+ * Obsidian compares each new group with all those already made. On 9,000 notes, 9,000 groups took 2.5 s, during
+ * which it does not answer; 2,000 take about 0.15 s. Past it, the rows come without their groups.
+ */
+export const ENGINE_MAX_GROUPS = 2000;
+/** Past this number of files, no group or hidden sort on `file.backlinks`, even read in advance (see `readBacklinks`). */
+export const ENGINE_MAX_BACKLINK_ROWS = 1000;
+/** The same for a formula that reads the backlinks of another file: each one reads the links of the whole vault. */
+export const ENGINE_MAX_OTHER_BACKLINK_ROWS = 100;
+/** Items given of a list, in a cell or in the title of a group: a note can be linked from hundreds of others. */
+export const MAX_LIST_ITEMS = 20;
+/** Characters given of the title of a group, which each of its rows repeats. */
+const MAX_TITLE_LENGTH = 200;
 const PARSED_MARKER = "PARSED";
 const CANARY_OK_PREFIX = "oobb-canary:";
 // A known-good formula (string concatenation over a row field) and a formula
@@ -132,6 +147,28 @@ export async function withOneShotCachedRead(vault, path, text, call) {
   }
 }
 
+/**
+ * The handler looks at `getMarkdownFiles()` only, when a view on screen looks at every file. Gives it every file
+ * during its call, so that the sort, the limit and the groups are those of the screen; the caller then keeps the
+ * notes. The handler waits once, for the intercepted read: nothing else of Obsidian runs meanwhile but promises
+ * already settled.
+ */
+async function withAllFiles(vault, call) {
+  const original = vault.getMarkdownFiles;
+  if (typeof original !== "function" || typeof vault.getFiles !== "function") return call();
+  const hadOwn = Object.hasOwn(vault, "getMarkdownFiles");
+  const everyFile = () => vault.getFiles();
+  vault.getMarkdownFiles = everyFile;
+  try {
+    return await call();
+  } finally {
+    if (vault.getMarkdownFiles === everyFile) {
+      if (hadOwn) vault.getMarkdownFiles = original;
+      else delete vault.getMarkdownFiles;
+    }
+  }
+}
+
 function clonePlain(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -155,7 +192,7 @@ function freshName(taken, base) {
 export function buildProbeCandidate(
   doc,
   formulaNames,
-  { parseProbes = true, baseView = null, limit = undefined, onlyPaths = undefined } = {},
+  { parseProbes = true, baseView = null, limit = undefined, onlyPaths = undefined, errorCanary = true } = {},
 ) {
   const candidate = clonePlain(doc);
   if (candidate.formulas === undefined || candidate.formulas === null) {
@@ -213,9 +250,11 @@ export function buildProbeCandidate(
   const ok = freshName(taken, `${PROBE_PREFIX}canary_ok`);
   candidate.formulas[ok] = CANARY_OK_FORMULA;
   addColumn(ok, "canary_ok", null);
-  const bad = freshName(taken, `${PROBE_PREFIX}canary_bad`);
-  candidate.formulas[bad] = CANARY_BAD_FORMULA;
-  addColumn(bad, "canary_bad", null);
+  if (errorCanary) {
+    const bad = freshName(taken, `${PROBE_PREFIX}canary_bad`);
+    candidate.formulas[bad] = CANARY_BAD_FORMULA;
+    addColumn(bad, "canary_bad", null);
+  }
 
   const viewNames = new Set(
     candidate.views.map((view) => (view && typeof view === "object" ? view.name : undefined)),
@@ -228,8 +267,8 @@ export function buildProbeCandidate(
     }
   }
   if (baseView && Array.isArray(baseView.sort)) {
-    // Desktop applies a stored sort only when its property is in the view's
-    // order. Keep exactly those columns alongside the canaries. Give them
+    // The handler applies a stored sort only when its property is in the view's
+    // order; `followScreenSort` covers the others. Keep exactly those columns alongside the canaries. Give them
     // private JSON labels so a column label cannot replace "path" or a canary.
     const normalizeColumn = (property) => property === "file" ? "file.file" :
       /^(?:file|note|formula)\./u.test(property) ? property : "note." + property;
@@ -304,14 +343,14 @@ export function classifyFormula(rows, valueKey, parseKey) {
   return { status, rows: total, errorRows, nullRows, samples };
 }
 
-/** True when every row proves a working engine: good canary ok, bad canary error. */
+/** True when every row proves a working engine: good canary ok, bad canary error when the probe has it. */
 export function canaryHolds(rows, okKey, badKey) {
   if (rows.length === 0) return false;
   return rows.every(
     (row) =>
       typeof row[okKey] === "string" &&
       row[okKey].startsWith(CANARY_OK_PREFIX) &&
-      isErrorValue(row[badKey]),
+      (badKey === undefined || isErrorValue(row[badKey])),
   );
 }
 
@@ -332,9 +371,10 @@ function classifyHandlerFailure(error) {
 async function runProbeQuery(engine, path, candidateText, viewName) {
   let output;
   try {
-    output = await withOneShotCachedRead(engine.vault, path, candidateText, () =>
+    const call = () => withOneShotCachedRead(engine.vault, path, candidateText, () =>
       engine.handler({ path, view: viewName, format: "json" }),
     );
+    output = await (engine.allFiles ? withAllFiles(engine.vault, call) : call());
   } catch (error) {
     throw new EngineUnavailable(classifyHandlerFailure(error));
   }
@@ -426,9 +466,13 @@ function declaredFormulas(doc) {
     : {};
 }
 
+/** Engines already seen to report a formula that fails, for the probes that do not ask it of each row. */
+const provenEngines = new WeakSet();
+
 /**
  * Runs one probe candidate through the engine and proves the engine with the
- * canaries. When the probe selects no row, the canary runs on a canary-only
+ * canaries. A failing formula takes Obsidian longer than all the rest: a probe
+ * without it (`errorCanary: false`) has it run once per engine, on one row. When the probe selects no row, the canary runs on a canary-only
  * Base (no filters, one row) so an empty answer is never unverified.
  */
 async function runVerifiedProbe(engine, path, stringifyYaml, probe) {
@@ -452,6 +496,10 @@ async function runVerifiedProbe(engine, path, stringifyYaml, probe) {
     const okKey = columnKey(probe.columns, "canary_ok", null);
     const badKey = columnKey(probe.columns, "canary_bad", null);
     if (!canaryHolds(rows, okKey, badKey)) throw new EngineUnavailable("canary_failed");
+    if (badKey === undefined && !provenEngines.has(engine.handler)) {
+      if (!(await canaryOnlyHolds(engine, path, stringifyYaml))) throw new EngineUnavailable("canary_failed");
+      provenEngines.add(engine.handler);
+    }
     return rows;
   }
   if (!(await canaryOnlyHolds(engine, path, stringifyYaml))) {
@@ -480,6 +528,184 @@ async function canaryOnlyHolds(engine, path, stringifyYaml) {
     columnKey(canaryOnly.columns, "canary_ok", null),
     columnKey(canaryOnly.columns, "canary_bad", null),
   );
+}
+
+/**
+ * Runs `call` and returns with its answer the object Obsidian built for the view `viewName`. The handler answers in
+ * text, but makes its rows with the public class `BasesQueryResult`, the one Obsidian's own views show: their groups
+ * are on that object. Every other view goes through untouched, and the class is restored even when `call` throws.
+ * Without the class, or the step where it sorts its rows, the answer comes alone.
+ */
+async function withViewResult(Result, viewName, beforeSort, call) {
+  const prototype = Result?.prototype;
+  const applySort = prototype?.applySort;
+  if (typeof applySort !== "function") return { rows: await call() };
+  let result;
+  const observer = function (...args) {
+    if (this.config?.name === viewName && !result) {
+      result = this;
+      beforeSort(this, args[0]);
+    }
+    return applySort.apply(this, args);
+  };
+  prototype.applySort = observer;
+  let rows;
+  try {
+    rows = await call();
+  } finally {
+    if (prototype.applySort === observer) prototype.applySort = applySort;
+  }
+  // The object is the one behind the answer only when it holds the same rows, in the same order.
+  const same = Array.isArray(result?.data) && result.data.length === rows.length &&
+    rows.every((row, index) => row.path === result.data[index]?.file?.path);
+  return { rows, result: same ? result : undefined };
+}
+
+const OWN_BACKLINKS = /(?<![\w.)\]])file\.backlinks\b/giu;
+
+/** Whether reading this property makes Obsidian look for backlinks: of the row itself, or of another file. */
+function backlinksRead(property, formulas) {
+  if (/^file\.backlinks$/iu.test(property)) return "own";
+  if (!property.startsWith("formula.")) return undefined;
+  // This formula and, from one to the next, those whose name it contains.
+  const names = [property.slice("formula.".length)];
+  for (const name of names) {
+    names.push(...Object.keys(formulas).filter((other) => !names.includes(other) && String(formulas[name]).includes(other)));
+  }
+  const texts = names.map((name) => String(formulas[name])).filter((text) => /backlinks/iu.test(text));
+  if (texts.length === 0) return undefined;
+  return texts.every((text) => !/backlinks/iu.test(text.replace(OWN_BACKLINKS, ""))) ? "own" : "other";
+}
+
+function tooManyBacklinks(property, rows, formulas) {
+  const read = backlinksRead(property, formulas);
+  return read !== undefined && rows > (read === "own" ? ENGINE_MAX_BACKLINK_ROWS : ENGINE_MAX_OTHER_BACKLINK_ROWS);
+}
+
+/**
+ * For the backlinks of one row, Obsidian reads the links of every note: 1.5 ms on 9,000 notes, during which it does
+ * not answer. This reads the links once, then has Obsidian make the list of each row from the notes that link to it
+ * only, in its own order. The list stays on the entry. All in one go: nothing else sees the reduced links.
+ */
+function readBacklinks(app, entries) {
+  const cache = app.metadataCache;
+  const links = cache?.resolvedLinks;
+  if (!links || typeof links !== "object") return;
+  const sources = new Map(entries.map((entry) => [entry.file.path, {}]));
+  for (const source of Object.keys(links)) {
+    for (const target of Object.keys(links[source])) {
+      const own = sources.get(target);
+      if (own) own[source] = links[source];
+    }
+  }
+  try {
+    for (const entry of entries) {
+      cache.resolvedLinks = sources.get(entry.file.path);
+      entry.getValue("file.backlinks");
+    }
+  } finally {
+    cache.resolvedLinks = links;
+  }
+}
+
+/**
+ * The handler sorts by the columns of a view, and by them only. Its screen sorts by the properties it knows, shown or
+ * not: the file ones, the formulas, and those a note of the view has, under the name Obsidian keeps for them. It skips
+ * any other, even a shown column. This gives the sort of the view the properties its screen knows.
+ * Returns true when the view has such a sort and it is now followed, false when Obsidian does not allow it.
+ */
+function followScreenSort(app, result, entries, formulas) {
+  const sorted = result.config.getSort().map(({ property }) => property);
+  const hidden = sorted.filter((property) => !result.allProperties.includes(property));
+  if (hidden.some((property) => tooManyBacklinks(property, entries.length, formulas))) return false;
+  if (sorted.some((property) => backlinksRead(property, formulas))) readBacklinks(app, entries);
+  const followed = hidden.length > 0 ? true : undefined;
+  const fileProperties = entries[0]?.constructor.FILE_PROPERTIES ?? [];
+  if (entries.length > 0 && fileProperties.length === 0) return followed && false;
+  const known = (property) => {
+    const dot = property.indexOf("."), name = property.slice(dot + 1);
+    if (property.startsWith("file.")) return fileProperties.includes(property);
+    if (property.startsWith("formula.")) return Object.hasOwn(formulas, name);
+    return app.metadataTypeManager.getPropertyInfo(name).name === name &&
+      entries.some((entry) => entry.getPropertyKeys().some((key) => key.toLowerCase() === name.toLowerCase()));
+  };
+  const shown = result.allProperties.filter((property) => !sorted.includes(property));
+  result.allProperties = [...shown, ...[...new Set(sorted)].filter(known)];
+  return followed;
+}
+
+/** The first items of a list of Obsidian, in its text, and how many it has; undefined for any other value. */
+function listItems(value) {
+  if (typeof value?.length !== "function" || typeof value.get !== "function") return undefined;
+  const total = value.length();
+  return { total, items: Array.from({ length: Math.min(total, MAX_LIST_ITEMS) }, (_, index) => String(value.get(index))) };
+}
+
+/** The title of a group, in Obsidian's text. A longer one is cut; `cuts` counts the same ones, numbered from the second. */
+function groupTitle(key, cuts) {
+  const list = listItems(key);
+  const text = list && list.total > list.items.length ? list.items.join(", ") : key.toString();
+  if (text.length <= MAX_TITLE_LENGTH && !(list?.total > list?.items.length)) return text;
+  const title = `${text.slice(0, MAX_TITLE_LENGTH).replace(/[\uD800-\uDBFF]$/u, "")}… (${list ? `${list.total} items` : `${text.length} characters`} in all)`;
+  const same = (cuts.get(title) ?? 0) + 1;
+  cuts.set(title, same);
+  return same === 1 ? title : `${title} [${same}]`;
+}
+
+/**
+ * What a `file.*` column of this entry shows, in Obsidian's text: a list as an array of texts, null when empty.
+ * undefined when Obsidian cannot give it. A longer list is cut, and its length put in `truncated`.
+ */
+function cellText(entry, column, truncated) {
+  try {
+    const value = entry.getValue(column);
+    if (value === null || value === undefined) return null;
+    const list = listItems(value);
+    if (list) {
+      if (list.total > list.items.length) truncated[column] = list.total;
+      return list.items;
+    }
+    const text = String(value);
+    // Obsidian writes an absent value "null"; the text "null" is a value like another.
+    return text === "null" && !value.isTruthy() ? null : text;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The groups of a view as its screen shows them, each with its rows in order; undefined when Obsidian does not give them. */
+function screenGroups(app, result, type, formulas) {
+  const { groupBy, groupOrder } = result?.config ?? {};
+  if (!groupBy || tooManyBacklinks(groupBy.property, result.data.length, formulas)) return undefined;
+  try {
+    if (backlinksRead(groupBy.property, formulas)) readBacklinks(app, result.data);
+    if (new Set(result.data.map((entry) => String(entry.getValue(groupBy.property)))).size > ENGINE_MAX_GROUPS) return undefined;
+    const cuts = new Map();
+    const groups = result.groupedData.map((group) => ({
+      key: group.hasKey() ? groupTitle(group.key, cuts) : null,
+      paths: group.entries.map((entry) => entry.file.path),
+    }));
+    if (groups.reduce((sum, group) => sum + group.paths.length, 0) !== result.data.length) return undefined;
+    // A board puts the notes without a value first, unless its columns were arranged by hand.
+    if (type === "kanban" && !groupOrder) groups.sort((a, b) => Number(b.key === null) - Number(a.key === null));
+    return { order: groupOrder ? "manual" : String(groupBy.direction), list: groups };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The `file.*` columns of these entries: `values`, and the full length of the lists cut in `truncated`. */
+function readCells(app, entries, columns) {
+  const known = entries.filter(Boolean);
+  try {
+    if (columns.includes("file.backlinks")) readBacklinks(app, known);
+  } catch {
+    // Each cell is then read on its own, or left out.
+  }
+  return entries.map((entry) => {
+    const truncated = {};
+    return { values: entry ? Object.fromEntries(columns.map((column) => [column, cellText(entry, column, truncated)])) : {}, truncated };
+  });
 }
 
 function engineFailure(error) {
@@ -512,19 +738,46 @@ function prepareQuery(deps, path, text) {
  * selected. `viewIndex` is the index of the view in `views`; a negative or
  * missing index means no view (global filters only, no limit).
  *
- * Returns { available: true, formulas: string[], paths: string[] } or
- * { available: false, reason }.
+ * Returns { available: true, formulas: string[], paths: string[], otherFiles, cells, groups?, hiddenSort? } or
+ * { available: false, reason }. `groups` is there when the view has groups and
+ * Obsidian gives them: { order, list: [{ key: string | null, paths }] }.
+ * `paths` holds the notes of the view, in the order and within the limit of the
+ * screen; `otherFiles` is the number of other files the screen shows with them.
+ * `hiddenSort: true` says that the view sorts by a property it does not show,
+ * and that the rows follow it.
+ * `cells(indexes, columns)` reads `file.*` columns of these rows, and only then
+ * makes Obsidian compute them.
  */
 export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
   return runExclusive(async () => {
     try {
       const { engine, doc, names } = prepareQuery(deps, path, text);
+      const formulas = declaredFormulas(doc);
       const views = Array.isArray(doc.views) ? doc.views : [];
       const baseView =
         Number.isInteger(viewIndex) && viewIndex >= 0 ? (views[viewIndex] ?? null) : null;
-      const probe = buildProbeCandidate(doc, [], { parseProbes: false, baseView });
-      const rows = await runVerifiedProbe(engine, path, deps.stringifyYaml, probe);
-      return { available: true, formulas: names, paths: rows.map((row) => String(row.path ?? "")) };
+      const probe = buildProbeCandidate(doc, [], { parseProbes: false, baseView, errorCanary: false });
+      let hiddenSort;
+      const beforeSort = (view, entries) => {
+        try {
+          hiddenSort = followScreenSort(deps.app, view, entries, formulas);
+        } catch {
+          hiddenSort = false;
+        }
+      };
+      const { rows, result } = await withViewResult(deps.BasesQueryResult, probe.viewName, beforeSort, () =>
+        runVerifiedProbe({ ...engine, allFiles: true }, path, deps.stringifyYaml, probe));
+      const shown = rows.map((row) => String(row.path ?? ""));
+      const notes = shown.flatMap((file, index) => (/\.md$/iu.test(file) ? [index] : []));
+      return {
+        available: true,
+        formulas: names,
+        paths: notes.map((index) => shown[index]),
+        otherFiles: shown.length - notes.length,
+        cells: (indexes, columns) => readCells(deps.app, indexes.map((index) => result?.data[notes[index]]), columns),
+        groups: screenGroups(deps.app, result, baseView?.type, formulas),
+        hiddenSort: result ? hiddenSort : undefined,
+      };
     } catch (error) {
       return engineFailure(error);
     }
@@ -533,8 +786,8 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
 
 /**
  * Computes every formula of a stored Base for the given rows only, in chunks
- * of ENGINE_VALUE_CHUNK_ROWS rows. Each chunk is one engine call, and Obsidian
- * handles its own work between chunks, so it is never blocked for more than
+ * of ENGINE_VALUE_CHUNK_ROWS rows, or BACKLINK_CHUNK_ROWS when one reads
+ * backlinks. Each chunk is one engine call, and Obsidian handles its own work between chunks, so it is never blocked for more than
  * one chunk.
  *
  * Returns { available: true, values: Map<path, { [formula]: string | null }> }
@@ -544,9 +797,16 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
 export async function evaluateRowsWithEngine(deps, { path, text, paths }) {
   const values = new Map();
   const unique = Array.from(new Set(paths));
-  for (let start = 0; start < unique.length; start += ENGINE_VALUE_CHUNK_ROWS) {
+  let size = ENGINE_VALUE_CHUNK_ROWS;
+  try {
+    const formulas = Object.values(declaredFormulas(parseBaseDocument(deps.parseYaml, text)));
+    if (formulas.some((formula) => /backlinks/iu.test(formula))) size = BACKLINK_CHUNK_ROWS;
+  } catch {
+    // The first call below reports a Base that cannot be read.
+  }
+  for (let start = 0; start < unique.length; start += size) {
     if (start > 0) await new Promise((resolve) => setTimeout(resolve, 0));
-    const chunk = unique.slice(start, start + ENGINE_VALUE_CHUNK_ROWS);
+    const chunk = unique.slice(start, start + size);
     const result = await runExclusive(async () => {
       try {
         const { engine, doc, names } = prepareQuery(deps, path, text);

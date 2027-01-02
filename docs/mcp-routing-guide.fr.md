@@ -29,7 +29,8 @@ surface complète et d’administration explicite. Voir
 | --------------------------------------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------- |
 | Lire, lister, rechercher, recherche sémantique                              | Profil `standard`                               | Petite surface généraliste avec routage canonique lecture/écriture.     |
 | Workflows Operon ou Markdown Tasks                                          | Profil `tasks`                                  | Contrat Operon complet + outils Markdown compatibles Tasks.             |
-| Authoring Bases, tags ou Canvas                                             | Profil `authoring`                              | Ajoute les surfaces d’authoring sans toute l’administration.            |
+| Filtres, tris, colonnes ou vues d’une Base existante | Profil `standard` | La famille gouvernée `bases_config_patch_*` est dans le profil par défaut. |
+| Nouvelles Bases, lignes de Base, tags ou Canvas                             | Profil `authoring`                              | Ajoute les surfaces d’authoring sans toute l’administration.            |
 | Lire un document explicitement configuré hors du coffre                     | `full` + outils external-roots                  | Les racines externes sont spécialisées et default-deny.                 |
 | Diagnostiquer un move externe planifié sans casser les liens ÉLYSIA         | `full` en stdio local                           | Inventaire, plan durable et reçu redacted ; mutation désactivée.        |
 | Comportement Obsidian complet, commandes, active file, Bases via plugin     | `live` ou `hybrid` avec Obsidian Desktop ouvert | Seul runtime avec sémantique Desktop/plugin.                            |
@@ -55,7 +56,29 @@ Une recherche complète sans correspondance reste un succès. Si
 `coverage.partial` vaut `true`, une page vide ne permet pas de conclure
 que le coffre ne contient aucune correspondance.
 
-En live, la recherche examine au plus 1 000 candidats dans le périmètre.
+Dans une regex, `^` et `$` désignent le début et la fin de chaque ligne, en
+live, avec le cache partagé comme en mode headless. Pour viser seulement le
+début ou la fin de la note, écrire `(?<![\s\S])` ou `(?![\s\S])`.
+
+En live, la recherche lit les notes dans le dossier du coffre quand le serveur
+tourne sur la même machine qu’Obsidian, que `OBSIDIAN_VAULT` désigne le coffre
+ouvert et que le pont Atomic Write est activé. Le pont prouve alors que ce
+dossier est bien le coffre ouvert. La recherche relit à chaque appel toutes les
+notes du périmètre, sans index : elle renvoie donc le texte présent sur le
+disque. Dans tous les autres cas, y compris un coffre qui contient des liens
+symboliques, ou dont le chemin passe par un lien ou par un nom court de Windows
+(`DOCUME~1`), la recherche passe par Obsidian. Dans les deux cas, un texte tapé
+dans Obsidian est trouvé une fois la note enregistrée par Obsidian, quelques
+secondes plus tard.
+
+Quand la recherche en live lit le dossier du coffre, elle examine toutes les
+notes Markdown du périmètre, sans limite de nombre. Au bout de 20 secondes, ou
+si les extraits de la page demandée prenaient trop de mémoire, elle s’arrête et
+renvoie ce qu’elle a trouvé comme résultat partiel. Le serveur lit le dossier
+pour deux recherches à la fois ; les autres attendent leur tour.
+
+Quand la recherche en live passe par Obsidian, elle examine au plus 1 000
+candidats dans le périmètre.
 Avec le cache partagé, elle examine les candidats dans le temps imparti et
 conserve au plus 1 000 notes correspondantes. Un cache vide ou en erreur peut
 relancer une actualisation partagée pendant la recherche. Cette actualisation
@@ -78,6 +101,7 @@ interchangeables. Appliquer cette priorité :
 | Similarité sémantique                              | `smart_semantic_search`                                   | C’est le seul nom enseigné aux nouveaux agents et exposé dans les profils modernes.                                            |
 | Lecture de tâches gérées par Operon                | `operon_list_tasks`, `operon_query_tasks`                 | `list_all_tasks` et `query_tasks` inspectent le Markdown compatible Obsidian Tasks.                                            |
 | Remplacement complet d’une note Markdown existante | `obsidian_read_note`, puis `obsidian_note_replace_plan` avec le `sha256` lu dans `expectedBeforeSha256`, puis apply/status/recover | L’overwrite de `obsidian_update_note` ne fournit ni reçu durable ni récupération du plan exact. |
+| Cocher ou décocher une case ordinaire | `obsidian_text_patch_plan` avec `complete_task` | Une tâche Operon passe par `operon_transition_task`. |
 | Append, prepend ou remplacement littéral du corps  | `obsidian_text_patch_plan`, puis son cycle associé        | L’update/search-replace direct reste un fallback de compatibilité ou création sans reçu durable.                               |
 | Set/delete du Frontmatter de premier niveau        | `obsidian_frontmatter_patch_plan`, puis son cycle associé | `obsidian_manage_frontmatter` reste utile pour la lecture, la compatibilité ou quand la projection gouvernée live est absente. |
 | Set/delete d’une formule Base nommée               | `bases_formula_patch_plan`, puis son cycle associé        | `bases_upsert_config` reste une voie whole-config de compatibilité.                                                            |

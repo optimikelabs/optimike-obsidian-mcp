@@ -1,6 +1,7 @@
 import { z } from "zod/v3";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { assertWriteAllowed } from "../writePolicy.js";
+import { writeSwitchRefusal } from "../writeSwitchRefusals.js";
 import {
   NOTE_DELETE_PREFIX, noteDeleteDigest, verifyNoteDeletePreflight,
   type NoteDeleteApply, type NoteDeleteObservation, type NoteDeletePreflight,
@@ -11,6 +12,7 @@ import {
   ObsidianNoteReplaceConcurrencyError, ObsidianNoteReplaceJournal,
   type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
+import { CONTENT_CHANGED, undoCaptureRefusal, type UndoCapture } from "./undoRecorder.js";
 
 const KIND = "obsidian.note.delete";
 const KEY_PREFIX = "optimike:projection:v1:note-delete:";
@@ -79,6 +81,7 @@ export class NoteDeleteOperationAdapter {
     private readonly authorize: (phase: "plan" | "apply", path: string) => void = (phase, path) =>
       assertWriteAllowed({ operation: phase === "plan" ? "obsidian_note_delete_plan" : "obsidian_note_delete_apply",
         action: phase, target: path, targetType: "filePath", destructive: true }),
+    private readonly undo?: UndoCapture,
   ) {}
 
   private sealed(row: ObsidianNoteReplacePlan): NoteDeletePreflight {
@@ -148,6 +151,13 @@ export class NoteDeleteOperationAdapter {
     return this.receipt(row);
   }
 
+  /** The Bridge gives one reason for every outdated seal (text, links, trash setting): the note says whether its text is what changed. */
+  private async conflictCause(row: ObsidianNoteReplacePlan): Promise<string> {
+    try { if (preflight(await this.backend.preflight(row.path, true)).sha256 !== row.beforeSha256) return CONTENT_CHANGED; }
+    catch { /* No longer there or not readable: another cause. */ }
+    return "note_delete_precondition_conflict";
+  }
+
   private observation(value: unknown, row: ObsidianNoteReplacePlan): NoteDeleteObservation {
     const result = Observation.safeParse(value);
     if (!result.success) bad("delete_observation_invalid");
@@ -167,7 +177,12 @@ export class NoteDeleteOperationAdapter {
     if (row.status !== "planned") return this.status(reference);
     this.authorize("apply", row.path);
     // Refuse an unqualified Bridge before changing the durable operation state.
-    if (this.backend.bridgeStatus) await this.backend.bridgeStatus();
+    const bridge = await this.backend.bridgeStatus?.() as { noteDelete?: { enabled?: unknown } } | undefined;
+    if (bridge?.noteDelete?.enabled === false) {
+      // Another caller may have taken the plan during that read.
+      if (this.require(reference).status !== "planned") return this.status(reference);
+      throw writeSwitchRefusal("delete_bridge_grant_disabled");
+    }
     try { row = this.journal.transition(row.operationId, ["planned"], "applying"); }
     catch (error) {
       if (error instanceof ObsidianNoteReplaceConcurrencyError) return this.status(reference);
@@ -178,6 +193,9 @@ export class NoteDeleteOperationAdapter {
     try {
       this.authorize("apply", row.path);
       const plan = this.sealed(row);
+      const refused = await this.undo?.before(row, { kind: "delete", changeRef: NOTE_DELETE_PREFIX + row.operationId, tool: "obsidian_note_delete" },
+        [{ path: plan.path, sha256: plan.sha256, byteLength: plan.byteLength }]);
+      if (refused) return this.receipt(this.journal.transition(row.operationId, ["applying"], refused.outcome, refused.reason, attemptId));
       // Durable effect-fence token before the request exists; a stale owner stops here.
       const fenceEpoch = this.backend.bridgeStatus ? effectFenceEpoch(await this.backend.bridgeStatus()) : undefined;
       try { row = this.journal.recordEffectAttempt(row.operationId, attemptId, fenceEpoch); }
@@ -189,7 +207,8 @@ export class NoteDeleteOperationAdapter {
         path: plan.path, bindingFingerprint: row.bindingFingerprint, preconditionDigest: row.requestDigest,
         ...(fenceEpoch ? { fence: { contractVersion: 1 as const, epoch: fenceEpoch, attemptId } } : {}) }), row);
       row = this.journal.transition(row.operationId, ["applying"], observed.outcome,
-        observed.outcome === "committed" ? undefined : "note_delete_not_committed", attemptId);
+        observed.outcome === "committed" ? undefined
+          : observed.outcome === "conflict" ? await this.conflictCause(row) : "note_delete_not_committed", attemptId);
     } catch {
       try { row = this.journal.transition(row.operationId, ["applying"], "outcome_unknown", "note_delete_reply_unavailable", attemptId); }
       catch (error) {
@@ -216,7 +235,7 @@ export class NoteDeleteOperationAdapter {
       } else if (observed.outcome === "conflict" && ["applying", "outcome_unknown"].includes(row.status)) {
         // The identity-checked backend receipt proves rejection before dispatch.
         row = this.journal.transition(row.operationId, ["applying", "outcome_unknown"],
-          "conflict", "note_delete_precondition_conflict", row.executionOwner?.attemptId);
+          "conflict", await this.conflictCause(row), row.executionOwner?.attemptId);
       }
     } catch {
       row = this.require(reference);
@@ -240,7 +259,9 @@ export class NoteDeleteOperationAdapter {
       trash: { preference: sealed.trashOption, destination: sealed.trashOption === "local" ? "vault_trash_folder" : "system_trash_or_vault_trash" },
       postflight: { status: postflight, reason: observed?.reason ?? null },
       limitations: ["native_trash_is_not_source_content_CAS_but_hash_rechecked_before_effect", "backend_acknowledgements_are_process_local",
-        "links_to_the_note_are_left_unresolved_not_rewritten", "system_trash_location_is_not_observable"],
+        "links_to_the_note_are_left_unresolved_not_rewritten", "system_trash_location_is_not_observable",
+        ...(this.undo?.tooLarge(sealed.byteLength) ? ["note_too_large_to_undo_only_the_trash_copy_remains"] : [])],
+      ...undoCaptureRefusal(row),
       applyAllowed: row.status === "planned", recoveryAllowed: false,
       nextAction: row.status === "planned" ? "apply" : ["applying", "outcome_unknown"].includes(row.status) ? "status" : "none",
       admittedAt: row.createdAt, updatedAt: row.updatedAt,

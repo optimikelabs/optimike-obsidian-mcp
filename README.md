@@ -53,13 +53,13 @@ Runtime answers what the backend can execute. It does not decide how many tools 
 
 | Need                                              | Profile     | Full live/hybrid size |
 | ------------------------------------------------- | ----------- | --------------------: |
-| General vault work                                | `standard`  |                    32 |
-| Notes, tags, Bases and Canvas authoring           | `authoring` |                    56 |
+| General vault work, Base filters, sorts and views | `standard`  |                    39 |
+| Notes, tags, Bases and Canvas authoring           | `authoring` |                    59 |
 | Tasks / Operon workflows                          | `tasks`     |                    38 |
-| Complete daily workflows with governed preference | `operational` | 99 |
-| Explicit complete, admin and specialized surfaces | `full`      |                    106 |
+| Complete daily workflows with governed preference | `operational` | 102 |
+| Explicit complete, admin and specialized surfaces | `full`      |                    109 |
 
-The counts above exclude three optional asset tools: the current local configuration exposes 102 operational and 109 full tools. The local launcher explicitly selects operational; the package-wide unspecified default remains standard.
+The counts above exclude three optional asset tools: the current local configuration exposes 105 operational and 112 full tools. The local launcher explicitly selects operational; the package-wide unspecified default remains standard.
 
 In 3.0, an unspecified profile defaults to `standard`. `smart_semantic_search` is the only registered semantic-search name; the former `smart_search` and `smart-search` aliases have been removed. `full` remains an explicit opt-in for the complete active-runtime surface. `bases_upsert_config` is a `full`-only whole-Base compatibility path; legacy whole-file config writes are default-off, while normal authoring uses bounded Base creation/row writes plus the governed formula family.
 
@@ -75,11 +75,19 @@ Unqualified `/mcp` now uses `standard`; `/mcp/full` remains the explicit complet
 
 ## Quick start
 
-**First installation? Follow [Getting started](docs/getting-started.md)**: Obsidian settings, server, plugins, write switches, Claude Desktop, Claude Code or Codex, and a first verified note.
+**Paste this into Claude Code or Codex** (Claude Desktop alone cannot run it, but gets connected too). It needs [Node.js](https://nodejs.org) 22.13 or later, whose installer asks for your administrator password, and Obsidian Desktop.
+
+```text
+Install Optimike Obsidian MCP for me: run "npx -y optimike-obsidian-mcp@latest guide" and follow the instructions it prints. If npx is missing, first help me install Node.js LTS from https://nodejs.org.
+```
+
+Your AI shows you what will change, asks which vault to connect and whether it may write, installs the server and the plugins, connects Claude Code, Codex and Claude Desktop, then checks that everything answers. Writing stays off until you click **Allow** in Obsidian. The page it reads is [llms-install.md](llms-install.md). Later, paste `Update Optimike Obsidian MCP: run "npx -y optimike-obsidian-mcp@latest update" and follow what it prints.` The server and the plugins change together: Obsidian may reload its window once, after saving the open note. The previous version comes back on its own if the check fails.
+
+**Prefer to do it by hand, or from source? Follow [Getting started](docs/getting-started.md)**: Obsidian settings, server, plugins, write switches, Claude Desktop, Claude Code or Codex, and a first verified note.
 
 **ChatGPT, or Claude on the web and on your phone? Follow [Use your vault from ChatGPT and Claude](docs/connect-from-anywhere.md)**: OpenAI's tunnel, or your own protected HTTPS address.
 
-In short, with Node.js `>=22.13.0`:
+From source, in short, with Node.js `>=22.13.0`:
 
 ```bash
 git clone https://github.com/optimikelabs/optimike-obsidian-mcp.git
@@ -89,23 +97,14 @@ npm run build
 node dist/stdio-proxy.js --tool-profile standard
 ```
 
-Package binaries:
-
-```text
-optimike-obsidian-mcp
-optimike-obsidian-mcp-proxy
-```
+Package binaries: `optimike-obsidian-mcp` (the server; with `guide`, `setup`, `update`, `rollback` or `uninstall`, the installer) and `optimike-obsidian-mcp-proxy`.
 
 Codex configuration (`OBSIDIAN_BASE_URL` needs the HTTP server of Local REST API, off by default):
 
 ```toml
 [mcp_servers.optimike-obsidian-mcp-stdio]
 command = "node"
-args = [
-  "/path/to/optimike-obsidian-mcp/dist/stdio-proxy.js",
-  "--tool-profile",
-  "standard"
-]
+args = ["/path/to/optimike-obsidian-mcp/dist/stdio-proxy.js", "--tool-profile", "standard"]
 
 [mcp_servers.optimike-obsidian-mcp-stdio.env]
 OBSIDIAN_VAULT = "/path/to/vault"
@@ -122,9 +121,9 @@ Enable only the surfaces you use:
 
 - [Local REST API](https://github.com/coddingtonbear/obsidian-local-rest-api) for live note, metadata and tag operations;
 - bundled **Bases Bridge** for live Bases and governed formula CAS;
-- bundled **Optimike Atomic Write Bridge** for governed Note replacement, body text patch, Frontmatter and Canvas `plan → apply → status → recover`, governed note deletion, and governed Base and Canvas creation. Install the Bridges of the same release as the server ([minimum versions](docs/installation-options.md));
+- bundled **Optimike Atomic Write Bridge** for governed Note replacement, body text patch, Frontmatter and Canvas `plan → apply → status → recover`, governed note deletion, governed Base and Canvas creation, and [undo](docs/undo.md) of the changes made to notes. Install the Bridges of the same release as the server ([minimum versions](docs/installation-options.md));
 - **Smart Connections** for the local semantic index;
-- **Operon Developer API V1** and bundled **Optimike Operon Bridge 0.9.10** for governed task operations. Optimike MCP `3.9.1` certifies official Operon `3.9.3` against Developer API V1 with Operon CLI `1.2.0` and Local REST API `5.1.0`; release admission follows the [proportionate qualification policy](docs/bridge-packaging.md#proportionate-release-qualification), with the exact-SHA Pilot 2 gate for changed or unqualified paths. The public Developer API contract and additive workflow boundary did not drift from `3.6.2`; Pilot 2 verifies native preview/apply, idempotent replay, stale-revision rejection, typed media, exact restoration and zero pending recovery. Future non-denied releases remain `compatible-provisional` until separately evidenced. The three bundled Bridges [recover their Local REST routes after late startup or reload](docs/bridge-lifecycle.md) without restarting the MCP or changing write authorization. Their [single verified release bundle](docs/bridge-packaging.md) preserves plugin settings and supports fenced rollback.
+- **Operon Developer API V1** and bundled **Optimike Operon Bridge 0.9.11** for governed task operations. Optimike MCP `3.9.1` certifies official Operon `3.9.3` against Developer API V1 with Operon CLI `1.2.0` and Local REST API `5.1.0`; release admission follows the [proportionate qualification policy](docs/bridge-packaging.md#proportionate-release-qualification), with the exact-SHA Pilot 2 gate for changed or unqualified paths. The public Developer API contract and additive workflow boundary did not drift from `3.6.2`; Pilot 2 verifies native preview/apply, idempotent replay, stale-revision rejection, typed media, exact restoration and zero pending recovery. Future non-denied releases remain `compatible-provisional` until separately evidenced. The three bundled Bridges [recover their Local REST routes after late startup or reload](docs/bridge-lifecycle.md) without restarting the MCP or changing write authorization. Their [single verified release bundle](docs/bridge-packaging.md) preserves plugin settings and supports fenced rollback.
 - **Obsidian Tasks** for Tasks-compatible Markdown parsing.
 
 Operon mutations require the Bridge mutation setting plus:
@@ -207,7 +206,7 @@ Runtime suites use disposable vaults and run in Linux/Windows CI.
 - [External Roots Setup](docs/external-roots-setup.md)
 - [Headless Server Profile](docs/headless-server-profile.md)
 - [Gateway Compatibility](docs/gateway-compatibility.md)
-- [Vault agent instructions (AGENTS.md)](docs/vault-instructions.md)
+- [Vault agent instructions (AGENTS.md)](docs/vault-instructions.md) and [closing folders to AI access](docs/denied-folders.md) (`setup --denied-folders "<folder>"`). Name the folders to close: the tools of this server do not show their notes to the AI and do not write in them. It can still check a title or a link that it guesses, or read these notes through another access to your disk.
 - [ADR Index](docs/adr/README.md)
 
 ## Credits

@@ -1,4 +1,5 @@
 import {
+  CompletionModeField,
   GovernedResponseFields,
   governedResponse,
 } from "../../../services/governedResponse.js";
@@ -70,12 +71,7 @@ const PlanSchema = z.object({
 
 const ApplySchema = z.object({
   ...GovernedResponseFields,
-  completionMode: z
-    .enum(["deferred", "verified"])
-    .optional()
-    .describe(
-      "Default deferred: return after the CAS attempt, with postflight.checkAfter when date settlement is pending. Call status at or after that time; only committed/verified certifies success. verified waits within the sealed observation window and can exceed client timeouts; a still-pending completion signal returns applying for later status.",
-    ),
+  completionMode: CompletionModeField,
   planRef: z
     .string()
     .min(1)
@@ -148,7 +144,7 @@ export async function registerGovernedFrontmatterTools(
     {
       description:
         noteRuntime.planningOnly ? "Seal a top-level Markdown frontmatter patch against the exact path and base. Dates are prepared in the sealed bytes. The vault is unchanged." :
-        "Plan a patch of top-level frontmatter keys in one existing Markdown note. Values use Obsidian's native format. Existing noncanonical frontmatter is normalized in the sealed plan and announced in frontmatterFormat.normalization; type issues are warnings. After that normalization only authorized ranges change. It returns an opaque planRef without applying the requested patch. Missing creation dates may first be prepared by the active vault date manager, with normalization reported in datePreparation. A Bridge that cannot prove the added creation date refuses with date_preparation_bridge_upgrade_required before any change (ask the vault owner to update the Atomic Write Bridge); date_preparation_unverified names the failed check in preparationCheck.",
+        "Plan a patch of top-level frontmatter keys in one existing Markdown note. Values use Obsidian's native format. Only their lines change; frontmatterChanges names any other text that will, such as comments an active date plugin removes: show it before approval. Type issues are warnings. It returns an opaque planRef without applying the requested patch. Missing creation dates may first be prepared by the active vault date manager, with normalization reported in datePreparation.",
       inputSchema: mcpSchema(PlanSchema.shape),
       annotations: GOVERNED_PLAN_TOOL_ANNOTATIONS,
     },
@@ -157,7 +153,7 @@ export async function registerGovernedFrontmatterTools(
         runtime.plan(params),
       ),
   );
-  if (!noteRuntime.planningOnly) {
+  if (noteRuntime.applies("frontmatter-patch")) {
     server.registerTool(
       "obsidian_frontmatter_patch_apply",
       {
@@ -189,12 +185,13 @@ export async function registerGovernedFrontmatterTools(
         runtime.status(params.planRef),
       ),
   );
-  if (!noteRuntime.planningOnly) {
+  if (noteRuntime.applies("frontmatter-patch")) {
     server.registerTool(
       "obsidian_frontmatter_patch_recover",
       {
-        description:
-          "Recover the exact same sealed frontmatter plan after an uncertain outcome. Recovery inherits P0 fencing and reconciliation; it is not undo and accepts no new patch intent.",
+        description: noteRuntime.planningOnly
+          ? "Settle the exact same sealed frontmatter plan after an uncertain outcome (a lost response or a stopped worker): under the vault lock, the worker's recovery reads the note and its staging file and settles from them with the save journal's proof, without writing the note again. It is not undo; obsidian_frontmatter_patch_status only reads."
+          : "Recover the exact same sealed frontmatter plan after an uncertain outcome. Recovery inherits P0 fencing and reconciliation; it is not undo and accepts no new patch intent.",
         inputSchema: mcpSchema(ApplySchema.shape),
         annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
       },

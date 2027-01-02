@@ -13,15 +13,15 @@ Les profils réduisent le volume des schémas et l’ambiguïté de routage. Ils
 
 | Profil      | Usage visé                                                              | Surface complète live/hybrid |
 | ----------- | ----------------------------------------------------------------------- | ---------------------------: |
-| `standard`  | Lecture/recherche générale et travail courant gouverné Note/Frontmatter |                    32 outils |
-| `authoring` | `standard` + tags, authoring Bases borné/formules et authoring Canvas   |                    56 outils |
+| `standard`  | Lecture/recherche générale, travail courant gouverné Note/Frontmatter et réglages gouvernés des Bases (filtres, tris, vues) |                    39 outils |
+| `authoring` | `standard` + tags, authoring Bases borné/formules et authoring Canvas   |                    59 outils |
 | `tasks`     | Compatibilité Markdown Tasks + contrat MCP Operon live complet          |                    38 outils |
-| `operational` | Usage courant complet, préférence gouvernée | 99 outils |
-| `full`      | Surface complète/admin explicite du runtime actif                       |                    106 outils |
+| `operational` | Usage courant complet, préférence gouvernée | 102 outils |
+| `full`      | Surface complète/admin explicite du runtime actif                       |                    109 outils |
 
-Les tailles ci-dessus excluent les trois outils optionnels d’assets : la configuration locale actuelle expose 102 outils operational et 109 full. Le lanceur local configure explicitement operational ; le défaut générique du paquet reste standard.
+Les tailles ci-dessus excluent les trois outils optionnels d’assets : la configuration locale actuelle expose 105 outils operational et 112 full. Le lanceur local configure explicitement operational ; le défaut générique du paquet reste standard.
 
-Ces nombres sont des projections du registre actuel et peuvent être plus faibles dans les runtimes restreints. `full` signifie tous les outils structurellement enregistrés par le runtime actif, pas toujours 106 outils. Le registre canonique couvre 113 noms uniques entre tous les runtimes, dont quatre n’existent qu’en `headless-filesystem`. Le cockpit des opérations est live-only car il lit les journaux gouvernés possédés par le processus ; sa visibilité ne remplace jamais un grant d’écriture.
+Ces nombres sont des projections du registre actuel et peuvent être plus faibles dans les runtimes restreints. `full` signifie tous les outils structurellement enregistrés par le runtime actif, pas toujours 109 outils. Le registre canonique couvre 117 noms uniques entre tous les runtimes, dont cinq n’existent qu’en `headless-filesystem`. Le cockpit des opérations est live-only car il lit les journaux gouvernés possédés par le processus ; sa visibilité ne remplace jamais un grant d’écriture.
 
 `obsidian_note_links` est limité à `live` / `hybrid-live` : sa sémantique vient du `MetadataCache` public d’Obsidian Desktop. Les profils dégradés et headless l’omettent plutôt que de simuler le graphe depuis l’état filesystem.
 
@@ -49,7 +49,7 @@ smart_semantic_search
 
 Les anciens alias `smart_search` et `smart-search` ont été physiquement supprimés en 3.0. Les clients existants doivent appeler `smart_semantic_search`.
 
-`bases_upsert_config` reste réservé à `full`. Il remplace une configuration Base complète et n’est pas un fallback de l’édition gouvernée des formules. `authoring` conserve `bases_create`, `bases_upsert_rows` et les familles gouvernées complètes `bases_formula_patch_*` et `bases_rows_patch_*`. Cette dernière modifie une row existante et ne remplace pas le contrat batch direct.
+`bases_upsert_config` reste réservé à `full`. Il remplace une configuration Base complète et n’est pas un fallback de l’édition gouvernée des formules. `standard` corrige une Base existante avec la famille gouvernée `bases_config_patch_*`. `authoring` ajoute `bases_create`, `bases_upsert_rows` et les familles gouvernées complètes `bases_formula_patch_*` et `bases_rows_patch_*`. Cette dernière modifie une row existante et ne remplace pas le contrat batch direct.
 
 ## Familles gouvernées
 
@@ -73,6 +73,7 @@ Les profils modernes ne masquent une voie directe que lorsque la famille gouvern
 - `live` / `hybrid` live : exposer `obsidian_frontmatter_patch_{plan,apply,status,recover}` et masquer `obsidian_manage_frontmatter` ;
 - `live` / `hybrid` live : exposer `obsidian_text_patch_{plan,apply,status,recover}` et masquer `obsidian_update_note` / `obsidian_search_replace` seulement lorsque le quartet est complet ;
 - `headless-guarded` / `headless-filesystem` : la famille Frontmatter gouvernée est absente, donc `obsidian_manage_frontmatter` reste le fallback borné ;
+- dans ces deux modes, `obsidian_search_replace` écrit directement dans la note, sans plan, et cette écriture ne s’annule pas avec `obsidian_undo_*`. `MCP_WRITE_MODE=readonly` la refuse ;
 - les helpers Canvas directs de `headless-filesystem` restent disponibles uniquement lorsque la famille Canvas live gouvernée est structurellement absente ;
 - `bases_upsert_config` n’est jamais un fallback de formule et reste réservé à `full`.
 
@@ -120,6 +121,10 @@ Le serveur expose des routes de profil immuables :
 Une session est liée à son identité vérifiée et à son profil. Un `sessionId` créé sur `/mcp/standard` ne peut pas être réutilisé sur `/mcp/full`, y compris pour POST, GET ou DELETE. Un mismatch de profil utilise la même posture générique « session invalide/expirée » qu’un mismatch d’identité.
 
 Le contexte de profil est limité à la requête pendant la création du `McpServer` de la session ; plusieurs profils peuvent coexister sur un même backend sans mutation d’un profil global de processus.
+
+## Installé par `setup`
+
+Un serveur installé avec `npx -y optimike-obsidian-mcp@latest setup` n’offre que les outils `standard`, quels que soient l’adresse et l’environnement. Pour un autre profil, [installez-le à la main](getting-started.fr.md).
 
 ## Limiter l’exposition aux outils qualifiés
 
@@ -247,11 +252,11 @@ Les clients qui ont réellement besoin de l’administration, des racines extern
 
 ## Profil operational — usage courant complet
 
-`operational` garde les fonctions utiles de `full` : Operon, documents externes, diagnostics, import d’assets et fonctions directes distinctes. Dans un runtime live, il masque `obsidian_update_note`, `obsidian_search_replace`, `obsidian_manage_frontmatter` et `obsidian_delete_note` quand leurs familles gouvernées sont complètes ; la suppression passe par `obsidian_note_delete_plan`/`apply`/`status` ([suppression gouvernée](governed-note-delete.md)). `obsidian_get_frontmatter` est une lecture de clé dédiée, sans paramètres de mutation. Les lots `bases_upsert_rows` et les opérations composites/inline sur les tags gardent leurs contrats propres ; pour les tags YAML, préférer la projection frontmatter gouvernée. Le remplacement historique de document entier `bases_upsert_config` reste réservé à `full`, comme `external_move_apply`/`external_move_rollback`, qui ne peuvent rendre que le refus « non pris en charge » ; la paire `external_move_plan`/`external_move_status` reste visible et sert seulement au diagnostic.
+`operational` garde les fonctions utiles de `full` : Operon, documents externes, diagnostics, import d’assets et fonctions directes distinctes. Dans un runtime live, il masque `obsidian_update_note`, `obsidian_search_replace`, `obsidian_manage_frontmatter` et `obsidian_delete_note` quand leurs familles gouvernées sont complètes ; la suppression passe par `obsidian_note_delete_plan`/`apply`/`status` ([suppression gouvernée](governed-note-delete.md)). `obsidian_undo_plan`/`apply`/`status` figurent dans `standard`, `authoring`, `operational` et `full`, seulement en mode live et tant que les anciens textes sont gardés ([annuler](undo.fr.md)). `obsidian_get_frontmatter` est une lecture de clé dédiée, sans paramètres de mutation. Les lots `bases_upsert_rows` et les opérations composites/inline sur les tags gardent leurs contrats propres ; pour les tags YAML, préférer la projection frontmatter gouvernée. Le remplacement historique de document entier `bases_upsert_config` reste réservé à `full`, comme `external_move_apply`/`external_move_rollback`, qui ne peuvent rendre que le refus « non pris en charge » ; la paire `external_move_plan`/`external_move_status` reste visible et sert seulement au diagnostic.
 
 En lecture via Local REST, `obsidian_read_note` avec `format: "json"` et `obsidian_get_frontmatter` comparent les propriétés en cache au YAML reçu dans la même réponse. En cas d’écart, les deux outils renvoient les valeurs du Markdown et ajoutent `metadataCacheStale: { keys: [...] }` avec les clés ajoutées, supprimées ou modifiées. Le signal se trouve dans `content` pour la note en JSON et à la racine de la réponse pour la lecture d’une clé. Les dates restent des chaînes. Si le YAML est illisible, les outils conservent les propriétés fournies par REST et omettent le signal. La comparaison se fait sans requête REST supplémentaire, sans réindexation dans Obsidian et sans correction des résultats de Bases.
 
-Le profil compte 99 outils live avec cache, contre 106 dans `full`, hors publication optionnelle de trois outils d’assets. `/mcp/operational` et `--tool-profile operational` le sélectionnent. `full` conserve la compatibilité et ses anciens outils ; aucun droit ou contrat de mutation n’est étendu. Une famille structurellement absente peut laisser un fallback borné disponible dans un runtime dédié ; un conflit, une panne du Bridge ou un effet incertain dans un runtime gouverné n’autorise jamais de basculer vers une écriture directe.
+Le profil compte 102 outils live avec cache, contre 109 dans `full`, hors publication optionnelle de trois outils d’assets. `/mcp/operational` et `--tool-profile operational` le sélectionnent. `full` conserve la compatibilité et ses anciens outils ; aucun droit ou contrat de mutation n’est étendu. Une famille structurellement absente peut laisser un fallback borné disponible dans un runtime dédié ; un conflit, une panne du Bridge ou un effet incertain dans un runtime gouverné n’autorise jamais de basculer vers une écriture directe.
 
 Les publications de Skills déjà explicitement autorisées pour `full` restent visibles dans `operational`, avec les mêmes racines, chemins et contrôles ; les cursors restent liés au profil. Les autres profils ne changent pas de politique. Le choix stdio reste fixe pendant la vie du proxy : une session déjà ouverte peut nécessiter une reconnexion pour son nouveau catalogue.
 

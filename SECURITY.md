@@ -208,6 +208,13 @@ by default.
 - `MCP_OBSIDIAN_NOTE_REPLACE_JOURNAL_PATH` contains non-terminal sealed content.
   Keep it machine-local, access-restricted and outside the vault, repositories,
   synchronized folders, backups published as artifacts and public diagnostics.
+- The undo file (`obsidian-undo-….sqlite`, next to that journal) holds the
+  previous text of governed writes for 30 days by default, including deleted
+  notes, trash emptied or not. It is compressed, not encrypted: apply the same
+  precautions. `MCP_OBSIDIAN_UNDO_RETENTION_DAYS=0` keeps none and erases those
+  already kept; an uninstall erases nothing, and backups such as Time Machine
+  copy the file.
+  See [Undo](docs/undo.md#where-the-previous-texts-are-kept).
 - Atomicity covers only the controlled target-note transition. Sync, watchers,
   third-party plugins, indexers and external automations are not rolled back by
   note-plan recovery.
@@ -247,6 +254,55 @@ second recovery engine exists.
 The durable projection stores hashes and ranges, not patched values or compiled
 Markdown. Protected keys and the current write mode are checked at planning and
 before every possible P0 effect.
+
+## Installer and permission to write
+
+`setup --writes on` does not turn writing on in a real vault. It leaves a request in the
+folder of the Atomic Write Bridge, and the plugin asks the person in an Obsidian window:
+**Allow** or **Keep read-only**. A click on **Allow** turns on the two switches
+`allowWrites` and `allowNoteCreates`, and the plugin records the answer with the
+identifier of the request. The installer keeps that identifier outside the vault, and
+moves the server from `readonly` to `full` only for the answer to its own request.
+Closing the window is a refusal.
+
+- **`full` does not open everything.** The installed server offers the tools of the
+  standard profile only. Each change they make needs its own switch in the settings of the
+  plugin, checked by the plugin itself: `allowWrites` to edit, `allowNoteCreates` to
+  create, `allowNativeMoves` to move or rename. The click turns on the first two, never the
+  third. If the person had turned it on before, the window says so, and says what the click
+  then makes possible. No tool of this profile deletes the person's notes. Undoing a
+  creation moves the note the AI just created to the trash, if `allowNoteDeletes` is on.
+- **Limits of `guarded` that `full` does not have:** 100,000 characters per write and 25
+  operations per batch. The limits of the tools themselves stay, 5 MiB per note among them.
+  An installation in `readonly` or `guarded` stays in that mode after an update.
+- **Closed folders open only with a click.** `--denied-folders` closes a folder at once.
+  `--reopen-folders` only asks: a window names the folders, and its answer allows nothing else,
+  writing included. A rollback to a version that ignores the closed folders is refused. The list
+  is kept in clear outside the vault; a program with access to the disk can change it.
+- **Switches that are already on are not an answer.** In a copied or synced vault, or one
+  set by hand, `--writes on` asks all the same, and a refusal leaves the switches as they
+  were and the server in `readonly`.
+- **A request belongs to one vault on one computer.** Damaged, older than 30 minutes, or
+  made elsewhere, it opens no question. The answer given on another computer is ignored.
+- **A request that disappears is not a refusal.** The installer asks again once, then
+  stops, and the server stays in `readonly`.
+- **Once allowed, it is not asked again.** `setup` and `update` keep `full`, until
+  `--writes off`, a change of vault, or `--writes on` after the switches were turned off
+  in Obsidian.
+
+- **What this protects.** An AI that a trapped page, note or file convinces to run
+  `--writes on` cannot turn writing on through this command: a person still has to accept
+  in Obsidian.
+- **What it does not protect.** An AI that has a terminal, or control of the screen, can
+  change files of the vault, plugin settings included, or click, without going through
+  this server. No MCP server can prevent that. Limit what the AI application itself may
+  run without asking you.
+- **The answer is a file of the vault.** A program that can write in the files of the vault
+  can forge the answer **Allow**; another device that syncs the vault probably could too
+  (not tried).
+- The practice vault created by `setup --practice` is writable from the start.
+- "Trust author and enable plugins" is a choice of Obsidian for the whole vault: it starts
+  every community plugin listed there, not only the ones setup adds.
 
 ## Apply confirmation boundary
 

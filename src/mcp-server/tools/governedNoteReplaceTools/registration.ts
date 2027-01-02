@@ -1,4 +1,5 @@
 import {
+  CompletionModeField,
   GovernedResponseFields,
   governedResponse,
 } from "../../../services/governedResponse.js";
@@ -41,12 +42,7 @@ const PlanSchema = z.object({
 
 const ApplySchema = z.object({
   ...GovernedResponseFields,
-  completionMode: z
-    .enum(["deferred", "verified"])
-    .optional()
-    .describe(
-      "Default deferred: return after the CAS attempt, with postflight.checkAfter when date settlement is pending. Call status at or after that time; only committed/verified certifies success. verified waits within the sealed observation window and can exceed client timeouts; a still-pending completion signal returns applying for later status.",
-    ),
+  completionMode: CompletionModeField,
   planRef: z
     .string()
     .min(1)
@@ -120,7 +116,7 @@ export async function registerGovernedNoteReplaceTools(
     {
       description:
         runtime.planningOnly ? "Seal a complete Markdown replacement against the exact path and base hash. Dates are prepared in the sealed bytes. The vault is unchanged." :
-        "Plan one complete atomic replacement of an existing Markdown note. Pass the sha256 from the obsidian_read_note result you used as expectedBeforeSha256. A changed base or a missing creation date then refuses the plan before any note change. Caller-supplied frontmatter must already use Obsidian's canonical form; a refusal returns expectedFrontmatter for the caller to resend. Type issues are warnings. The live Bridge validates and seals before/after proofs without applying the requested replacement. With no expected hash, the active vault date manager may first prepare missing creation dates; any preparation normalization is announced. planRef is opaque. A Bridge that cannot prove the added creation date refuses with date_preparation_bridge_upgrade_required before any change (ask the vault owner to update the Atomic Write Bridge); date_preparation_unverified names the failed check in preparationCheck.",
+        "Plan one complete atomic replacement of an existing Markdown note. Pass the sha256 from the obsidian_read_note result you used as expectedBeforeSha256. A changed base or a missing creation date then refuses the plan before any note change. Frontmatter is written as sent; frontmatterChanges names what an active date plugin will rewrite: show it before approval. Type issues are warnings. The live Bridge validates and seals before/after proofs without applying the requested replacement. With no expected hash, the active vault date manager may first prepare missing creation dates; any preparation normalization is announced. planRef is opaque.",
       inputSchema: mcpSchema(PlanSchema.shape),
       annotations: GOVERNED_PLAN_TOOL_ANNOTATIONS,
     },
@@ -129,7 +125,7 @@ export async function registerGovernedNoteReplaceTools(
         runtime.planPublicDirect(params),
       ),
   );
-  if (!runtime.planningOnly || runtime.replacePublishable) {
+  if (runtime.applies("note-replace")) {
     server.registerTool(
       "obsidian_note_replace_apply",
       {
@@ -161,7 +157,7 @@ export async function registerGovernedNoteReplaceTools(
         runtime.statusPublicDirectPlan(params.planRef),
       ),
   );
-  if (!runtime.planningOnly || runtime.replacePublishable) {
+  if (runtime.applies("note-replace")) {
     server.registerTool(
       "obsidian_note_replace_recover",
       {

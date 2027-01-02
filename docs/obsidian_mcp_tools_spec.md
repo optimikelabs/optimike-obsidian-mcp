@@ -28,8 +28,8 @@ registration and tool-profile exposure are separate filters:
 - a hidden tool remains protected by the same runtime/write/security checks;
   visibility is not authorization.
 
-The current cross-runtime registry contains 113 unique names, including three
-optional asset tools. Full live/hybrid registration currently contains 106 names
+The current cross-runtime registry contains 117 unique names, including three
+optional asset tools. Full live/hybrid registration currently contains 109 names
 without them. See
 [Tool Surface Profiles](tool-surface-profiles.md) for exact profile semantics.
 
@@ -76,11 +76,11 @@ dependency of this MCP.
 
 ## Native Markdown Move M3
 
-- `obsidian_note_move_plan`: seal one source/destination and a bounded semantic neighborhood. No note write.
-- `obsidian_note_move_apply`: dispatch the sealed native FileManager rename once; requires the separate Bridge grant and `MCP_WRITE_MODE=full`.
+- `obsidian_note_move_plan`: seal one source/destination, or 2 to 25 with `moves`, and their bounded semantic neighborhoods. Missing folders are listed in `foldersToCreate`. No note write.
+- `obsidian_note_move_apply`: dispatch each sealed native FileManager rename once; a batch stops at the first refusal and the same call continues it; requires the separate Bridge grant and `MCP_WRITE_MODE=full`.
 - `obsidian_note_move_status`: reconcile the durable outcome and separately observe `graph_postflight` without replaying a rename.
 
-The family is live/hybrid-live only and has no recover or undo operation. Missing native preference support is fail-closed; update-links OFF is admitted only for an empty observed neighborhood. Source-content CAS, an OS directory lock, open-editor behavior and a global graph transaction are not promised. See [the M3 contract](native-note-move-m3.md).
+The family is live/hybrid-live only and has no recover operation; a finished move can be reverted with [undo](undo.md). Missing native preference support is fail-closed; update-links OFF is admitted only for an empty observed neighborhood. Source-content CAS, an OS directory lock, open-editor behavior and a global graph transaction are not promised. See [the M3 contract](native-note-move-m3.md).
 
 ## Core Notes
 
@@ -129,8 +129,9 @@ automations. No generic public `operation_*` surface is introduced.
 ## Governed Markdown Body Text Patch (P4)
 
 Available on the same live/hybrid Atomic Write boundary. P4 compiles ordered
-`append_body`, `prepend_body`, and exact `replace_literal` intentions into a
-complete next note, announces normalization of noncanonical frontmatter, refuses real Markdown task lines,
+`append_body`, `prepend_body`, exact `replace_literal` and `complete_task` (tick
+one checkbox) intentions into a complete next note, leaves the frontmatter
+untouched unless asked, refuses any other change of a real Markdown task line,
 and delegates one sealed child plan to the existing note runtime.
 
 - `obsidian_text_patch_plan`: compile and seal one body patch; the requested
@@ -174,9 +175,9 @@ Atomic Write Bridge. P1 compiles bounded top-level Frontmatter intentions into
 complete Markdown and delegates one sealed child plan to the existing P0
 operation runtime.
 
-- `obsidian_frontmatter_patch_plan`: announce native normalization when needed,
-  compile `set` and `delete` operations, prove authorized ranges against that
-  normalized input, and revalidate source SHA-256/backend binding. A missing
+- `obsidian_frontmatter_patch_plan`: compile `set` and `delete` operations, prove
+  authorized ranges, name in `frontmatterChanges` any other text that will change,
+  and revalidate source SHA-256/backend binding. A missing
   creation date may first be prepared by FDM.
 - `obsidian_frontmatter_patch_apply`: apply only the exact sealed child plan
   with the matching public idempotency key.
@@ -185,8 +186,7 @@ operation runtime.
 - `obsidian_frontmatter_patch_recover`: recover the exact child plan; recovery
   is not undo and accepts no new patch.
 
-Unsupported or ambiguous YAML fails closed. After any announced normalization,
-the Markdown body and non-target source ranges remain byte-identical. Type
+Invalid or ambiguous YAML fails closed. The Markdown body and non-target source ranges remain byte-identical. Type
 issues are warnings. See [the P1 contract](governed-frontmatter-p1.md).
 
 ### Governed Base formula P2
@@ -385,13 +385,48 @@ for counting, timestamp fallbacks and hash limits.
   (`source: "engine"`). The saved view sort requires Bases Bridge 1.3.3. `evaluate: false` omits formula columns and
   `computed`. Obsidian still evaluates formulas needed by the view. Request
   filters and sorts on `formula.*` also use computed values in both modes,
-  in chunks of 100 up to 1,000 rows. Above that cap the Bridge skips the formula
+  in chunks of 100 (20 when a formula reads backlinks) up to 1,000 rows. Above that cap the Bridge skips the formula
   criteria and emits `formula_filter_not_evaluated:too_many_rows:<rows>:1000`.
   `evaluate: true` (default) returns the engine's rendered formula values for
   the requested page. If the engine cannot select rows, the query returns
   `SERVICE_UNAVAILABLE` with reason `base_query_selection_unavailable`. If a
   selected file disappears during the query, retry on `base_query_row_disappeared`.
   An unknown view returns `NOT_FOUND` with reason `base_view_not_found`.
+  `props` holds the configured `properties`, then the note and file columns of
+  the requested view under the names written in the Base (Bases Bridge 1.3.5).
+  A column already returned under another name is not repeated. The saved sort
+  is followed, also by a property the view does not show (Bases Bridge 1.3.5).
+  A `sort` in the request takes note properties, formulas and, of the file
+  columns, `file.name`, `file.path`, `file.folder`, `file.ext`, `file.size`,
+  `file.ctime` and `file.mtime`. When no row has a value for a requested sort,
+  such as another file column or an unknown name, `warnings` names it.
+  With an older Bridge or a headless mode, `warnings` says that such a sort is
+  not applied, and whether the view limit then keeps other rows than Obsidian. The name, path,
+  folder, extension, size and dates of a file keep their form; every other
+  `file.*` column, such as `file.tags`, `file.links` or `file.backlinks`, holds
+  Obsidian's own text, a list as an array of texts (Bases Bridge 1.3.5). It is
+  computed for the rows of the page only. Such a list stops at 20 items: the
+  `truncated` of the row then gives its full length by column, and `warnings`
+  says so. The title of a group stops at 20 items or 200 characters and ends
+  with the full number; the second group whose title starts alike ends with
+  `[2]`. `obsidian_note_links` lists the links of one note. `warnings` names the columns that an
+  older Bridge or a headless mode leaves out.
+  A grouped view comes back in the order of the screen (Bases Bridge 1.3.5):
+  each row has its `group`, the text of its title or `null` without a value,
+  and `groups` holds `property`, `order` (`ASC`, `DESC` or `manual`), `total` and
+  `list`, the groups in order as `{ key, rows, before? }`. `rows` counts the
+  whole answer, `before` the rows of that group on earlier pages. Past 50
+  groups, `list` holds only those of the page, each with its `position`.
+  The rows are Markdown notes only. When Obsidian also shows images, Canvas or
+  other files in the view, `warnings` gives their number; they take their places
+  in the view limit, as on screen (Bases Bridge 1.3.5), and are not in the counts.
+  The view limit applies before grouping, as on screen. A request `filter`
+  narrows the groups; a request `sort` orders all the rows and `warnings` says
+  that they leave the groups. An older Bridge and the headless modes return one
+  ungrouped list and say so in `warnings`. So does a view of more than 2,000
+  groups, and a group or hidden sort that reads `file.backlinks` on more than
+  1,000 files, or the backlinks of another file by a formula on more than 100:
+  Obsidian would stop answering for too long.
 - The optional `bases_query.filter` is a JSON object. A property table such as
   `{"status":"open","priority":{"gte":2}}` requires all its conditions.
   Values can be scalars, non-empty scalar arrays (any match), or operator objects with
@@ -439,7 +474,9 @@ properties, plugin-specific filters, or exact UI view semantics.
   and write-policy status plus the versioned `capabilityManifest` doctor. The
   manifest separates discoverability, backend availability, and authorization
   with closed reason/next-action codes, including exact Operon mutation
-  projections. It returns bounded modes, booleans, versions and counts only;
+  projections. When Obsidian runs a Bridge older than the one delivered with
+  this server, `bridgeUpdates` names it, gives both versions and says what to
+  do. It returns bounded modes, booleans, versions and counts only;
   never physical paths, URLs, secrets, raw configuration, binding fingerprints,
   backend errors, or local content. See
   [Runtime Capability Doctor](capability-doctor.md).

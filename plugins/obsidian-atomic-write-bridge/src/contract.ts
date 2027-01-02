@@ -211,6 +211,18 @@ export function parseNoteLinksRequest(input: unknown): NoteLinksRequest {
   };
 }
 
+export const RESOLVE_LINKS_MAX = 200;
+/** Where Obsidian leads each link path written in a note: read-only. */
+export function parseResolveLinksRequest(input: unknown): { contractVersion: number; path: string; links: string[] } {
+  const body = bodyRecord(input);
+  assertExactKeys(body, ["contractVersion", "links", "path"]);
+  if (!Array.isArray(body.links) || body.links.length > RESOLVE_LINKS_MAX ||
+      body.links.some((link) => typeof link !== "string" || link.length > 4096)) {
+    throw new Error("links must hold at most " + RESOLVE_LINKS_MAX + " link paths.");
+  }
+  return { contractVersion: contractVersion(body.contractVersion), path: validateVaultMarkdownPath(body.path), links: body.links as string[] };
+}
+
 export type NoteInspectRequest = {
   contractVersion: typeof ATOMIC_WRITE_CONTRACT_VERSION;
   path?: string;

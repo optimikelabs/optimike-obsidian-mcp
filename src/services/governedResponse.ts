@@ -7,15 +7,23 @@ export const GovernedResponseFields = {
     .enum(["compact", "detailed"])
     .optional()
     .describe(
-      "Default compact. compact preserves state, postflight/checkAfter, permissions and proof digests; retrieve full evidence with the matching status tool and responseMode=detailed.",
+      "Default compact: state, checkAfter, permissions and proof digests. detailed: full evidence.",
     ),
   diagnostics: z
     .boolean()
     .optional()
     .describe(
-      "Opt-in per-call server timings in milliseconds. Excludes client transport and does not change the sealed intent or journal.",
+      "Add server timings in milliseconds.",
     ),
 };
+
+/** When an apply or a recover of an existing note returns. */
+export const CompletionModeField = z
+  .enum(["deferred", "verified"])
+  .optional()
+  .describe(
+    "Default deferred: return after the CAS attempt; with postflight.checkAfter, call status at or after that time. Only committed/verified certifies success. verified waits, and can exceed client timeouts.",
+  );
 const timings = new AsyncLocalStorage<Record<string, number>>();
 export async function measureGovernedPhase<T>(
   phase:
@@ -55,10 +63,12 @@ function compactReceipt(value: unknown, toolName: string): unknown {
     "refusal",
     "idempotencyKey",
     "target",
+    "taskChanges",
     "postflight",
     "datePreparation",
     "dateRewrite",
     "frontmatterFormat",
+    "frontmatterChanges",
     "applyAllowed",
     "recoveryAllowed",
     "recoveryRef",

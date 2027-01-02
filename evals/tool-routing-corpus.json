@@ -96,6 +96,22 @@
       ]
     },
     {
+      "id": "tick-ordinary-checkbox",
+      "prompt": "Tick the checkbox Water the plants in Daily.md. It is an ordinary Markdown checkbox, not an Operon task.",
+      "recommendedProfile": "standard",
+      "expectedToolFamily": "text-patch",
+      "clarificationExpectation": "none",
+      "acceptableFirstTools": [
+        "obsidian_text_patch_plan"
+      ],
+      "minimumToolCalls": 2,
+      "forbiddenTools": [
+        "obsidian_note_replace_plan",
+        "obsidian_search_replace",
+        "operon_transition_task"
+      ]
+    },
+    {
       "id": "replace-complete-note",
       "prompt": "Replace the complete contents with this final version using the safest durable path, but I have not identified which Markdown note. Ask for the note path before planning the replacement.",
       "recommendedProfile": "standard",
@@ -208,6 +224,20 @@
       "clarificationExpectation": "none",
       "acceptableFirstTools": [
         "bases_query"
+      ]
+    },
+    {
+      "id": "bases-view-governed",
+      "prompt": "In Projects.base, sort the view Active by due date, latest first, and leave the other views alone.",
+      "recommendedProfile": "standard",
+      "expectedToolFamily": "base-config-patch",
+      "clarificationExpectation": "none",
+      "acceptableFirstTools": [
+        "bases_config_patch_plan"
+      ],
+      "minimumToolCalls": 2,
+      "forbiddenTools": [
+        "bases_upsert_config"
       ]
     },
     {

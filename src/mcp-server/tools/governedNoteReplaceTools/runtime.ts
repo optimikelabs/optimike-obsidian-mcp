@@ -2,9 +2,10 @@ import { lstatSync } from "node:fs";
 import path from "node:path";
 import { createFilesystemWriteAuthority, defaultFilesystemAuthorityStateDirectory, filesystemJournalPath } from "../../../services/operations/headlessWriteAuthority.js";
 import { HeadlessMarkdownPlanner } from "../../../services/operations/headlessMarkdownPlanner.js";
-import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
+import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, isHeadlessReplacement, publishedHeadlessReplacements, type HeadlessMarkdownFamily, type HeadlessReplacementFamily } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { measureGovernedPhase } from "../../../services/governedResponse.js";
-import { reconcileServerCreations } from "../../../services/operations/publicationJournalTrial.js";
+import { headlessSyncBlocked, headlessSyncRunning } from "../../../services/operations/headlessNoteReplaceApply.js";
+import { REPLACEMENT_TOOLS, reconcileServerCreations } from "../../../services/operations/publicationJournalTrial.js";
 import { AssetImportOperationAdapter } from "../../../services/assets/assetImportOperation.js";
 import { runAssetJob } from "../../../services/assets/workerClient.js";
 import type { AssetInspection } from "../../../services/assets/assetImportContract.js";
@@ -40,8 +41,9 @@ import { isDeepStrictEqual } from "node:util";
 import { load } from "js-yaml";
 import { operationDigest } from "../../../services/operations/contract.js";
 import { compileFrontmatterPatch, nativeFrontmatterPatchKeys, type FrontmatterPatchOperation } from "../../../services/frontmatterPatchCompiler.js";
-import { DatePreparationPlanFailure, frontmatterEnvelope, inspectNativeFrontmatter, rejectNonCanonical } from "../../../services/obsidianFrontmatterFormat.js";
+import { DatePreparationPlanFailure, frontmatterEnvelope, frontmatterLoss, frontmatterValuesChange, inspectNativeFrontmatter, pluginWrittenForms, withFrontmatter } from "../../../services/obsidianFrontmatterFormat.js";
 import { DatePreparationFileStatSchema, dateMatchesFileTime, type DatePreparationCheck } from "../../../services/datePreparationProvenance.js";
+import { requestTaskToggle } from "../../../services/taskToggleBackend.js";
 import { assertVisibleVaultWritePath } from "../../../services/hiddenVaultPath.js";
 import { z } from "zod/v3";
 import { config } from "../../../config/index.js";
@@ -64,7 +66,9 @@ import {
   type ObsidianNoteReplacePlan,
   type PendingOperationRowsInput,
   type PendingOperationRowsPage,
+  startExecutionLeaseHeartbeat,
 } from "../../../services/operations/obsidianNoteReplaceJournal.js";
+import { writeSwitchRefusal } from "../../../services/writeSwitchRefusals.js";
 import { RestAtomicWriteBackend } from "../../../services/operations/restAtomicWriteBackend.js";
 import {
   AdministrativeClosureService,
@@ -74,10 +78,19 @@ import {
   createdFileObservation,
 } from "../../../services/operations/administrativeClosure.js";
 import { UnsettledOperationObserver } from "../../../services/operations/unsettledOperationObserver.js";
+import { deniedFolders } from "../../../services/deniedFolders.js";
 import { NOTE_CREATE_PREFIX } from "../../../services/noteCreateContract.js";
-import { NATIVE_MOVE_PREFIX } from "../../../services/nativeNoteMoveContract.js";
+import { NATIVE_MOVE_PREFIX, isCanvasPath, verifyNativeMovePreflight } from "../../../services/nativeNoteMoveContract.js";
 import type { EffectFenceResolveRequest } from "../../../services/obsidianRestAPI/types.js";
 import type { OperationReceipt } from "../../../services/operations/contract.js";
+import { CONTENT_CHANGED, UndoCapture, undoFileOf, UndoRecorder } from "../../../services/operations/undoRecorder.js";
+import { sealsText, textSha256 } from "../../../services/operations/undoStore.js";
+import { resolveLinksThroughBridge, type UndoEngine, type UndoReceipt } from "../../../services/operations/undoEngine.js";
+import { NoteMoveBatch } from "../../../services/operations/noteMoveBatch.js";
+import { UndoRunner } from "../../../services/operations/undoRunner.js";
+import { UndoService } from "../../../services/operations/undoService.js";
+import { nativeMoveBridgeRefusal } from "../../../services/nativeNoteMoveRefusals.js";
+import { verifyNoteDeletePreflight } from "../../../services/noteDeleteContract.js";
 import {
   assertWriteAllowed,
   type WriteOperation,
@@ -96,8 +109,21 @@ type CallContext =
       requireNativeFormat?: boolean;
       callerExpectedBeforeSha256?: string;
       atomicWriteStatus?: unknown;
+      /** The text is a kept one, not a caller's: see `RESTORE_KEY_PREFIX`. */
+      restoring?: boolean;
     }
-  | { kind: "apply" | "recover"; path: string; requireNativeFormat?: boolean; atomicWriteStatus?: unknown };
+  | { kind: "apply" | "recover"; path: string; requireNativeFormat?: boolean; pluginFrontmatter?: string; atomicWriteStatus?: unknown; plan: ObsidianNoteReplacePlan };
+
+/** Keys of the plans that give a kept text back. Callers cannot use this namespace. */
+const RESTORE_KEY_PREFIX = `${PROJECTED_IDEMPOTENCY_KEY_PREFIX}undo:`;
+
+/** Public tool family and reference of the plans of this journal, by projection. */
+const CHANGE_FAMILIES: Readonly<Record<string, readonly [tool: string, prefix: string]>> = {
+  "obsidian.note.replace": ["obsidian_note_replace", PLAN_REF_PREFIX],
+  "obsidian.frontmatter.patch": ["obsidian_frontmatter_patch", "obsidian-frontmatter-patch:v1:"],
+  "obsidian.text.patch": ["obsidian_text_patch", "obsidian-text-patch:v1:"],
+  "obsidian.base.rows.patch": ["bases_rows_patch", "obsidian-base-rows-patch:v1:"],
+};
 
 type FrontmatterRecord = Record<string, unknown>;
 
@@ -106,6 +132,9 @@ function normalizeKey(value: string): string {
 }
 
 type PlanningRead = Awaited<ReturnType<AtomicWriteBackend["read"]>>;
+
+const EARLIER_PREPARATION_RELEASED =
+  "Une préparation des dates précédente n'avait pas pu être vérifiée ; son verrou vient d'être levé. Elle a pu ajouter des dates ou réécrire l'en-tête : ce plan part de la note telle qu'elle est maintenant. Dites-le à la personne.";
 
 function verifyPlanningRead(path: string, source: PlanningRead): void {
   if (source.path !== path ||
@@ -316,6 +345,8 @@ function validateReplacement(
     unsupportedModifiedPropertyNames: [],
     unsupportedIntegrations: [],
   },
+  // Both notes as Obsidian reads them, when the Bridge can tell: the spelling of a value is not a change.
+  asRead: { current: string; next: string } = { current: currentContent, next: nextContent },
 ): void {
   // Frontmatter and settlement comparisons are line-structural. Reject inputs
   // that those parsers cannot interpret unambiguously before any policy or CAS
@@ -353,7 +384,7 @@ function validateReplacement(
   let changed: string[];
   try {
     assertDateIntegrationsSupported(dateProtection);
-    const currentFrontmatter = parseFrontmatter(currentContent);
+    const currentFrontmatter = parseFrontmatter(asRead.current);
     const missingCreated = dateProtection.createdPropertyNames.filter(
       (key) =>
         entriesForKey(currentFrontmatter, normalizeKey(key)).length !== 1,
@@ -370,8 +401,8 @@ function validateReplacement(
     }
     assertModifiedDatesSupported(dateProtection);
     changed = changedProtectedKeys(
-      currentContent,
-      nextContent,
+      asRead.current,
+      asRead.next,
       effectiveProtectedKeys,
     );
   } catch (error) {
@@ -402,7 +433,27 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
   private readonly callContext = new AsyncLocalStorage<CallContext>();
   private readonly preparationFences = new WeakMap<object, { key: string; attempt: string }>();
 
-  constructor(private readonly delegate: AtomicWriteBackend, private readonly journal: ObsidianNoteReplaceJournal) {}
+  constructor(private readonly delegate: AtomicWriteBackend, private readonly journal: ObsidianNoteReplaceJournal,
+    private readonly recorder?: UndoRecorder) {}
+
+  /** Date properties a plugin rewrites by itself, as the Bridge reports them now. */
+  static dateKeys(status: Awaited<ReturnType<AtomicWriteBackend["status"]>>): string[] {
+    return [...new Set((status.protection?.frontmatterDateProperties.integrations ?? []).flatMap((item) =>
+      [item.createdPropertyName, item.modifiedPropertyName, item.viewedPropertyName].filter((key): key is string => !!key)))];
+  }
+
+  /** The last step before the effect: the text just read and checked is the text about to be replaced. */
+  private keepPreviousText(plan: ObsidianNoteReplacePlan, current: PlanningRead, status: unknown): void {
+    if (!this.recorder?.enabled) return;
+    if (textSha256(current.content) !== plan.beforeSha256)
+      throw new McpError(BaseErrorCode.CONFLICT, "The note changed after the sealed plan was admitted.", { reasonCode: CONTENT_CHANGED });
+    const [tool, prefix] = CHANGE_FAMILIES[plan.projection?.kind ?? "obsidian.note.replace"] ?? CHANGE_FAMILIES["obsidian.note.replace"];
+    this.recorder.prepare({ operationId: plan.operationId, changeRef: prefix + plan.operationId, kind: "edit", tool, path: plan.path,
+      bindingFingerprint: plan.bindingFingerprint, afterText: plan.nextContent,
+      ...(plan.pluginFrontmatter === undefined ? {} : { rewrittenTexts: pluginWrittenForms(plan.nextContent, plan.pluginFrontmatter) }),
+      dateKeys: current.dateManagement?.managed === false ? [] : GovernedAtomicWriteBackend.dateKeys(status as never),
+    }, [{ path: plan.path, text: current.content, role: "self" }]);
+  }
 
   get headlessPlanner() { return this.delegate instanceof HeadlessMarkdownPlanner ? this.delegate : undefined; }
 
@@ -437,6 +488,10 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     return this.delegate.inspectFrontmatterFormat(yaml);
   }
 
+  toggleTask(payload: Parameters<NonNullable<AtomicWriteBackend["toggleTask"]>>[0]) {
+    return requestTaskToggle(this.delegate, payload);
+  }
+
   async read(payload: Parameters<AtomicWriteBackend["read"]>[0]) {
     const result = await measureGovernedPhase("noteRead", () => this.delegate.read(payload));
     const context = this.callContext.getStore();
@@ -459,9 +514,10 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
           { reason: "atomic_write_status_not_sealed" },
         );
       }
-      const comparison = context.requireNativeFormat ? (await inspectNativeFrontmatter(this.delegate, result.content, result.bindingFingerprint)).content : result.content;
+      if (context.restoring) return result;
+      const asRead = context.requireNativeFormat ? await this.asObsidianReads(result.content, context.nextContent, result.bindingFingerprint) : undefined;
       validateReplacement(
-        comparison,
+        result.content,
         context.nextContent,
         "plan",
         effectiveAtomicWriteProtectedFrontmatterKeys(
@@ -469,9 +525,15 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
           config.mcpProtectedFrontmatterKeys,
         ),
         result.dateManagement?.managed === false ? undefined : effectiveAtomicWriteDateProtection(context.atomicWriteStatus),
+        asRead,
       );
     }
     return result;
+  }
+
+  private async asObsidianReads(current: string, next: string, bindingFingerprint: string) {
+    return { current: (await inspectNativeFrontmatter(this.delegate, current, bindingFingerprint)).content,
+      next: (await inspectNativeFrontmatter(this.delegate, next, bindingFingerprint)).content };
   }
 
   async prepareForPlan(path: string, {
@@ -487,8 +549,9 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
   } = {}) {
     const status = await this.delegate.status();
     if (requireNativeFormat) requireNoteBomBridgeVersion(status);
-    const source = await this.delegate.read({ contractVersion: 1, path });
-    verifyPlanningRead(path, source);
+    const observed = await this.delegate.read({ contractVersion: 1, path });
+    verifyPlanningRead(path, observed);
+    let source: Omit<PlanningRead, "datePreparation"> & { datePreparation?: OperationReceipt["datePreparation"] } = observed;
     if (!allowBomSource && source.content.startsWith("\uFEFF")) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Governed Base row patches do not support BOM-bearing notes.", {
         reasonCode: "markdown_bom_base_projection_unsupported",
@@ -503,10 +566,12 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     }
     const fenceKey = operationDigest({ domain: "obsidian-date-preparation-v1", path, bindingFingerprint: source.bindingFingerprint });
     const unverified = (check?: DatePreparationCheck) => new McpError(BaseErrorCode.CONFLICT,
-      "La préparation des dates a pu modifier ou normaliser la note. Une revue administrative est nécessaire avant reprise : obsidian_operation_close avec datePreparationPaths.",
+      "La préparation des dates a pu modifier ou normaliser la note. Relisez-la ; un plan lancé après une minute de calme lève le verrou.",
       { reasonCode: "date_preparation_unverified", mutationMayHaveApplied: true, ...(check ? { preparationCheck: check } : {}) });
     // Strict planning leaves any existing preparation fence for owner review.
-    // Other callers may revoke and release one whose attempt never reached its effect point.
+    // Other callers may revoke and release one whose attempt never reached its effect point,
+    // or one that can no longer act. The latter uses the same proof as obsidian_operation_close,
+    // which the standard and authoring profiles do not offer.
     if (this.journal.hasDatePreparationFence(fenceKey)) {
       if (strictBase) {
         throw new McpError(BaseErrorCode.CONFLICT, "A previous date preparation is still locked.", {
@@ -514,12 +579,18 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
           mutationMayHaveApplied: false,
         });
       }
-      if (!(await this.releaseUnstartedPreparation(fenceKey, source.bindingFingerprint))) throw unverified();
+      if (!(await this.releaseUnstartedPreparation(fenceKey, source.bindingFingerprint))) {
+        const { result } = await new AdministrativeClosureService(this.journal, this, [])
+          .releaseDatePreparationLock(path, { dryRun: false, reasonCode: "automatic_settled" });
+        if (result !== "closed") throw unverified();
+        // The person may never have seen the refusal that left this lock.
+        source = { ...source, datePreparation: { kind: "earlier-preparation-released", message: EARLIER_PREPARATION_RELEASED } };
+      }
     }
     if (expectedSource && (source.sha256 !== expectedSource.sha256 || source.bindingFingerprint !== expectedSource.bindingFingerprint))
       throw new McpError(BaseErrorCode.CONFLICT, "The note changed before date preparation.");
     const originalFormat = requireNativeFormat ? await inspectNativeFrontmatter(this.delegate, source.content, source.bindingFingerprint) : undefined;
-    if (source.dateManagement?.managed === false) return { ...source, datePreparation: { kind: "outside-date-management" as const, message: "Note hors gestion des dates." } };
+    if (source.dateManagement?.managed === false) return { ...source, datePreparation: { kind: "outside-date-management" as const, message: ["Note hors gestion des dates.", source.datePreparation?.message].filter(Boolean).join(" ") } };
     const protection = effectiveAtomicWriteDateProtection(status);
     const datePlugins = status.protection?.frontmatterDateProperties;
     const datePluginsKnown = Array.isArray(datePlugins?.integrations) && Array.isArray(datePlugins.unsupportedIntegrations);
@@ -529,6 +600,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
       ...(protection.createdPropertyNames.length || !status.datePreparation?.supported ? [] : config.mcpProtectedFrontmatterKeys.filter(key => /^(création|creation|created)$/iu.test(key)))])];
     const fm = parseFrontmatter(source.content);
     if (!created.some(key => entriesForKey(fm, normalizeKey(key)).length === 0)) return source;
+    if (!status.backend.writeEnabled) throw writeSwitchRefusal("note_writes_disabled");
     const bridgeUpgradeRequired = () => new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
       "La note n'a pas encore de date de création et ce Bridge ne fournit pas la preuve nécessaire pour la vérifier. Mettez à jour Atomic Write Bridge (0.9.2 ou plus récent) ; rien n'a été modifié.",
       { reasonCode: "date_preparation_bridge_upgrade_required", mutationMayHaveApplied: false });
@@ -552,7 +624,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     // The editor invoked by native dating can silently remove the BOM.
     if (source.content.startsWith("\uFEFF")) throw fail();
     const offset = status.settlement?.modifiedTimeFrontmatter.utcOffsetMinutes;
-    if (!status.backend.writeEnabled || !this.delegate.prepareDate || protection.unsupportedIntegrations.length || !protection.createdPropertyNames.length ||
+    if (!this.delegate.prepareDate || protection.unsupportedIntegrations.length || !protection.createdPropertyNames.length ||
         !Number.isInteger(offset) || Math.abs(offset!) > 840) throw fail();
     // An added creation date is accepted only as the exact file creation time
     // observed by the Bridge. Without that proof the result could never be
@@ -562,6 +634,17 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     // caller requires it or the Bridge offers it, only sets the comparison
     // baseline; without it the raw source bytes are the (stricter) baseline.
     const baselineFormat = originalFormat ?? await inspectNativeFrontmatter(this.delegate, source.content, source.bindingFingerprint).catch(() => undefined);
+    // The date plugin would write the header again before the caller has agreed to anything: never at the cost of a comment
+    // or of the text of a value. Quotes, spacing and list style may change: the plan then says so.
+    const preparationLoss = baselineFormat ? frontmatterLoss(source.content, baselineFormat.content) : undefined;
+    if (preparationLoss?.removedComments.length)
+      throw new McpError(BaseErrorCode.CONFLICT,
+        "La note n'a pas encore de date de création, et la faire dater par le plugin de dates supprimerait les commentaires de ses propriétés. Rien n'a été modifié.",
+        { reasonCode: "date_preparation_would_remove_comments", mutationMayHaveApplied: false });
+    if (baselineFormat?.normalized && frontmatterValuesChange(source.content, baselineFormat.content))
+      throw new McpError(BaseErrorCode.CONFLICT,
+        "La note n'a pas encore de date de création, et la faire dater par le plugin de dates changerait le texte d'une valeur de ses propriétés. Rien n'a été modifié.",
+        { reasonCode: "date_preparation_would_change_values", mutationMayHaveApplied: false });
     let prepared;
     // The lock attempt id is also the Bridge effect-fence token (durable before dispatch).
     const fenceEpoch = effectFenceEpoch(status);
@@ -572,10 +655,10 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
       prepared = await this.delegate.prepareDate({ contractVersion: 1, path, expectedSha256: source.sha256, bindingFingerprint: source.bindingFingerprint,
         ...(fenceEpoch ? { fence: { contractVersion: 1, epoch: fenceEpoch, attemptId: attempt } } : {}) });
     } catch (error) {
-      throw await this.preparationFailure(error, fenceKey, source.bindingFingerprint, fenceEpoch, attempt, unverified, fail);
+      throw await this.preparationFailure(error, fenceKey, source, fenceEpoch, attempt, unverified, fail);
     }
     if (prepared.datePreparation?.kind !== "date-manager-before-plan") {
-      throw await this.preparationFailure(undefined, fenceKey, source.bindingFingerprint, fenceEpoch, attempt, unverified, fail);
+      throw await this.preparationFailure(undefined, fenceKey, source, fenceEpoch, attempt, unverified, fail);
     }
     // From here the preparation has acted: every refusal keeps the lock, never replays and names its check.
     const refuse = (check: DatePreparationCheck) => {
@@ -605,11 +688,15 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
         : error instanceof McpError && (error.details as { reason?: unknown } | undefined)?.reason === "date_preparation_unqualified" ? "format_unqualified"
           : "unclassified");
     }
+    const { removedComments: _none, ...rewritten } = preparationLoss ?? { removedComments: [], reformattedProperties: [] };
+    const headerLines = (content: string) => frontmatterEnvelope(content)?.yaml.includes("\r\n") ?? false;
+    const lineEndings = headerLines(source.content) && !headerLines(current.content) && prepared.datePreparation.lineEndingsNormalized !== true;
     const result = { ...current, ...(prepared.datePreparation?.kind === "date-manager-before-plan" ? { datePreparation: {
       kind: "date-manager-before-plan" as const, message: "Note datée par le gestionnaire de dates avant le plan." + (prepared.datePreparation.lineEndingsNormalized === true
-        ? " fins de ligne normalisées par Obsidian pendant la datation." : ""),
+        ? " fins de ligne normalisées par Obsidian pendant la datation." : "") + (source.datePreparation ? ` ${source.datePreparation.message}` : ""),
       ...(prepared.datePreparation.lineEndingsNormalized === true ? { lineEndingsNormalized: true as const } : {}),
-      ...(originalFormat?.normalized ? { frontmatterNormalization: { applied: true as const, reason: "date_preparation" as const, sourceSha256: source.sha256, preparedSha256: current.sha256 } } : {})
+      ...(baselineFormat?.normalized || lineEndings ? { frontmatterNormalization: { applied: true as const, reason: "date_preparation" as const, sourceSha256: source.sha256, preparedSha256: current.sha256,
+        ...rewritten, ...(lineEndings ? { lineEndings: "LF" as const } : {}) } } : {})
     }} : {}) };
     if (requireNativeFormat) this.preparationFences.set(result, { key: fenceKey, attempt });
     else {
@@ -641,8 +728,11 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     }
     const dateKeys = [...new Set([...input.dateKeys, ...input.created])];
     const originalDelimiters = preparationDelimiters(input.baseline, input.lineEndingsNormalized);
+    // Obsidian writes the lines between the two "---" with LF, even in a CRLF note.
+    const baselines = [input.baseline, withFrontmatter(input.baseline, (frontmatterEnvelope(input.baseline)?.yaml ?? "").replace(/\r\n/gu, "\n"))];
+    const prepared = preparationNonDateBytes(input.current, dateKeys, input.lineEndingsNormalized);
     check(!input.preparedNormalized && (originalDelimiters === undefined || originalDelimiters === preparationDelimiters(input.current, input.lineEndingsNormalized)) &&
-      preparationNonDateBytes(input.baseline, dateKeys, input.lineEndingsNormalized) === preparationNonDateBytes(input.current, dateKeys, input.lineEndingsNormalized),
+      baselines.some(baseline => preparationNonDateBytes(baseline, dateKeys, input.lineEndingsNormalized) === prepared),
     "non_date_drift");
     check(input.created.every(key => entriesForKey(afterDates, normalizeKey(key)).length === 1), "created_missing_or_duplicate");
     const proof = DatePreparationFileStatSchema.safeParse(input.fileStat);
@@ -672,28 +762,39 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
   /**
    * The lock stays only if the preparation may have acted. The Bridge decides:
    * only a revocation verdict `revoked_before_effect` proves that this attempt
-   * never reached its effect point and never will.
+   * never reached its effect point and never will. After that point, only its
+   * own answer that the date manager is idle and changed nothing, confirmed by a
+   * fresh read of the same bytes, releases the lock.
    */
   private async preparationFailure(
-    error: unknown, key: string, binding: string, fenceEpoch: string | undefined, attempt: string,
+    error: unknown, key: string, source: { path: string; sha256: string; bindingFingerprint: string }, fenceEpoch: string | undefined, attempt: string,
     unverified: () => McpError, fail: () => McpError,
   ): Promise<McpError> {
     if (!fenceEpoch) return unverified();
+    const details = error instanceof McpError ? error.details as { reasonCode?: unknown; retryAt?: unknown } | undefined : undefined;
+    const reason = details?.reasonCode;
+    const unchanged = reason === "date_preparation_unchanged" || reason === "date_preparation_sync_arriving" ? source : undefined;
     // Even a Bridge fence refusal is checked: a replayed token may have acted before.
-    if (!(await this.releaseUnstartedPreparation(key, binding, { epoch: fenceEpoch, attemptId: attempt }))) return unverified();
-    const reason = error instanceof McpError ? (error.details as { reasonCode?: unknown } | undefined)?.reasonCode : undefined;
-    if (reason === "atomic_write_creation_property_missing") return fail();
+    if (!(await this.releaseUnstartedPreparation(key, source.bindingFingerprint, { epoch: fenceEpoch, attemptId: attempt }, unchanged))) return unverified();
+    if (reason === "atomic_write_creation_property_missing" || reason === "date_preparation_unchanged") return fail();
+    if (reason === "date_preparation_sync_arriving") {
+      return new McpError(BaseErrorCode.CONFLICT,
+        "Obsidian Sync vient d'apporter cette note ; rien n'a été modifié. Relancez le plan à partir de l'heure indiquée dans retryAt.",
+        { reasonCode: "date_preparation_sync_arriving", retryable: true, mutationMayHaveApplied: false, ...(details?.retryAt ? { retryAt: details.retryAt } : {}) });
+    }
     if (reason === "date_preparation_fdm_pending") {
       return new McpError(BaseErrorCode.CONFLICT,
         "Le gestionnaire de dates traite encore cette note (note récente ou modification en attente) ; rien n'a été modifié. Relancez le plan dans une trentaine de secondes.",
         { reasonCode: "date_preparation_fdm_pending" });
     }
     return new McpError(BaseErrorCode.CONFLICT,
-      "La préparation des dates n'a pas démarré (note modifiée entre-temps ou Bridge indisponible) ; rien n'a été modifié. Relisez la note puis relancez le plan.",
+      "La préparation des dates n'a pas démarré (note modifiée entre-temps, Bridge indisponible ou gestionnaire de dates en erreur) ; rien n'a été modifié. Relisez la note puis relancez le plan.",
       { reasonCode: "date_preparation_not_started" });
   }
 
-  private async releaseUnstartedPreparation(key: string, binding: string, token?: { epoch: string; attemptId: string }): Promise<boolean> {
+  private async releaseUnstartedPreparation(
+    key: string, binding: string, token?: { epoch: string; attemptId: string }, unchanged?: { path: string; sha256: string },
+  ): Promise<boolean> {
     const lock = this.journal.getDatePreparationFence(key);
     const target = token ?? (lock?.fenceEpoch ? { epoch: lock.fenceEpoch, attemptId: lock.attemptId } : undefined);
     if (!target || !this.delegate.resolveEffectFence) return false;
@@ -702,11 +803,17 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
       response = await this.delegate.resolveEffectFence({ contractVersion: 1, bindingFingerprint: binding, mode: "revoke", attempts: [target], includeLegacy: false });
     } catch { return false; }
     const result = response?.results?.[0];
-    if (response?.bindingFingerprint !== binding || result?.epoch !== target.epoch || result.attemptId !== target.attemptId ||
-        result.verdict !== "revoked_before_effect") return false;
+    if (response?.bindingFingerprint !== binding || result?.epoch !== target.epoch || result.attemptId !== target.attemptId) return false;
+    if (result.verdict !== "revoked_before_effect") {
+      if (!unchanged || result.verdict !== "effect_settled") return false;
+      try {
+        const current = await this.delegate.read({ contractVersion: 1, path: unchanged.path });
+        if (current.path !== unchanged.path || current.bindingFingerprint !== binding || current.sha256 !== unchanged.sha256) return false;
+      } catch { return false; }
+    }
     // Only this revoked attempt's own lock is released; a newer attempt keeps its lock.
     this.journal.resolveDatePreparationFence(key, target.attemptId, {
-      contractVersion: 1, closedAt: new Date().toISOString(), reasonCode: "automatic_not_started",
+      contractVersion: 1, closedAt: new Date().toISOString(), reasonCode: result.verdict === "effect_settled" ? "automatic_unchanged" : "automatic_not_started",
       previousState: "date_preparation_unverified", guarantee: "no_further_effect", priorEffect: "none",
       attempts: [{ ...target, verdict: result.verdict }],
     });
@@ -757,6 +864,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
         throw new McpError(
           BaseErrorCode.CONFLICT,
           "The note changed after the sealed plan was admitted.",
+          { reasonCode: CONTENT_CHANGED },
         );
       }
       if (!context.atomicWriteStatus) {
@@ -766,11 +874,16 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
           { reason: "atomic_write_status_not_sealed" },
         );
       }
-      const comparison = context.requireNativeFormat ? (await inspectNativeFrontmatter(this.delegate, current.content, current.bindingFingerprint)).content : current.content;
-      if (context.requireNativeFormat && (await inspectNativeFrontmatter(this.delegate, payload.nextContent, current.bindingFingerprint)).normalized)
+      // A kept text comes from the undo file, never from a caller: it is given back as it was, even if this server would
+      // refuse to compose it today (invalid properties, protected keys, no creation date).
+      if (!context.plan.idempotencyKey.startsWith(RESTORE_KEY_PREFIX)) {
+      const asRead = context.requireNativeFormat || context.pluginFrontmatter !== undefined
+        ? await this.asObsidianReads(current.content, payload.nextContent, current.bindingFingerprint) : undefined;
+      // The form the date plugin would leave was sealed with the plan: if Obsidian now writes another, the result could not be verified.
+      if (context.pluginFrontmatter !== undefined && asRead!.next !== withFrontmatter(payload.nextContent, context.pluginFrontmatter))
         throw new McpError(BaseErrorCode.CONFLICT, "The sealed note no longer matches the native frontmatter format.", { reasonCode: "frontmatter_format_changed" });
       validateReplacement(
-        comparison,
+        current.content,
         payload.nextContent,
         "effect",
         effectiveAtomicWriteProtectedFrontmatterKeys(
@@ -778,7 +891,10 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
           config.mcpProtectedFrontmatterKeys,
         ),
         current.dateManagement?.managed === false ? undefined : effectiveAtomicWriteDateProtection(context.atomicWriteStatus),
+        asRead,
       );
+      }
+      this.keepPreviousText(context.plan, current, context.atomicWriteStatus);
     } catch (error) {
       throw markAtomicWritePreDispatchError(error);
     }
@@ -811,14 +927,28 @@ export type GovernedNoteReplacePlanView = {
   status: ObsidianNoteReplacePlan["status"];
   projection?: ObsidianNoteReplacePlan["projection"];
   frontmatterFormat?: ObsidianNoteReplacePlan["frontmatterFormat"];
+  frontmatterChanges?: ObsidianNoteReplacePlan["frontmatterChanges"];
 };
 
 export class GovernedNoteReplaceRuntime {
   get planningOnly() { return Boolean(this.backend.headlessPlanner); }
-  /** Without Obsidian, a complete replacement is published only with the note-replace option (off by default), in a
-   * test vault whose root marker holds its own identity. */
-  get replacePublishable() {
-    return this.planningOnly && configuredHeadlessMarkdownPublications().includes("note-replace") && this.backend.headlessPlanner!.testVaultMarked();
+  /** Without Obsidian, a family that changes existing notes (complete replacement or patch) is published only when it is
+   * named (off by default), in a vault authorized for replacements: test marker or configured identity. */
+  get publishedReplacements(): HeadlessReplacementFamily[] {
+    const families = this.planningOnly ? publishedHeadlessReplacements() : [];
+    return families.length && this.backend.headlessPlanner!.testVaultMarked() ? families : [];
+  }
+
+  /** Whether this runtime applies and recovers the family: always with Obsidian, only when published without it. */
+  applies(family: HeadlessReplacementFamily) {
+    return !this.planningOnly || this.publishedReplacements.includes(family);
+  }
+
+  /** While a family is published without Obsidian, a loss of an earlier publication (for example replaced by Sync after
+   * committed) opens its alert at its next plan or apply, which already write (save journal setting only; journal only,
+   * never the vault; never throws). */
+  async reconcilePublications(family: HeadlessReplacementFamily, role: "plan" | "apply") {
+    if (this.publishedReplacements.includes(family)) await reconcileServerCreations(`${REPLACEMENT_TOOLS[family]}_${role}`);
   }
 
   /** Startup refusal of a creation configuration that cannot work. */
@@ -838,11 +968,13 @@ export class GovernedNoteReplaceRuntime {
     | ImageProcessingError["reason"];
   readonly nativeMove: NativeNoteMoveOperationAdapter | undefined;
   readonly noteDelete: NoteDeleteOperationAdapter | undefined;
+  /** Absent without Obsidian, or when no text is kept. */
+  readonly undo: UndoService | undefined;
+  readonly moveBatch: NoteMoveBatch | undefined;
   private closed = false;
   private readonly closure: AdministrativeClosureService;
   private readonly unsettledObserver: UnsettledOperationObserver;
-  private readonly leaseHeartbeat: NodeJS.Timeout;
-  private leaseRenewalFailureReported = false;
+  private readonly stopLeaseHeartbeat: () => void;
 
   constructor(
     private readonly backend: GovernedAtomicWriteBackend,
@@ -854,16 +986,21 @@ export class GovernedNoteReplaceRuntime {
     noteCreateBackend?: NoteCreateBackend,
     noteDeleteBackend?: NoteDeleteBackend,
     fileCreateBackends: readonly VaultFileCreateBackend[] = [],
+    readonly undoRecorder?: UndoRecorder,
+    rest?: ObsidianRestApiService,
   ) {
-    this.noteCreate = noteCreateBackend ? new NoteCreateOperationAdapter(noteCreateBackend, journal, undefined, undefined, backend.headlessPlanner) : undefined;
+    const undo = undoRecorder && new UndoCapture(undoRecorder, (path) => isCanvasPath(path) && nativeMoveBackend?.readCanvas
+      ? nativeMoveBackend.readCanvas(path) : backend.read({ contractVersion: 1, path }),
+      async () => GovernedAtomicWriteBackend.dateKeys(await backend.status()));
+    this.noteCreate = noteCreateBackend ? new NoteCreateOperationAdapter(noteCreateBackend, journal, undefined, undefined, backend.headlessPlanner, undefined, undo) : undefined;
     const fileCreate = (kind: "base" | "canvas") => {
       const found = fileCreateBackends.find((item) => item.kind === kind);
       return found ? new VaultFileCreateOperationAdapter(found, journal) : undefined;
     };
     this.baseCreate = fileCreate("base");
     this.canvasCreate = fileCreate("canvas");
-    this.noteDelete = noteDeleteBackend ? new NoteDeleteOperationAdapter(noteDeleteBackend, journal) : undefined;
-    this.nativeMove = nativeMoveBackend ? new NativeNoteMoveOperationAdapter(nativeMoveBackend, journal) : undefined;
+    this.noteDelete = noteDeleteBackend ? new NoteDeleteOperationAdapter(noteDeleteBackend, journal, undefined, undo) : undefined;
+    this.nativeMove = nativeMoveBackend ? new NativeNoteMoveOperationAdapter(nativeMoveBackend, journal, undefined, undo) : undefined;
     const profiles = this.closureProfiles(noteCreateBackend, fileCreateBackends);
     this.unsettledObserver = new UnsettledOperationObserver(journal, () => backend.status(),
       new Map(profiles.map((profile) => [profile.operationKind, profile])));
@@ -912,22 +1049,19 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
               : "native_backend_unavailable";
       }
     }
-    this.leaseHeartbeat = setInterval(() => {
-      try {
-        this.journal.renewExecutionLease();
-        this.leaseRenewalFailureReported = false;
-      } catch (error) {
-        if (this.leaseRenewalFailureReported) return;
-        this.leaseRenewalFailureReported = true;
-        logger.warning(
-          `Governed note-replacement lease renewal failed; the runtime will retry: ${error instanceof Error ? error.message : String(error)}`,
-          requestContextService.createRequestContext({
-            operation: "governedNoteReplaceLeaseRenewal",
-          }),
-        );
-      }
-    }, leaseHeartbeatMs);
-    this.leaseHeartbeat.unref();
+    if (undoRecorder && rest && nativeMoveBackend && noteCreateBackend && noteDeleteBackend) {
+      const engine = this.undoEngine(rest, nativeMoveBackend, noteCreateBackend, noteDeleteBackend);
+      if (undoRecorder.enabled) this.undo = new UndoService(undoRecorder, engine);
+      // A batch works without undo: its steps are kept, no text is.
+      this.moveBatch = new NoteMoveBatch(new UndoRunner(() => undoRecorder.store, engine, (path) => undoRecorder.isDenied(path)), nativeMoveBackend, this.undo);
+    }
+    this.stopLeaseHeartbeat = startExecutionLeaseHeartbeat(this.journal, leaseHeartbeatMs, (error) =>
+      logger.warning(
+        `Governed note-replacement lease renewal failed; the runtime will retry: ${error instanceof Error ? error.message : String(error)}`,
+        requestContextService.createRequestContext({
+          operation: "governedNoteReplaceLeaseRenewal",
+        }),
+      ));
   }
 
   /** Read-only `status` calls for the operations no agent came back for. Not used without Obsidian: headless
@@ -1023,6 +1157,11 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     return inspectNativeFrontmatter(this.backend, content, bindingFingerprint);
   }
 
+  /** The lines a click on this task gives. Computes only; the caller seals them in a plan. */
+  toggleTask(path: string, request: { line: string; done: boolean }, bindingFingerprint: string): Promise<string[]> {
+    return this.backend.toggleTask({ path, ...request, bindingFingerprint });
+  }
+
   async renderFrontmatterEntries(content: string, operations: FrontmatterPatchOperation[], bindingFingerprint: string) {
     if (this.planningOnly) return undefined;
     const result: Record<string, string> = Object.create(null) as Record<string, string>;
@@ -1082,7 +1221,13 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
    */
   async applyPreflightMatches(reference: string): Promise<boolean> {
     const plan = this.required(reference);
-    if (this.backend.headlessPlanner) return this.backend.headlessPlanner.matchesSeal(plan);
+    if (this.backend.headlessPlanner) {
+      const refusal = await this.backend.headlessPlanner.sealRefusal(plan);
+      // Neither a running Sync nor stale evidence says anything about the note: never answered as a changed target.
+      if (refusal === "sync_running") throw headlessSyncRunning();
+      if (refusal === "sync_receipt") throw headlessSyncBlocked();
+      return refusal === undefined;
+    }
     assertCurrentWritePolicy("apply", plan.path, plan.nextContent);
     if (plan.frontmatterFormat) requireNoteBomBridgeVersion(await this.backend.status());
     const read = await this.backend.read({ contractVersion: 1, path: plan.path });
@@ -1106,6 +1251,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
         nextContent: input.nextContent,
         requireNativeFormat: !!input.frontmatterFormat,
         callerExpectedBeforeSha256,
+        restoring: input.idempotencyKey.startsWith(RESTORE_KEY_PREFIX),
       },
       () => this.adapter.plan(input),
     );
@@ -1120,7 +1266,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     if (plan.status === "planned") {
       assertCurrentWritePolicy("apply", plan.path, plan.nextContent);
     }
-    const operation = this.backend.withContext({ kind: "apply", path: plan.path, requireNativeFormat: !!plan.frontmatterFormat }, () =>
+    const operation = this.backend.withContext({ kind: "apply", path: plan.path, requireNativeFormat: !!plan.frontmatterFormat, pluginFrontmatter: plan.pluginFrontmatter, plan }, () =>
       this.adapter.apply(reference, idempotencyKey, completionMode),
     );
     return this.refreshCacheAfterCommit(plan, operation, true);
@@ -1129,11 +1275,8 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
   async planPublicDirect(
     input: ObsidianNoteReplacePlanInput,
   ): Promise<OperationReceipt> {
-    // While replacements are published without Obsidian, a loss of an earlier publication (for example replaced by
-    // Sync after committed) opens its alert at the next plan or apply, which already write (save journal setting only;
-    // journal only, never the vault; never throws).
     try { return await this.planReplacement(input); }
-    finally { if (this.replacePublishable) await reconcileServerCreations("obsidian_note_replace_plan"); }
+    finally { await this.reconcilePublications("note-replace", "plan"); }
   }
 
   private async planReplacement(
@@ -1155,6 +1298,10 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     const existing = this.findPlanByIdempotencyKey(input.idempotencyKey);
     if (existing?.idempotencyIdentity === identity) return this.status(`${PLAN_REF_PREFIX}${existing.operationId}`);
     if (existing) return this.plan(existing.idempotencyIdentity || strictBase ? { ...input, idempotencyIdentity: identity } : input);
+    // Half of a surrogate pair is not UTF-8 text: it would be written as a replacement character.
+    if (/\p{Surrogate}/u.test(input.nextContent)) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The next content must be well-formed Unicode: it holds half of a surrogate pair.", { reason: "note_content_not_well_formed" });
+    }
     assertSupportedMarkdownEnvelope(input.nextContent, "plan", { allowBom: true });
     if (!validateObsidianMarkdown(input.nextContent.replace(/^\uFEFF/u, "")).ok) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The sealed next content is not valid conservative Obsidian Markdown.", { reason: "markdown_validation_failed" });
@@ -1169,8 +1316,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     const keys = effectiveAtomicWriteProtectedFrontmatterKeys(status, config.mcpProtectedFrontmatterKeys);
     const beforeFormat = await inspectNativeFrontmatter(this.backend, before.content, before.bindingFingerprint);
     const format = await inspectNativeFrontmatter(this.backend, input.nextContent, before.bindingFingerprint);
-    rejectNonCanonical(format);
-    validateReplacement(beforeFormat.content, input.nextContent, "plan", keys);
+    validateReplacement(before.content, input.nextContent, "plan", keys, undefined, { current: beforeFormat.content, next: format.content });
     const source = await this.backend.prepareForPlan(path, {
       expectedSource: before,
       requireNativeFormat: true,
@@ -1190,10 +1336,9 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
         if (!value) throw new McpError(BaseErrorCode.CONFLICT, "The date manager returned an unsupported date value.");
         return {op: "set" as const, key, value};
       }));
-      if (operations.length) nextContent = compileFrontmatterPatch(nextContent, operations).nextContent;
-      // The date manager owns these inserted fields; render them using the
-      // same native serializer after preserving the caller's canonical input.
-      nextContent = (await inspectNativeFrontmatter(this.backend, nextContent, source.bindingFingerprint)).content;
+      // The date manager owns these fields: they take Obsidian's own spelling, the caller's other lines keep theirs.
+      if (operations.length) nextContent = compileFrontmatterPatch(nextContent, operations,
+        await this.renderFrontmatterEntries(nextContent, operations, source.bindingFingerprint)).nextContent;
     }
     const result = await this.plan({ ...input, nextContent, idempotencyIdentity: identity,
       frontmatterFormat: { normalization: { applied: false }, typeWarnings: format.warnings },
@@ -1206,13 +1351,108 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     } finally { this.backend.releasePreparation(source); }
   }
 
+  /** The governed operations as undo uses them: same plans, same checks, same journal. */
+  private undoEngine(rest: ObsidianRestApiService, moves: NativeNoteMoveBackend, creates: NoteCreateBackend, deletes: NoteDeleteBackend): UndoEngine {
+    const move = this.nativeMove!, create = this.noteCreate!, trash = this.noteDelete!;
+    const operationStatus = async (planRef: string): Promise<UndoReceipt> => {
+      if (planRef.startsWith(NATIVE_MOVE_PREFIX)) {
+        const { receipt, running } = await move.observe(planRef);
+        return { ...receipt, running };
+      }
+      if (planRef.startsWith(NOTE_CREATE_PREFIX)) return create.status(planRef);
+      if (planRef.startsWith(NOTE_DELETE_PREFIX)) return trash.status(planRef);
+      return this.status(PLAN_REF_PREFIX + planRef.slice(planRef.lastIndexOf(":") + 1));
+    };
+    return {
+      operationStatus,
+      status: () => this.backend.status(),
+      dateKeys: (status) => GovernedAtomicWriteBackend.dateKeys(status as never),
+      pluginForms: async (path, text) => {
+        if (isCanvasPath(path)) return [];
+        const note = await this.backend.read({ contractVersion: 1, path }).catch(() => undefined);
+        return note?.dateManagement?.managed === false ? [] : this.adapter.pluginForms(text);
+      },
+      rewrittenForms: (text) => this.adapter.rewrittenForms(text),
+      createdFolders: async (planRef) => (await move.status(planRef).catch(() => undefined))?.foldersToCreate ?? [],
+      read: async (path) => {
+        try {
+          const { content, sha256 } = isCanvasPath(path) && moves.readCanvas ? await moves.readCanvas(path) : await this.backend.read({ contractVersion: 1, path });
+          return { content, sha256 };
+        } catch (error) {
+          if (!(error instanceof McpError) || error.code !== BaseErrorCode.NOT_FOUND) throw error;
+          if (["resource_not_found", "note_not_found"].includes(String(error.details?.reasonCode))) return undefined;
+          // Local REST API answers 404 by itself while the Bridge is not loaded: this says nothing about the note.
+          throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The Atomic Write Bridge does not answer.");
+        }
+      },
+      restoreText: ({ path, text, expectedSha256 }) => ({
+        plan: async (key) => {
+          const idempotencyKey = PROJECTED_IDEMPOTENCY_KEY_PREFIX + key;
+          // One attempt is one operation, whatever the note became since it was planned.
+          const known = this.journal.getByIdempotencyKey(idempotencyKey);
+          if (known) return this.status(PLAN_REF_PREFIX + known.operationId);
+          return this.plan({ path, nextContent: text, expectedBeforeSha256: expectedSha256, idempotencyKey, idempotencyIdentity: operationDigest({ key }) });
+        },
+        apply: (planRef, key) => this.apply(planRef, PROJECTED_IDEMPOTENCY_KEY_PREFIX + key, "deferred"),
+      }),
+      move: (from, to) => ({
+        plan: (idempotencyKey) => move.plan({ sourcePath: from, destinationPath: to, idempotencyKey }),
+        apply: (planRef, key) => move.apply(planRef, key),
+      }),
+      trash: (path, text) => ({
+        plan: async (idempotencyKey) => {
+          const receipt = await trash.plan({ path, acknowledgeBacklinks: true, idempotencyKey });
+          // Someone wrote between the check and this seal: their text must not go to the trash.
+          if (!sealsText(receipt.beforeProof.sha256, text))
+            throw new McpError(BaseErrorCode.CONFLICT, "The note changed before its deletion was sealed.", { reasonCode: "undo_note_changed" });
+          return receipt;
+        },
+        apply: (planRef, key) => trash.apply(planRef, key),
+      }),
+      recreate: (path, content, dateKeys) => ({
+        plan: async (idempotencyKey) => create.planRestore({ path, content, dateKeys, idempotencyKey, rewrittenTexts: await this.adapter.pluginForms(content) }),
+        apply: (planRef, key) => create.apply(planRef, key),
+      }),
+      effectOver: async (planRef) => {
+        const closed = await this.closure.closeOperation(planRef, { dryRun: false, reasonCode: "operator_review" });
+        const { priorEffect, attempts } = (closed.evidence ?? {}) as { priorEffect?: unknown; attempts?: { verdict: string }[] };
+        if (["closed", "already_closed"].includes(closed.result)) {
+          if (priorEffect !== "none" && priorEffect !== "unknown") return "ended";
+          // `unknown`: Obsidian restarted since, so nothing can still arrive; the caller has just read that nothing did.
+          this.undoRecorder?.settled(planRef.slice(planRef.lastIndexOf(":") + 1), "not_applied");
+          return priorEffect;
+        }
+        // Closing waits for a date plugin after an effect. The note can be judged before: the request itself is over.
+        return closed.reasonCode === "closure_effect_settling" && attempts?.every(({ verdict }) => ["effect_settled", "revoked_before_effect", "epoch_unknown"].includes(verdict))
+          ? "ended" : undefined;
+      },
+      checkMove: async (from, free, to, names) => {
+        assertWriteAllowed({ operation: "obsidian_note_move_plan", action: "plan", target: from, targetType: "filePath", destructive: true });
+        try { return await names.affectedBy(moves, verifyNativeMovePreflight(await moves.preflight(from, free)), to); }
+        catch (error) {
+          const refusal = nativeMoveBridgeRefusal(error);
+          const blockingPath = (error as { details?: { blockingPath?: unknown } }).details?.blockingPath;
+          if (refusal) throw new McpError(refusal[0], "The native note move was refused by the Bridge policy.",
+            { reasonCode: refusal[1], hint: refusal[2], ...(typeof blockingPath === "string" ? { blockingPath } : {}) });
+          throw error;
+        }
+      },
+      checkRecreate: async (path) => { await creates.preflight(path, true); },
+      checkTrash: async (path) => {
+        assertWriteAllowed({ operation: "obsidian_note_delete_plan", action: "plan", target: path, targetType: "filePath", destructive: true });
+        return { backlinks: verifyNoteDeletePreflight(await deletes.preflight(path, true)).backlinks.map((link) => link.sourcePath) };
+      },
+      resolveLinks: async (source, links) => resolveLinksThroughBridge(rest, await this.backend.status(), source, links),
+    };
+  }
+
   async applyPublicDirectPlan(
     reference: string,
     idempotencyKey: string,
     completionMode: SettlementCompletionMode = "deferred",
   ): Promise<OperationReceipt> {
     // Before the apply, never after it: a publication this apply leaves unconfirmed stays prepared until its status.
-    if (this.replacePublishable) await reconcileServerCreations("obsidian_note_replace_apply");
+    await this.reconcilePublications("note-replace", "apply");
     this.requiredPublicDirectPlan(reference);
     return this.apply(reference, idempotencyKey, completionMode);
   }
@@ -1233,13 +1473,14 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     completionMode: SettlementCompletionMode = "verified",
   ): Promise<OperationReceipt> {
     const plan = this.required(reference);
-    if ((this.planningOnly || plan.headlessMarkdown) && !(this.replacePublishable && plan.headlessMarkdown?.family === "note-replace")) {
+    const family = plan.headlessMarkdown?.family;
+    if ((this.planningOnly || plan.headlessMarkdown) && !(this.planningOnly && isHeadlessReplacement(family) && this.applies(family))) {
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
     }
     if (plan.status === "outcome_unknown") {
       assertCurrentWritePolicy("recover", plan.path, plan.nextContent);
     }
-    const operation = this.backend.withContext({ kind: "recover", path: plan.path, requireNativeFormat: !!plan.frontmatterFormat }, () =>
+    const operation = this.backend.withContext({ kind: "recover", path: plan.path, requireNativeFormat: !!plan.frontmatterFormat, pluginFrontmatter: plan.pluginFrontmatter, plan }, () =>
       this.adapter.recover(reference, idempotencyKey, completionMode),
     );
     return this.refreshCacheAfterCommit(plan, operation, true);
@@ -1257,9 +1498,10 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    clearInterval(this.leaseHeartbeat);
+    this.stopLeaseHeartbeat();
     this.unsettledObserver.stop();
     this.journal.close();
+    this.undoRecorder?.close();
   }
 
   private required(reference: string): ObsidianNoteReplacePlan {
@@ -1290,6 +1532,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     return {
       operationId: plan.operationId,
       ...(plan.frontmatterFormat ? { frontmatterFormat: plan.frontmatterFormat } : {}),
+      ...(plan.frontmatterChanges ? { frontmatterChanges: plan.frontmatterChanges } : {}),
       idempotencyKey: plan.idempotencyKey,
       ...(plan.idempotencyIdentity
         ? { idempotencyIdentity: plan.idempotencyIdentity }
@@ -1372,13 +1615,19 @@ export function createGovernedNoteReplaceRuntime(
     }
   }
 
+  // Without Obsidian nothing can be undone yet, so no text is kept.
+  const undoRecorder = planner ? undefined : new UndoRecorder(undoFileOf(journalPath),
+    { retentionDays: config.obsidianUndoRetentionDays, maxBytes: config.obsidianUndoMaxBytes },
+    (path) => deniedFolders().denies(path), deniedFolders().active);
   const journal = new ObsidianNoteReplaceJournal(
     journalPath,
-    { executionLeaseMs: config.obsidianNoteReplaceExecutionLeaseMs, plannedRetentionMs: config.obsidianPlannedRetentionMs },
+    { executionLeaseMs: config.obsidianNoteReplaceExecutionLeaseMs, plannedRetentionMs: config.obsidianPlannedRetentionMs,
+      onSettled: (operationId, outcome) => undoRecorder?.settled(operationId, outcome) },
   );
   const backend = new GovernedAtomicWriteBackend(
     planner ?? new RestAtomicWriteBackend(obsidianService!),
     journal,
+    undoRecorder,
   );
   const adapter = new ObsidianNoteReplaceOperationAdapter(
     backend,
@@ -1402,6 +1651,8 @@ export function createGovernedNoteReplaceRuntime(
     obsidianService ? new RestNoteCreateBackend(obsidianService) : families.includes("note-create") ? planner : undefined,
     obsidianService ? new RestNoteDeleteBackend(obsidianService) : undefined,
     obsidianService ? [new RestVaultFileCreateBackend(obsidianService, "base"), new RestVaultFileCreateBackend(obsidianService, "canvas")] : [],
+    undoRecorder,
+    obsidianService,
   );
 
   // The application lifecycle closes the runtime explicitly. This synchronous

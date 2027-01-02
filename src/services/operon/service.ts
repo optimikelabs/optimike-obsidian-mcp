@@ -83,6 +83,8 @@ import {
   type OperonUpdateTask,
 } from "./contract.js";
 import type { z } from "zod/v3";
+import { deniedFolders } from "../deniedFolders.js";
+import { assertOperonMutationOpen, visibleOperonConfiguration, visibleOperonTasks } from "./deniedTasks.js";
 
 function parseOperonInput<S extends z.ZodTypeAny>(schema: S, input: unknown): z.output<S> {
   return parseToolInput(schema, input, OPERON_PUBLIC_INPUT_MESSAGES);
@@ -1485,12 +1487,23 @@ export class OperonService {
     }
   }
 
+  /** The denied folders check needs every task and setting, as they are now. */
+  private async assertMutationOpen(
+    action: OperonMutationAction, operonId: string | null, payload: Record<string, unknown>,
+  ): Promise<void> {
+    const status = await this.fetchLiveStatus();
+    const [{ tasks }, { configuration }] = await Promise.all([this.fetchAllLiveTasks(status), this.fetchLiveConfiguration()]);
+    this.assertStableStatus(status, await this.fetchLiveStatus(), "denied folders check");
+    assertOperonMutationOpen(action, operonId, payload, tasks, configuration);
+  }
+
   private async assertMutationPathScope(
     action: OperonMutationAction,
     operonId: string | null,
     payload: Record<string, unknown>,
     dryRun: boolean,
   ): Promise<void> {
+    if (deniedFolders().active) await this.assertMutationOpen(action, operonId, payload);
     // Daily/Weekly routing is sealed by Operon and the opaque preview does not
     // provide route evidence MCP can check against configured path prefixes.
     // Preview remains safe, but apply must fail closed before the Bridge POST.
@@ -1776,7 +1789,8 @@ export class OperonService {
             ]
           : (meta.status?.limitations ?? []),
         workflow: meta.configuration?.configuration.workflow ?? null,
-        tasks,
+        tasks: visibleOperonTasks(tasks),
+        ...(deniedFolders().active && { indexedTaskCount: tasks.length }),
       };
     } finally {
       db.close();
@@ -2127,7 +2141,7 @@ export class OperonService {
         snapshot.settingsSignature === status.settingsSignature &&
         snapshot.operonVersion === status.operon.version &&
         snapshot.bridgeVersion === status.bridge.version &&
-        snapshot.tasks.length === status.index.taskCount,
+        (snapshot.indexedTaskCount ?? snapshot.tasks.length) === status.index.taskCount,
     );
   }
 
@@ -2411,7 +2425,10 @@ export class OperonService {
           ok: this.isLiveStatusUsable(live),
           source: "operon-live",
           stale: false,
-          live,
+          live: deniedFolders().active
+            // Operon counts every task of the vault.
+            ? { ...live, index: { ready: live.index.ready, generation: live.index.generation } }
+            : live,
           snapshot: cached ? this.snapshotSummary(cached) : null,
         };
       } catch (error) {
@@ -2473,7 +2490,7 @@ export class OperonService {
             }),
           );
         }
-        return configuration;
+        return { ...configuration, configuration: visibleOperonConfiguration(configuration.configuration) };
       } catch (error) {
         const cached = this.readCachedConfiguration();
         if (cached) return cached;
@@ -2510,7 +2527,7 @@ export class OperonService {
         operonVersion: meta.operonVersion,
         bridgeVersion: meta.bridgeVersion,
         settingsSignature: meta.configuration.settingsSignature,
-        configuration: meta.configuration.configuration,
+        configuration: visibleOperonConfiguration(meta.configuration.configuration),
         limitations: [
           ...new Set([...meta.configuration.limitations, ...CACHE_LIMITATIONS]),
         ],
@@ -3365,7 +3382,9 @@ export class OperonService {
       !parsed.success ||
       parsed.data.task.operonId !== operonId ||
       parsed.data.generation !== status.index.generation ||
-      parsed.data.settingsSignature !== status.settingsSignature
+      parsed.data.settingsSignature !== status.settingsSignature ||
+      // One task alone does not say where its relations lead: the snapshot does.
+      deniedFolders().active
     ) {
       return null;
     }

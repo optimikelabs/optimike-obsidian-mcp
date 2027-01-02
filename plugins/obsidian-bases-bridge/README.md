@@ -184,8 +184,41 @@ la requête, puis la pagination. `baseSnapshot` décrit les octets exacts de la
 Base fournis au moteur.
 
 Le Bridge 1.3.3 applique le tri enregistré dans la vue avant sa limite, quand
-la colonne triée est affichée dans la vue. Le Bridge 1.3.2 ignorait ce tri sans
+la colonne triée est affichée dans la vue. Le Bridge 1.3.5 suit aussi un tri sur
+une propriété que la vue n’affiche pas, comme l’écran ; il ajoute alors
+`viewSort: "applied"` pour le serveur MCP. Le Bridge 1.3.2 ignorait ce tri sans
 avertissement : une vue limitée pouvait renvoyer d’autres lignes.
+
+Le Bridge 1.3.5 rend une vue groupée dans l’ordre de l’écran. Chaque ligne porte
+`group`, le titre de son groupe en texte (`null` sans valeur). `groups` donne
+`property`, `order` (`ASC`, `DESC` ou `manual`), `total` et `list` : les groupes
+dans l’ordre, avec `key`, `rows` (sur toutes les pages) et `before` (lignes du
+groupe sur les pages précédentes). Au-delà de 50 groupes, `list` ne contient que
+ceux de la page, avec leur `position`. Un `sort` qui ne change rien, faute de valeur dans les
+lignes (`file.tags`, `file.backlinks`, nom inconnu), est nommé dans `warnings`.
+Un `sort` de la requête ordonne toutes les
+lignes sans suivre les groupes, et `warnings` le dit. Les groupes viennent de la
+classe publique `BasesQueryResult` d’Obsidian ; s’ils manquent, `groups` est
+absent et l’ordre reste celui de la liste. C’est aussi le cas au-delà de 2 000
+groupes, et au-delà de 1 000 fichiers pour un groupe ou un tri caché qui lit
+`file.backlinks` (100 pour une formule qui lit les rétroliens d’un autre
+fichier) : Obsidian ne répondrait plus pendant trop longtemps.
+
+La réponse ne contient que des notes. Si l’écran montre aussi des Canvas, des
+images ou d’autres fichiers dans la vue, `warnings` donne leur nombre. Comme à
+l’écran, ils prennent leur place dans la limite de la vue.
+
+Le Bridge 1.3.5 rend aussi les colonnes `file.*` que la vue affiche au-delà du
+nom, du chemin, du dossier, de l’extension, de la taille et des dates :
+`file.tags`, `file.links`, `file.backlinks`, `file.embeds`, `file.properties`,
+etc. Leur valeur est le texte d’Obsidian ; une liste devient un tableau de
+textes. Elles ne sont calculées que pour les lignes de la page. Pour les
+rétroliens, Obsidian relit les liens de tout le coffre à chaque ligne ; le Bridge
+les lit une seule fois pour la page, le groupe ou le tri. Une liste s’arrête à
+20 éléments : `truncated`, sur la ligne, donne alors sa longueur réelle par
+colonne, et `warnings` le dit. Le titre d’un groupe s’arrête à 20 éléments
+ou 200 caractères et finit par le nombre total ; un deuxième groupe au même
+début finit par `[2]`.
 
 - `evaluate: true` renvoie les valeurs de formule des lignes de la page dans
   `computed` et dans les clés de formule de `props`, sous la forme texte que
@@ -193,8 +226,8 @@ avertissement : une vue limitée pouvait renvoyer d’autres lignes.
 - `evaluate: false` omet ces champs et évite le calcul des colonnes de résultat.
 
 Dans les deux modes, un `filter` ou un `sort` de la requête sur `formula.*`
-nécessite les valeurs de toutes les lignes, par lots de 100 jusqu’à 1 000
-lignes. Au-delà, le Bridge ignore les conditions et tris sur formule et émet
+nécessite les valeurs de toutes les lignes, par lots de 100 (20 si une formule
+lit des rétroliens) jusqu’à 1 000 lignes. Au-delà, le Bridge ignore les conditions et tris sur formule et émet
 `formula_filter_not_evaluated:too_many_rows:<lignes>:1000`. Les autres critères
 s’appliquent toujours.
 

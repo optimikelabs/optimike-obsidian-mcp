@@ -148,6 +148,8 @@ function assertNoPrivateData(value, label) {
 
 function assertPublicError(payload, code, forbiddenMarker, label) {
   assert.equal(payload.error.code, code, `${label} error code`);
+  if (payload.error.details?.reasonCode === "write_mode_readonly") assert.match(payload.error.message, /MCP_WRITE_MODE is readonly/u);
+  else
   assert.equal(
     payload.error.message,
     PUBLIC_MESSAGES[code],
@@ -192,11 +194,14 @@ function assertPublicError(payload, code, forbiddenMarker, label) {
 function expectedNominalContent() {
   return [
     "---",
+    "# keep header",
     "création: 2026-08-14",
-    `statut: ${SECRET}`,
+    `statut: ${SECRET} # replace this entry only`,
+    "# keep separator",
     "meta:",
     "  nested: true",
     "rang: 1",
+    "",
     "---",
     "Body must stay byte-identical.",
     "",
@@ -461,9 +466,9 @@ try {
   assert.match(nominalPlan.payload.planRef, /^obsidian-frontmatter-patch:v1:/u);
   assert.equal(
     nominalPlan.payload.projection.sourcePreservation,
-    "byte-identical-outside-authorized-frontmatter-ranges-after-announced-normalization",
+    "byte-identical-outside-authorized-frontmatter-ranges",
   );
-  assert.equal(nominalPlan.payload.frontmatterFormat.normalization.applied, true);
+  assert.equal(nominalPlan.payload.frontmatterFormat.normalization.applied, false);
   assert.equal(fake.content, FRONTMATTER_INITIAL_CONTENT);
   assertNoPrivateData(nominalPlan.result, "P1 plan receipt");
   const pendingFrontmatter = await call(
@@ -639,6 +644,7 @@ try {
     },
   );
   assert.equal(stableConflict.payload.outcome, "conflict");
+  assert.equal(stableConflict.payload.refusal?.reasonCode, "content_changed_since_plan");
   assert.equal(fake.content, driftedContent);
 
   fake.reset();
@@ -817,9 +823,9 @@ try {
       { op: "set", key: "vide", value: null }, { op: "set", key: "nombre", value: 42 }, { op: "set", key: "coche", value: true },
       { op: "set", key: "jour", value: "2026-10-21" }],
   });
-  assert.equal(nativeTypes.payload.frontmatterFormat.normalization.applied, true);
+  assert.equal(nativeTypes.payload.frontmatterFormat.normalization.applied, false);
   assert.equal((await call(session, "obsidian_frontmatter_patch_apply", { planRef: nativeTypes.payload.planRef, idempotencyKey: "native-values" })).payload.outcome, "committed");
-  assert.match(fake.content, /statut: clos\n/);
+  assert.match(fake.content, /statut: clos # replace this entry only\n/);
   assert.match(fake.content, /tags:\n  - un\n  - deux\n/);
   assert.match(fake.content, /vide:\n/);
   assert.match(fake.content, /nombre: 42\n/);

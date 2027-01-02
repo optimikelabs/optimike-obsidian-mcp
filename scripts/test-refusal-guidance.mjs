@@ -25,8 +25,8 @@ const { VALIDATION_ERROR, CONFLICT, FORBIDDEN, TIMEOUT, SERVICE_UNAVAILABLE, INT
   // redaction, and closure results, which have their own actions.
   const skip = ["src/services/capabilityManifest.ts", "src/utils/internal/logger.ts",
     "src/services/operations/administrativeClosure.ts", "src/mcp-server/tools/operationCockpitTools/closure.ts"];
-  // Log context, and the journal record of an automatic apply that did not start.
-  const notRefusals = new Set(["bases_bridge_unreachable", "automatic_not_started"]);
+  // Log context, the journal records of a date preparation lock released automatically, and the reason undo gives to a closure.
+  const notRefusals = new Set(["bases_bridge_unreachable", "automatic_not_started", "automatic_unchanged", "automatic_settled", "operator_review"]);
   // Open expressions. Each one relays a reason emitted elsewhere, reads back a
   // journal row, or filters a Bridge answer that is public only when listed in
   // SAFE_PUBLIC_REASON_CODES. Before adding a line, check that its values are classified.
@@ -42,6 +42,15 @@ const { VALIDATION_ERROR, CONFLICT, FORBIDDEN, TIMEOUT, SERVICE_UNAVAILABLE, INT
     "src/services/operations/nativeNoteMoveOperationAdapter.ts: reasonCode",
     "src/services/operations/noteDeleteOperationAdapter.ts: reasonCode",
     "src/services/saveJournalAlerts.ts: notice.reasonCode",
+    "src/services/operations/undoRunner.ts: reasonCode",
+    "src/services/operations/undoRunner.ts: publicReason(reason)",
+    "src/services/operations/undoService.ts: reasonCode",
+    // Lines of a batch: reasons of the single move, kept only when public, and those of the runner in the words of a move.
+    'src/services/operations/noteMoveBatch.ts: text("reasonCode") ?? known[1]',
+    "src/services/operations/noteMoveBatch.ts: reason",
+    "src/services/operations/noteMoveBatch.ts: error instanceof Error ? error.message : undefined",
+    "src/services/operations/noteMoveBatch.ts: REASONS[step.reasonCode] ?? step.reasonCode",
+    "src/mcp-server/tools/governedNoteReplaceTools/runtime.ts: refusal[1]",
     "src/services/saveJournalAlerts.ts: report.reasonCode",
   ]);
   const { codes, unresolved } = emittedReasonCodes(path.dirname(path.dirname(fileURLToPath(import.meta.url))), { skip });
@@ -51,6 +60,12 @@ const { VALIDATION_ERROR, CONFLICT, FORBIDDEN, TIMEOUT, SERVICE_UNAVAILABLE, INT
     .map(([code, sites]) => `${code} (${[...sites].join(", ")})`), [], "classify these reasons in src/services/refusalGuidance.ts");
   assert.deepEqual([...unresolved].filter((expression) => !relayed.has(expression)), [], "these reasons are not a closed set");
   assert.deepEqual([...SAFE_PUBLIC_REASON_CODES].filter((code) => !REFUSAL_CLASSES.has(code)), [], "classify these public reasons");
+  // A Base refusal says what is wrong, and never names a tool the client may not have.
+  for (const code of [...codes.keys()].filter((code) => code.startsWith("base_config_"))) {
+    const { message, details } = refuse("bases_config_patch_plan", VALIDATION_ERROR, { reasonCode: code }).error;
+    assert.equal(details.reasonCode, code);
+    assert.doesNotMatch(message, /could not be validated|\b(?:bases|obsidian|operon)_[a-z_]+/u, code);
+  }
 }
 
 // The scan reads every way a reason is written. One unclassified code each.
@@ -174,11 +189,57 @@ for (const [toolName, code, details, message, released] of [
     assert.ok(refusal, reasonCode);
     const payload = publicMcpToolErrorPayload(refusal, { operation: "obsidian_update_note", toolName: "obsidian_update_note", params: {} });
     assert.equal(payload.error.code, FORBIDDEN);
-    assert.equal(payload.error.message, "This request is not authorized.");
+    if (!["write_mode_readonly", "write_requires_full_mode"].includes(reasonCode)) assert.equal(payload.error.message, "This request is not authorized.");
     assert.equal(payload.error.details.reasonCode, reasonCode);
     assert.deepEqual(guidanceOf(payload), [nextAction, false, false]);
     assert.doesNotMatch(JSON.stringify(payload), /PRIVATE/u);
   }
   config.mcpWriteMode = savedMode;
+}
+
+// 7. A server that forbids the write names its setting. The setup command is
+// quoted only when that command installed this server.
+{
+  const text = (reasonCode) => refuse("obsidian_text_patch_plan", FORBIDDEN, { reasonCode }).error.message;
+  const saved = process.env.MCP_BACKEND_PID_FILE;
+  const install = "npx -y optimike-obsidian-mcp@latest setup --writes on";
+  for (const [file, installed] of [
+    [undefined, false], ["/srv/other/backend.json", false],
+    ["C:\\Users\\a\\AppData\\Local\\optimike-obsidian-mcp\\install\\backend.json", true],
+    ["/home/a/.local/state/optimike-obsidian-mcp/install/backend.json", true],
+  ]) {
+    if (file === undefined) delete process.env.MCP_BACKEND_PID_FILE;
+    else process.env.MCP_BACKEND_PID_FILE = file;
+    const readonly = text("write_mode_readonly"), full = text("write_requires_full_mode");
+    assert.match(readonly, /MCP_WRITE_MODE is readonly.*Ask the person.*only they decide/u);
+    assert.equal(readonly.includes(install), installed, file);
+    assert.equal(readonly.includes("set MCP_WRITE_MODE to guarded"), !installed, file);
+    assert.match(full, /MCP_WRITE_MODE to be full/u);
+    // The installer gives both: the same command, and the same question in Obsidian.
+    assert.equal(full.includes(install), installed, file);
+    assert.equal(full.includes("restart it"), !installed, file);
+    // The installer holds the list: the person has no variable to set, only an application to restart.
+    const closed = text("denied_folders_mismatch");
+    assert.equal(/restart this AI application/u.test(closed), installed, file);
+    assert.equal(closed.includes("OBSIDIAN_DENIED_FOLDERS"), !installed, file);
+  }
+  // No tool of an installed server deletes a note: only undoing a creation may ask for that right, and it says why.
+  const { permissionMessage } = await import("../dist/services/operations/undoPermission.js");
+  process.env.MCP_BACKEND_PID_FILE = "/home/a/.local/state/optimike-obsidian-mcp/install/backend.json";
+  const installedDeletion = text("delete_bridge_grant_disabled");
+  assert.match(installedDeletion, /^Deleting notes is turned off in Obsidian.*Nothing was changed\. The person can delete the note in Obsidian\.$/u);
+  assert.doesNotMatch(installedDeletion, /Allow note deletion|turn on/u);
+  for (const undoing of [permissionMessage("Allow note deletion"), permissionMessage("Allow note deletion", true)])
+    assert.match(undoing, /Undoing this creation puts the note in the trash\. This setting also allows other deletions of notes.*Settings → Community plugins → Optimike Atomic Write Bridge .*Paramètres → Modules complémentaires → Optimike Atomic Write Bridge.*“Allow note deletion”/u);
+  delete process.env.MCP_BACKEND_PID_FILE;
+  assert.match(text("delete_bridge_grant_disabled"), /“Allow note deletion”/u);
+  // A change that may have been applied never reads "Nothing was changed.", whatever the tool.
+  for (const tool of ["obsidian_undo_apply", "obsidian_note_move_apply", "obsidian_text_patch_apply"]) {
+    const { error } = refuse(tool, FORBIDDEN, { reasonCode: "move_bridge_grant_disabled", mutationMayHaveApplied: true });
+    assert.equal(error.details.mutationMayHaveApplied, true, tool);
+    assert.doesNotMatch(error.message, /Nothing was changed/u, tool);
+  }
+  if (saved === undefined) delete process.env.MCP_BACKEND_PID_FILE;
+  else process.env.MCP_BACKEND_PID_FILE = saved;
 }
 console.log("PASS: public refusals are classified and say what to do next");

@@ -1,8 +1,10 @@
 import type { LocalRestApiPublicApi } from "obsidian-local-rest-api";
+import { fileBeingEdited, finishEditorSaves, showWrittenContent } from "../../shared/openEditors";
 import { describeRestRoutes } from "../../shared/restOpenApi";
 import { settingsText } from "../../shared/settingsLanguage";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  BasesQueryResult,
   Plugin,
   PluginSettingTab,
   Setting,
@@ -15,6 +17,7 @@ import {
 import {
   ENGINE_MAX_FORMULA_FILTER_ROWS,
   EngineRequestError,
+  MAX_LIST_ITEMS,
   evaluateBaseFormulas,
   evaluateRowsWithEngine,
   parseEvaluateRequest,
@@ -38,6 +41,7 @@ import {
   BaseQueryFilterError,
   compileBaseQueryFilter,
 } from "../../../src/services/baseQueryFilter.js";
+import { addedViewColumns, noteColumnValue, otherFilesShown } from "../../../src/services/baseViewColumns.js";
 import {
   BASE_ATOMIC_CONTRACT_VERSION,
   BASE_ATOMIC_REST_PREFIX,
@@ -644,9 +648,19 @@ type BaseQueryRow = {
   file: { path: string; name: string };
   props: Record<string, any>;
   computed?: Record<string, string | null>;
+  /** The full length of each list of `props` that is cut. */
+  truncated?: Record<string, number>;
+  /** The title of its group in a grouped view; null for a note without a value. */
+  group?: string | null;
 };
+/** The `file.*` columns that only Obsidian's engine knows; undefined for one it does not give. */
+type FileCells = Record<string, string | string[] | null | undefined>;
+type RowCells = { values: FileCells; truncated: Record<string, number> };
 type QueryCandidateRow = {
   file: TFile;
+  group?: number;
+  /** Its place in the engine's answer. */
+  index?: number;
   values?: Record<string, string | null>;
 };
 
@@ -672,8 +686,38 @@ type BaseQueryResponse = {
   rows: BaseQueryRow[];
   evaluate?: boolean;
   source?: "engine" | "fallback";
+  groups?: BaseQueryGroups;
+  /** For the MCP server: the view sorts by a property it does not show, and these rows follow it. */
+  viewSort?: "applied";
   warnings?: string[];
 };
+/** The groups of a view, in the order of the screen. `total` counts them over every page. */
+type BaseQueryGroups = {
+  property: string;
+  order: string;
+  total: number;
+  /** `rows`: over every page; `before`: on earlier pages, when there are some; `position`: when the list is not complete. */
+  list: Array<{ key: string | null; rows: number; before?: number; position?: number }>;
+};
+/** Past it, an answer describes only the groups of its page. */
+const MAX_LISTED_GROUPS = 50;
+
+function describeGroups(keys: Array<string | null>, rows: QueryCandidateRow[], start: number, end: number): Pick<BaseQueryGroups, "total" | "list"> {
+  const counts = keys.map((key) => ({ key, rows: 0, before: 0, shown: false }));
+  rows.forEach(({ group }, index) => {
+    const count = counts[group!];
+    count.rows++;
+    if (index < start) count.before++;
+    else if (index < end) count.shown = true;
+  });
+  const filled = counts.filter((count) => count.rows > 0).map((count, index) => ({ ...count, position: index + 1 }));
+  const complete = filled.length <= MAX_LISTED_GROUPS;
+  return {
+    total: filled.length,
+    list: filled.filter(({ shown }) => complete || shown).map(({ key, rows: total, before, position }) => ({
+      key, rows: total, ...(before ? { before } : {}), ...(complete ? {} : { position }) })),
+  };
+}
 type BaseUpsertOperation = {
   file: string;
   set?: Record<string, any>;
@@ -717,6 +761,9 @@ function classifyWriteError(error: any): {
   message: string;
   warnings?: string[];
 } {
+  if (isBaseHashConflict(error)) {
+    return { code: "mtime_conflict", message: "The note is being edited in Obsidian. Nothing was written: read it again." };
+  }
   const message = safeStringProperty(error, "message");
   if (
     typeof message === "string" &&
@@ -1576,10 +1623,16 @@ export default class BasesBridgePlugin extends Plugin {
    */
   private buildRowProps(
     file: TFile,
+    read: (ref: string) => unknown,
     schema: BaseSchemaResponse,
+    viewColumns: readonly string[],
     formulaValues?: Record<string, string | null>,
+    cells: FileCells = {},
   ): Record<string, any> {
     const props: Record<string, any> = {};
+    for (const column of viewColumns) {
+      props[column] = column.startsWith("file.") ? this.getValueForRef(file, column, schema) ?? cells[column] : noteColumnValue(this.getFrontmatter(file), column);
+    }
     for (const p of schema.properties) {
       if (p.kind === "formula") {
         if (formulaValues) props[p.key] = formulaValues[p.key] ?? null;
@@ -1591,21 +1644,22 @@ export default class BasesBridgePlugin extends Plugin {
         if (formulaValues) props[p.key] = formulaValues[p.key.slice("formula.".length)] ?? null;
         continue;
       }
-      props[p.key] = this.getValueForRef(file, p.key, schema);
+      props[p.key] = read(p.key) ?? cells[p.key];
     }
     return props;
+  }
+
+  /** A note property as its column shows it, whatever the case of its name; any other reference as `getValueForRef`. */
+  private getShownValue(file: TFile, ref: string, schema: BaseSchemaResponse, formulaValues?: Record<string, string | null>): any {
+    return /^\s*(?:file|formula)\./u.test(ref) ? this.getValueForRef(file, ref, schema, formulaValues) : noteColumnValue(this.getFrontmatter(file), ref.trim());
   }
 
   private sortRows(
     rows: QueryCandidateRow[],
     specs: Array<{ prop: string; dir: "asc" | "desc" }>,
-    schema: BaseSchemaResponse,
+    valueOf: (row: QueryCandidateRow, prop: string) => unknown,
   ): void {
     if (specs.length === 0) return;
-    const valueOf = (row: QueryCandidateRow, prop: string) =>
-      prop.startsWith("formula.")
-        ? row.values?.[prop.slice("formula.".length)]
-        : this.getValueForRef(row.file, prop, schema);
     rows.sort((a, b) => {
       for (const { prop, dir } of specs) {
         const av = valueOf(a, prop);
@@ -1694,7 +1748,13 @@ export default class BasesBridgePlugin extends Plugin {
 
     const source = supportedFilterSnapshot ? "fallback" : "engine";
     let candidates: QueryCandidateRow[] = [];
-    const engineDeps = { app: this.app, parseYaml, stringifyYaml, obsidianVersion: apiVersion };
+    // The supported-filter snapshot serves governed rows, which it reads by exact name.
+    const read = (row: QueryCandidateRow, ref: string) => source === "engine"
+      ? this.getShownValue(row.file, ref, schema, row.values) : this.getValueForRef(row.file, ref, schema, row.values);
+    let hiddenSort: boolean | undefined;
+    let readCells: ((indexes: number[], columns: string[]) => RowCells[]) | undefined;
+    let groups: { order: string; list: Array<{ key: string | null; paths: string[] }> } | undefined;
+    const engineDeps = { app: this.app, parseYaml, stringifyYaml, obsidianVersion: apiVersion, BasesQueryResult };
     if (!supportedFilterSnapshot) {
       const engine = await selectBaseViewRowsWithEngine(engineDeps, {
         path: config.id,
@@ -1705,13 +1765,18 @@ export default class BasesBridgePlugin extends Plugin {
         sendJson(res, 503, atomicError("base_query_selection_unavailable"));
         return;
       }
-      for (const rowPath of engine.paths) {
+      groups = engine.groups;
+      hiddenSort = engine.hiddenSort;
+      addWarnings(otherFilesShown(engine.otherFiles, view?.limit, true));
+      readCells = engine.cells;
+      const groupOf = new Map(groups?.list.flatMap(({ paths }, index) => paths.map((rowPath) => [rowPath, index] as const)));
+      for (const [index, rowPath] of engine.paths.entries()) {
         const file = this.app.vault.getAbstractFileByPath(rowPath);
         if (!(file instanceof TFile)) {
           sendJson(res, 503, atomicError("base_query_row_disappeared"));
           return;
         }
-        candidates.push({ file });
+        candidates.push({ file, group: groupOf.get(rowPath), index });
       }
     } else {
       // Bridge supported-filter snapshot: global and view filters only.
@@ -1734,7 +1799,7 @@ export default class BasesBridgePlugin extends Plugin {
           const prop = str.startsWith("-") ? str.slice(1) : str;
           if (prop) orderSpecs.push({ prop, dir });
         }
-        this.sortRows(candidates, orderSpecs, schema);
+        this.sortRows(candidates, orderSpecs, read);
       }
       // A view limit hides rows in Obsidian; the Bridge's order may differ
       // from Obsidian's sort, so say when it decided which rows were kept.
@@ -1808,7 +1873,7 @@ export default class BasesBridgePlugin extends Plugin {
         addWarnings(["Filtre sur formule non évalué par le Bridge."]);
       }
       candidates = candidates.filter((row) => requestFilter.matches({
-        read: (key) => this.getValueForRef(row.file, key, schema, row.values),
+        read: (key) => read(row, key),
         evaluateLiveCall: (statement) =>
           this.evaluateFilterCall(row.file, statement, schema, row.values) ?? false,
       }, skipFormulas));
@@ -1817,21 +1882,38 @@ export default class BasesBridgePlugin extends Plugin {
     if (source === "fallback" && sortSpecs.some((s) => s.prop.startsWith("formula."))) {
       addWarnings(["Tri sur formule non évalué par le Bridge."]);
     }
-    this.sortRows(
-      candidates,
-      skipFormulas ? sortSpecs.filter((s) => !s.prop.startsWith("formula.")) : sortSpecs,
-      schema,
-    );
+    const asked = skipFormulas ? sortSpecs.filter((s) => !s.prop.startsWith("formula.")) : sortSpecs;
+    const followed = asked.filter(({ prop }) => candidates.length === 0 || candidates.some((row) => (read(row, prop) ?? null) !== null));
+    const ignored = [...new Set(asked.filter((spec) => !followed.includes(spec)).map(({ prop }) => prop))];
+    if (ignored.length > 0) {
+      addWarnings([`\`sort\` changes nothing for ${ignored.join(", ")}: none of these rows has a value it can sort by.${
+        ignored.some((prop) => prop.startsWith("file.")) ? " File columns it sorts by: file.name, file.path, file.folder, file.ext, file.size, file.ctime, file.mtime." : ""}`]);
+    }
+    if (groups && followed.length > 0) addWarnings(["These rows follow the requested sort, not the groups of the view."]);
+    else if (groups) candidates.sort((a, b) => a.group! - b.group!);
+    this.sortRows(candidates, followed, read);
 
     const total = candidates.length;
     const start = (page - 1) * limit;
     const pageRows = candidates.slice(start, start + limit);
     if (evaluate) await fillValues(pageRows);
+    const isFormula = (property: BaseSchemaProperty) => property.kind === "formula";
+    const viewColumns = addedViewColumns((rawViews[viewIndex] as { order?: unknown } | undefined)?.order,
+      schema.properties.filter((property) => !isFormula(property)).map(({ key }) => key),
+      schema.properties.filter(isFormula).map(({ key }) => key));
+    const shown: unknown = (rawViews[viewIndex] as { order?: unknown } | undefined)?.order;
+    const engineColumns = (Array.isArray(shown) ? shown : []).filter((name): name is string => typeof name === "string" &&
+      name.startsWith("file.") && name !== "file.file" && pageRows.length > 0 && this.getValueForRef(pageRows[0].file, name) === undefined);
+    const cells = engineColumns.length > 0 ? readCells?.(pageRows.map(({ index }) => index!), engineColumns) : undefined;
+    const isCut = (row?: RowCells) => row !== undefined && Object.keys(row.truncated).length > 0;
+    if (cells?.some(isCut)) addWarnings([`Long lists are cut at ${MAX_LIST_ITEMS} items: the full length of each is in \`truncated\`, on its row.`]);
     const rows: BaseQueryRow[] = pageRows
-      .map(({ file, values }) => ({
+      .map(({ file, values, group }, place) => ({
         file: { path: file.path, name: file.basename },
-        props: this.buildRowProps(file, schema, evaluate ? values : undefined),
+        props: this.buildRowProps(file, (ref) => read(pageRows[place], ref), schema, viewColumns, evaluate ? values : undefined, cells?.[place].values),
         computed: evaluate && values ? { ...values } : undefined,
+        ...(isCut(cells?.[place]) ? { truncated: cells![place].truncated } : {}),
+        ...(groups ? { group: groups.list[group!].key } : {}),
       }));
 
     const warnings = Array.from(warningsSet).sort((a, b) => a.localeCompare(b));
@@ -1846,6 +1928,12 @@ export default class BasesBridgePlugin extends Plugin {
       // Proof comes from the same bytes parsed into config.json and, for the
       // engine, handed to it: not a reread.
       baseSnapshot: config.snapshot,
+      ...(groups ? { groups: {
+        property: String((rawViews[viewIndex] as { groupBy: { property: unknown } }).groupBy.property),
+        order: groups.order,
+        ...describeGroups(groups.list.map(({ key }) => key), candidates, start, start + limit),
+      } } : {}),
+      ...(hiddenSort ? { viewSort: "applied" } : {}),
       warnings,
     };
     res.json(response);
@@ -2049,6 +2137,8 @@ export default class BasesBridgePlugin extends Plugin {
                 this.bindingFingerprint,
               );
               let beforeSha256 = "";
+              let hideWrite: (() => void) | undefined;
+              await finishEditorSaves(this.app, [request.path]);
               const written = await this.app.vault.process(
                 this.baseFile(request.path),
                 (current) => {
@@ -2057,10 +2147,12 @@ export default class BasesBridgePlugin extends Plugin {
                     request.expectedSha256,
                     request.nextYaml,
                   );
+                  if (fileBeingEdited(this.app, [request.path])) throw new BaseHashConflictError(result.beforeSha256);
+                  hideWrite = showWrittenContent(this.app, request.path, current, result.content);
                   beforeSha256 = result.beforeSha256;
                   return result.content;
                 },
-              );
+              ).catch((error) => { hideWrite?.(); throw error; });
               sendJson(res, 200, {
                 ok: true,
                 contractVersion: BASE_ATOMIC_CONTRACT_VERSION,
@@ -2204,6 +2296,7 @@ export default class BasesBridgePlugin extends Plugin {
 
           await this.ensureFoldersFor(path);
           const existing = this.app.vault.getAbstractFileByPath(path);
+          await finishEditorSaves(this.app, [path]);
           if (existing instanceof TFile)
             await this.app.vault.modify(existing, nextYaml);
           else await this.app.vault.create(path, nextYaml);
@@ -2303,6 +2396,7 @@ export default class BasesBridgePlugin extends Plugin {
 
           await this.ensureFoldersFor(path);
           if (existing instanceof TFile) {
+            await finishEditorSaves(this.app, [path]);
             await this.app.vault.modify(existing, yaml);
             const response: BaseCreateResponse = {
               ok: true,
@@ -2378,6 +2472,7 @@ export default class BasesBridgePlugin extends Plugin {
               continue;
             }
 
+            if (!dryRun) await finishEditorSaves(this.app, [filePath]);
             const abstract = this.app.vault.getAbstractFileByPath(filePath);
             if (!(abstract instanceof TFile)) {
               results.push({
@@ -2438,6 +2533,7 @@ export default class BasesBridgePlugin extends Plugin {
                 await (this.app as any).fileManager.processFrontMatter(
                   abstract,
                   (fm: any) => {
+                    if (fileBeingEdited(this.app, [filePath])) throw new BaseHashConflictError("");
                     for (const [k, v] of Object.entries(setObj)) {
                       fm[k] = v;
                     }

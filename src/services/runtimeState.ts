@@ -9,6 +9,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { RequestContext, requestContextService } from "../utils/index.js";
 import { getSemanticCacheService } from "./semanticCache.js";
 import { getWritePolicyStatus } from "./writePolicy.js";
+import { deniedFolders } from "./deniedFolders.js";
 import { attestVaultFilesystemTarget } from "./externalReferences/backendVaultAdapter.js";
 import { inspectAssetPolicy } from "./assets/assetPolicyDiscovery.js";
 import type { VaultCacheService } from "./obsidianRestAPI/vaultCache/index.js";
@@ -197,6 +198,7 @@ type PublicRuntimeStatus = {
   ok: boolean;
   transport: string;
   runtimeMode: string;
+  deniedFolders?: { protection: string; closedFolderCount: number };
   runtime: {
     packageVersion: string;
     nodeVersion: string;
@@ -491,6 +493,20 @@ function projectPublicSemanticCacheStatus(
 }
 
 /**
+ * These figures may count notes of a denied folder: rows cached before the
+ * setting, change events, or the index another plugin keeps of the whole vault.
+ */
+const VAULT_COUNTS = [
+  "dbSizeBytes", "dbFileCount", "dbTaskCacheFileCount", "dbSemanticVectorCount", "eventCache", "pendingCacheWrites",
+  "incrementalFailures", "lastRefreshFailedFiles", "manifest",
+];
+function withoutVaultCounts<T extends object>(status: T): T {
+  return deniedFolders().active
+    ? Object.fromEntries(Object.entries(status).filter(([key]) => !VAULT_COUNTS.includes(key))) as T
+    : status;
+}
+
+/**
  * Projects internal runtime diagnostics onto the stable public MCP contract.
  * Internal records intentionally retain local paths and detailed diagnostics;
  * this boundary must never return those values to a tool caller.
@@ -513,6 +529,7 @@ export function projectPublicRuntimeStatus(
     transport: allowedValue(value.transport, PUBLIC_TRANSPORTS) ?? "unknown",
     runtimeMode:
       allowedValue(value.runtimeMode, PUBLIC_RUNTIME_MODES) ?? "unknown",
+    ...(deniedFolders().active && { deniedFolders: deniedFolders().summary }),
     runtime: {
       packageVersion: publicVersion(runtime.packageVersion) ?? "unknown",
       nodeVersion: publicVersion(runtime.nodeVersion) ?? "unknown",
@@ -548,8 +565,8 @@ export function projectPublicRuntimeStatus(
         protectedFrontmatterKeyCount: config.mcpProtectedFrontmatterKeys.length,
       },
     },
-    sharedCache: projectPublicSharedCacheStatus(value.sharedCache),
-    semanticCache: projectPublicSemanticCacheStatus(value.semanticCache),
+    sharedCache: withoutVaultCounts(projectPublicSharedCacheStatus(value.sharedCache)),
+    semanticCache: withoutVaultCounts(projectPublicSemanticCacheStatus(value.semanticCache)),
     degradedMode: {
       readOnlyToolCount: readOnlyTools.length,
       writeToolsRequireApi: booleanOr(degradedMode.writeToolsRequireApi),
@@ -617,10 +634,10 @@ export function projectPublicRuntimeMaintenanceResult(
                 sharedCache.checkpoint === "truncate" ? "truncate" : undefined,
             },
           }
-        : { sharedCache: projectPublicSharedCacheStatus(sharedCache) }),
+        : { sharedCache: withoutVaultCounts(projectPublicSharedCacheStatus(sharedCache)) }),
     ...(value.semanticCache === undefined
       ? {}
-      : { semanticCache: projectPublicSemanticCacheStatus(semanticCache) }),
+      : { semanticCache: withoutVaultCounts(projectPublicSemanticCacheStatus(semanticCache)) }),
     ...(value.tasksCache === undefined
       ? {}
       : {

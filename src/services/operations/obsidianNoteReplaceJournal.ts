@@ -3,7 +3,9 @@ import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { deniedFolderRefusal, deniedFolders } from "../deniedFolders.js";
 import type { OperationProof } from "./contract.js";
+import { diskFullRefusal, isDiskFull } from "./diskFull.js";
 import type {
   ModifiedTimeSettlementEvidence,
   ModifiedTimeSettlementPolicy,
@@ -69,6 +71,9 @@ export type ObsidianNoteReplacePlan = {
   headlessMarkdown?: import("./headlessMarkdownPlanner.js").HeadlessMarkdownSeal;
   datePreparation?: import("./contract.js").OperationReceipt["datePreparation"];
   frontmatterFormat?: import("./contract.js").OperationReceipt["frontmatterFormat"];
+  frontmatterChanges?: import("./contract.js").OperationReceipt["frontmatterChanges"];
+  /** The header the active date plugin leaves when it writes this note again: Obsidian's own format of the sealed one. */
+  pluginFrontmatter?: string;
   idempotencyIdentity?: string;
   projection?: ObsidianNoteReplaceProjection;
   path: string;
@@ -105,6 +110,16 @@ export type ObsidianNoteReplacePlan = {
   headlessDates?: import("./headlessMarkdownPlanner.js").HeadlessAppliedDates;
 };
 
+/** The file of a plan, and the notes its sealed proof names: a move seals the notes it rewrites. */
+function isDeniedPlan(plan: ObsidianNoteReplacePlan): boolean {
+  if (!deniedFolders().active) return false;
+  const names = (value: unknown, key: string): boolean => typeof value === "string"
+    ? /^(?:path|.*Path|affectedPaths)$/u.test(key) && value !== "" && deniedFolders().denies(value)
+    : Array.isArray(value) ? value.some(item => names(item, key))
+      : !!value && typeof value === "object" && Object.entries(value).some(([name, item]) => names(item, name));
+  return names(plan.path, "path") || names(plan.projection, "projection");
+}
+
 export class ObsidianNoteReplaceConcurrencyError extends Error {
   constructor() {
     super("The note replacement state changed concurrently.");
@@ -129,6 +144,8 @@ export type ObsidianNoteReplaceJournalOptions = {
   sqliteBusyTimeoutMs?: number;
   startupRetryWindowMs?: number;
   startupRetryDelayMs?: number;
+  /** Told once an operation has settled, whichever caller settled it. Must not throw. */
+  onSettled?: (operationId: string, outcome: "committed" | "not_applied" | "uncertain") => void;
 };
 
 export type PendingOperationKind =
@@ -194,6 +211,7 @@ const STABLE_TERMINAL = new Set<ObsidianNoteReplaceStatus>([
 ]);
 
 const SQLITE_BUSY_TIMEOUT_MS = 5_000;
+const LEASE_RETRY_DELAY_MS = 100;
 const SQLITE_STARTUP_RETRY_WINDOW_MS = 15_000;
 const SQLITE_STARTUP_RETRY_DELAY_MS = 50;
 const MAX_PENDING_OPERATION_ROWS_LIMIT = 100;
@@ -210,6 +228,14 @@ function isTransientSqliteContention(error: unknown): boolean {
       `${sqliteError.code ?? ""} ${sqliteError.message}`,
     )
   );
+}
+
+/** Whether a request of this operation may already have reached the vault, as far as the journal knows. */
+function earlierEffect(plan: ObsidianNoteReplacePlan): boolean {
+  if (plan.status === "planned") return false;
+  // Published without Obsidian: its worker records no attempt here, and may have written.
+  if (plan.headlessMarkdown) return true;
+  return !plan.effectTracking || plan.effectTracking.untracked || plan.effectTracking.attempts.length > 0;
 }
 
 function waitSynchronously(milliseconds: number): void {
@@ -243,6 +269,42 @@ function sameRequestInput(
   );
 }
 
+/**
+ * Renew the execution lease for as long as the server runs. SQLite waits synchronously, so a journal held by another
+ * server would stop every request of this one: a renewal that finds it busy is tried again very soon instead, as often
+ * as SQLite would. `report` hears of a failure once, and of a busy journal once it has lasted the usual timeout.
+ */
+export function startExecutionLeaseHeartbeat(
+  journal: Pick<ObsidianNoteReplaceJournal, "renewExecutionLease" | "sqliteBusyTimeoutMs">,
+  intervalMs: number,
+  report: (error: unknown) => void,
+): () => void {
+  let timer: NodeJS.Timeout;
+  let busySince: number | undefined;
+  let reported = false;
+  const beat = () => {
+    let next = intervalMs;
+    try {
+      journal.renewExecutionLease({ wait: false });
+      busySince = undefined;
+      reported = false;
+    } catch (error) {
+      const busy = isTransientSqliteContention(error);
+      if (busy) {
+        busySince ??= performance.now();
+        next = Math.min(intervalMs, LEASE_RETRY_DELAY_MS);
+      }
+      if (!reported && (!busy || performance.now() - busySince! >= journal.sqliteBusyTimeoutMs)) {
+        reported = true;
+        report(error);
+      }
+    }
+    timer = setTimeout(beat, next).unref();
+  };
+  timer = setTimeout(beat, intervalMs).unref();
+  return () => clearTimeout(timer);
+}
+
 export class ObsidianNoteReplaceJournal {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
@@ -251,20 +313,24 @@ export class ObsidianNoteReplaceJournal {
   private readonly purgeIntervalMs: number;
   private readonly executionLeaseMs: number;
   private readonly executionSweepIntervalMs: number;
-  private readonly sqliteBusyTimeoutMs: number;
+  readonly sqliteBusyTimeoutMs: number;
   private readonly startupRetryWindowMs: number;
   private readonly startupRetryDelayMs: number;
+  private readonly onSettled: ObsidianNoteReplaceJournalOptions["onSettled"];
   private readonly executionOwner = { instanceId: randomUUID() };
   private nextPurgeAt = 0;
   private nextExecutionSweepAt = 0;
   private walCheckpointRequired = false;
   private closed = false;
+  /** Attempts a full disk stopped before any effect, when even that could not be recorded: operation id -> attempt id. */
+  private readonly stoppedByFullDisk = new Map<string, string>();
 
   constructor(
-    databasePath: string,
+    private readonly databasePath: string,
     options: ObsidianNoteReplaceJournalOptions = {},
   ) {
     this.now = options.now ?? Date.now;
+    this.onSettled = options.onSettled;
     this.terminalRetentionMs =
       options.terminalRetentionMs ?? 30 * 24 * 60 * 60 * 1000;
     this.plannedRetentionMs = options.plannedRetentionMs ?? 30 * 24 * 60 * 60 * 1000;
@@ -286,7 +352,8 @@ export class ObsidianNoteReplaceJournal {
       Math.floor(options.startupRetryDelayMs ?? SQLITE_STARTUP_RETRY_DELAY_MS),
     );
     mkdirSync(path.dirname(databasePath), { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(databasePath);
+    try { this.db = new DatabaseSync(databasePath); }
+    catch (error) { throw isDiskFull(error, databasePath) ? diskFullRefusal(false) : error; }
     try {
       // This policy must exist before WAL negotiation, schema creation, lease
       // writes, or any other statement that can encounter another MCP process.
@@ -294,7 +361,7 @@ export class ObsidianNoteReplaceJournal {
       this.initializeWithContentionRetry();
     } catch (error) {
       this.db.close();
-      throw error;
+      throw isDiskFull(error, databasePath) ? diskFullRefusal(false) : error;
     }
     for (const privatePath of [
       databasePath,
@@ -384,8 +451,18 @@ export class ObsidianNoteReplaceJournal {
     this.db.close();
   }
 
-  renewExecutionLease(): void {
+  /** With `wait: false`, a journal held by another process fails at once instead of stopping this one for the busy timeout. */
+  renewExecutionLease({ wait = true }: { wait?: boolean } = {}): void {
     if (this.closed) return;
+    if (!wait) {
+      this.db.exec("PRAGMA busy_timeout=0");
+      try {
+        this.renewExecutionLease();
+      } finally {
+        this.db.exec(`PRAGMA busy_timeout=${this.sqliteBusyTimeoutMs}`);
+      }
+      return;
+    }
     const now = this.now();
     const heartbeatAt = new Date(now).toISOString();
     const expiresAt = new Date(now + this.executionLeaseMs).toISOString();
@@ -407,11 +484,42 @@ export class ObsidianNoteReplaceJournal {
     return !!this.db.prepare("SELECT 1 FROM obsidian_date_preparation_fences WHERE target_digest = ?").get(targetDigest);
   }
 
+  /** Every durable step of a governed write goes through here: a full disk is named, with what is known of the vault. */
+  private recording<T>(mayHaveWritten: boolean, work: () => T, executing?: ObsidianNoteReplacePlan): T {
+    try { return work(); }
+    catch (error) {
+      if (!isDiskFull(error, this.databasePath)) throw error;
+      // This attempt ends here without its request: a dispatch needs its own record first.
+      if (!mayHaveWritten && executing?.status === "applying") this.stoppedByFullDisk.set(executing.operationId, executing.executionOwner!.attemptId);
+      throw diskFullRefusal(mayHaveWritten);
+    }
+  }
+
+  /** Records what the full disk prevented. Otherwise the operation stays "applying" as long as this server lives. */
+  private settleStopped(operationId: string): void {
+    const attemptId = this.stoppedByFullDisk.get(operationId);
+    if (attemptId === undefined) return;
+    this.stoppedByFullDisk.delete(operationId);
+    const plan = this.get(operationId);
+    if (plan?.status !== "applying" || plan.executionOwner?.attemptId !== attemptId || earlierEffect(plan)) return;
+    try { this.transition(operationId, ["applying"], "rejected", "disk_full", attemptId); }
+    catch (error) {
+      // Still full: remembered again by the failed record. Changed meanwhile: the journal already says more.
+      if (!(error instanceof ObsidianNoteReplaceConcurrencyError) && !(error instanceof McpError && error.details?.reasonCode === "disk_full")) throw error;
+    }
+  }
+
+  /** Upkeep waits for a later call when the disk is full: it must not hide what the journal already says. */
+  private upkeep(work: () => void): void {
+    try { work(); }
+    catch (error) { if (!isDiskFull(error, this.databasePath)) throw error; }
+  }
+
   /** The attempt id doubles as the Bridge effect-fence token when an epoch is known. */
   acquireDatePreparationFence(targetDigest: string, fenceEpoch?: string): string | undefined {
     const attempt = randomUUID();
-    const result = this.db.prepare("INSERT OR IGNORE INTO obsidian_date_preparation_fences (target_digest, attempt_id, created_at, fence_epoch) VALUES (?, ?, ?, ?)")
-      .run(targetDigest, attempt, new Date(this.now()).toISOString(), fenceEpoch ?? null);
+    const result = this.recording(false, () => this.db.prepare("INSERT OR IGNORE INTO obsidian_date_preparation_fences (target_digest, attempt_id, created_at, fence_epoch) VALUES (?, ?, ?, ?)")
+      .run(targetDigest, attempt, new Date(this.now()).toISOString(), fenceEpoch ?? null));
     return Number(result.changes) === 1 ? attempt : undefined;
   }
 
@@ -443,7 +551,8 @@ export class ObsidianNoteReplaceJournal {
       this.db.exec("COMMIT");
       return true;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      // A full disk may already have ended the transaction: keep the first error.
+      try { this.db.exec("ROLLBACK"); } catch { /* Already ended. */ }
       throw error;
     }
   }
@@ -491,7 +600,7 @@ export class ObsidianNoteReplaceJournal {
     const insertValues = maximumActiveProjectionRows === undefined
       ? "VALUES (?, ?, ?, ?, ?, ?)"
       : "SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM obsidian_note_replace_plans WHERE status IN ('planned','applying','outcome_unknown') AND json_extract(payload_json, '$.projection.kind') = ?) < ?";
-    const inserted = this.db
+    const inserted = this.recording(false, () => this.db
       .prepare(
         `INSERT INTO obsidian_note_replace_plans
          (operation_id, idempotency_key, status, payload_json, created_at, updated_at)
@@ -506,7 +615,7 @@ export class ObsidianNoteReplaceJournal {
         plan.createdAt,
         plan.updatedAt,
         ...(maximumActiveProjectionRows === undefined ? [] : [input.projection!.kind, maximumActiveProjectionRows]),
-      );
+      ));
     if (inserted.changes === 1) return plan;
 
     // Another process won the same-key race after our optimistic lookup.
@@ -529,7 +638,22 @@ export class ObsidianNoteReplaceJournal {
     return winner;
   }
 
+  /** A plan sealed before its folder was denied is neither shown nor applied: no lifecycle step can load it. */
+  private openPlan(row: { payload_json: string } | undefined): ObsidianNoteReplacePlan | undefined {
+    if (!row) return undefined;
+    const plan = JSON.parse(row.payload_json) as ObsidianNoteReplacePlan;
+    if (isDeniedPlan(plan)) throw deniedFolderRefusal();
+    return plan;
+  }
+
+  private isDeniedOperation(operationId: string): boolean {
+    const row = this.db.prepare("SELECT payload_json FROM obsidian_note_replace_plans WHERE operation_id = ?")
+      .get(operationId) as { payload_json: string } | undefined;
+    return row !== undefined && isDeniedPlan(JSON.parse(row.payload_json) as ObsidianNoteReplacePlan);
+  }
+
   get(operationId: string): ObsidianNoteReplacePlan | undefined {
+    this.settleStopped(operationId);
     this.maybeMarkInterruptedPlans();
     this.maybePurgeTerminalPlans();
     const row = this.db
@@ -537,9 +661,7 @@ export class ObsidianNoteReplaceJournal {
         "SELECT payload_json FROM obsidian_note_replace_plans WHERE operation_id = ?",
       )
       .get(operationId) as { payload_json: string } | undefined;
-    return row
-      ? (JSON.parse(row.payload_json) as ObsidianNoteReplacePlan)
-      : undefined;
+    return this.openPlan(row);
   }
 
   getByIdempotencyKey(key: string): ObsidianNoteReplacePlan | undefined {
@@ -550,9 +672,7 @@ export class ObsidianNoteReplaceJournal {
         "SELECT payload_json FROM obsidian_note_replace_plans WHERE idempotency_key = ?",
       )
       .get(key) as { payload_json: string } | undefined;
-    return row
-      ? (JSON.parse(row.payload_json) as ObsidianNoteReplacePlan)
-      : undefined;
+    return this.openPlan(row);
   }
 
   /**
@@ -561,6 +681,24 @@ export class ObsidianNoteReplaceJournal {
    * interrupted work, purge retention, or checkpoint the journal.
    */
   listPendingOperationRows(
+    input: PendingOperationRowsInput,
+  ): PendingOperationRowsPage {
+    if (!deniedFolders().active) return this.readPendingOperationRows(input);
+    // Read on past the plans of denied folders, so that no short page tells they exist.
+    const rows: PendingOperationRow[] = [];
+    let after = input.after;
+    for (;;) {
+      const page = this.readPendingOperationRows({ ...input, after });
+      rows.push(...page.rows.filter(row => !this.isDeniedOperation(row.operationId)));
+      if (!page.hasMore || rows.length > input.limit) {
+        return { rows: rows.slice(0, input.limit), hasMore: rows.length > input.limit };
+      }
+      const last = page.rows.at(-1)!;
+      after = { updatedAt: last.updatedAt, operationKind: last.operationKind, operationId: last.operationId };
+    }
+  }
+
+  private readPendingOperationRows(
     input: PendingOperationRowsInput,
   ): PendingOperationRowsPage {
     this.assertOpen();
@@ -667,7 +805,8 @@ export class ObsidianNoteReplaceJournal {
         operationId: row.operation_id,
         status: row.status as UnsettledOperation["status"],
         updatedAt: row.updated_at,
-      }));
+      }))
+      .filter((row) => !deniedFolders().active || !this.isDeniedOperation(row.operationId));
   }
 
   transition(
@@ -720,7 +859,7 @@ export class ObsidianNoteReplaceJournal {
       updatedAt: new Date(this.now()).toISOString(),
     };
     const placeholders = expected.map(() => "?").join(", ");
-    const result = this.db
+    const result = this.recording(true, () => this.db
       .prepare(
         `UPDATE obsidian_note_replace_plans
          SET payload_json = ?, updated_at = ?
@@ -733,7 +872,7 @@ export class ObsidianNoteReplaceJournal {
         operationId,
         ...expected,
         JSON.stringify(current),
-      );
+      ));
     if (Number(result.changes) !== 1) {
       throw new ObsidianNoteReplaceConcurrencyError();
     }
@@ -759,7 +898,7 @@ export class ObsidianNoteReplaceJournal {
       settlementDeferred: deferred,
       updatedAt: new Date(this.now()).toISOString(),
     };
-    const result = this.db
+    const result = this.recording(true, () => this.db
       .prepare(
         `UPDATE obsidian_note_replace_plans SET payload_json = ?, updated_at = ?
        WHERE operation_id = ? AND status = 'applying' AND payload_json = ?`,
@@ -769,7 +908,7 @@ export class ObsidianNoteReplaceJournal {
         updated.updatedAt,
         operationId,
         JSON.stringify(current),
-      );
+      ));
     if (Number(result.changes) !== 1)
       throw new ObsidianNoteReplaceConcurrencyError();
     return updated;
@@ -874,7 +1013,7 @@ export class ObsidianNoteReplaceJournal {
       },
       updatedAt: new Date(this.now()).toISOString(),
     };
-    const result = this.db
+    const result = this.recording(earlierEffect(current), () => this.db
       .prepare(
         `UPDATE obsidian_note_replace_plans SET payload_json = ?, updated_at = ?
          WHERE operation_id = ? AND status = 'applying' AND payload_json = ?`,
@@ -884,7 +1023,7 @@ export class ObsidianNoteReplaceJournal {
         updated.updatedAt,
         operationId,
         JSON.stringify(current),
-      );
+      ), current);
     if (Number(result.changes) !== 1) {
       throw new ObsidianNoteReplaceConcurrencyError();
     }
@@ -913,7 +1052,7 @@ export class ObsidianNoteReplaceJournal {
       nextContent: "",
       administrativeClosure: evidence,
     };
-    const result = this.db
+    const result = this.recording(true, () => this.db
       .prepare(
         `UPDATE obsidian_note_replace_plans
          SET status = 'reviewed_unverified', payload_json = ?, updated_at = ?
@@ -924,7 +1063,7 @@ export class ObsidianNoteReplaceJournal {
         updated.updatedAt,
         observed.operationId,
         JSON.stringify(observed),
-      );
+      ));
     if (Number(result.changes) !== 1) {
       throw new ObsidianNoteReplaceConcurrencyError();
     }
@@ -1007,7 +1146,7 @@ export class ObsidianNoteReplaceJournal {
       ...(failure ? { failure } : { failure: undefined }),
     };
     const placeholders = expected.map(() => "?").join(", ");
-    const result = this.db
+    const result = this.recording(earlierEffect(current), () => this.db
       .prepare(
         `UPDATE obsidian_note_replace_plans
          SET status = ?, payload_json = ?, updated_at = ?
@@ -1021,7 +1160,7 @@ export class ObsidianNoteReplaceJournal {
         operationId,
         ...expected,
         JSON.stringify(current),
-      );
+      ), current);
     if (Number(result.changes) !== 1) {
       throw new ObsidianNoteReplaceConcurrencyError();
     }
@@ -1029,6 +1168,9 @@ export class ObsidianNoteReplaceJournal {
       this.walCheckpointRequired = true;
       this.checkpointSensitiveFrames();
     }
+    if (next === "committed") this.onSettled?.(operationId, "committed");
+    else if (next === "outcome_unknown") this.onSettled?.(operationId, "uncertain");
+    else if (STABLE_TERMINAL.has(next)) this.onSettled?.(operationId, "not_applied");
     return updated;
   }
 
@@ -1039,6 +1181,10 @@ export class ObsidianNoteReplaceJournal {
   }
 
   private maybePurgeTerminalPlans(): void {
+    this.upkeep(() => this.purgeTerminalPlans());
+  }
+
+  private purgeTerminalPlans(): void {
     if (this.walCheckpointRequired) this.checkpointSensitiveFrames();
     const now = this.now();
     if (now < this.nextPurgeAt) return;
@@ -1105,7 +1251,8 @@ export class ObsidianNoteReplaceJournal {
       }
       this.db.exec("COMMIT");
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      // A full disk may already have ended the transaction: keep the first error.
+      try { this.db.exec("ROLLBACK"); } catch { /* Already ended. */ }
       throw error;
     }
   }
@@ -1113,7 +1260,7 @@ export class ObsidianNoteReplaceJournal {
   private maybeMarkInterruptedPlans(): void {
     const now = this.now();
     if (now < this.nextExecutionSweepAt) return;
-    this.markInterruptedPlans();
+    this.upkeep(() => this.markInterruptedPlans());
     this.nextExecutionSweepAt = now + this.executionSweepIntervalMs;
   }
 
@@ -1157,7 +1304,8 @@ export class ObsidianNoteReplaceJournal {
       }
       this.db.exec("COMMIT");
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      // A full disk may already have ended the transaction: keep the first error.
+      try { this.db.exec("ROLLBACK"); } catch { /* Already ended. */ }
       throw error;
     }
   }
@@ -1214,9 +1362,11 @@ export class ObsidianNoteReplaceJournal {
   }
 
   private checkpointSensitiveFrames(): void {
-    const result = this.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as {
-      busy?: number;
-    };
-    this.walCheckpointRequired = Number(result.busy ?? 0) !== 0;
+    this.upkeep(() => {
+      const result = this.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as {
+        busy?: number;
+      };
+      this.walCheckpointRequired = Number(result.busy ?? 0) !== 0;
+    });
   }
 }

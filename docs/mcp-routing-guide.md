@@ -28,7 +28,8 @@ explicit complete/admin surface. See [Tool Surface Profiles](tool-surface-profil
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------- |
 | Read, list, search, semantic search                                          | `standard` profile                                            | Small general-purpose surface with canonical search/write routing.      |
 | Operon or Markdown Tasks workflows                                           | `tasks` profile                                               | Complete Operon contract plus Tasks-compatible Markdown tools.          |
-| Bases, tags or Canvas authoring                                              | `authoring` profile                                           | Adds the authoring-specific surfaces without the full admin set.        |
+| Filters, sorts, columns or views of an existing Base | `standard` profile | The governed `bases_config_patch_*` family is in the default profile. |
+| New Bases, Base rows, tags or Canvas authoring                               | `authoring` profile                                           | Adds the authoring-specific surfaces without the full admin set.        |
 | Read an explicitly configured document outside the vault                     | `full` + Optimike MCP external-root tools                     | External roots are specialized and default-deny.                        |
 | Diagnose a planned external-file move without silently breaking ÉLYSIA links | `full` over local stdio                                       | Inventory, durable plan and redacted receipt; mutation is disabled.     |
 | Full Obsidian behavior, commands, active file, plugin-backed Bases           | Optimike MCP in `live` or `hybrid` with Obsidian Desktop open | This is the only mode with Desktop/plugin-backed semantics.             |
@@ -52,8 +53,29 @@ returns `TIMEOUT`. If every candidate is unreadable, it returns
 A completed search with no matches still succeeds. If `coverage.partial`
 is true, an empty page cannot establish that the vault contains no matches.
 
-Live search scans at most 1,000 in-scope candidates. Shared-cache search
-scans within the time budget and keeps at most 1,000 matching notes.
+In a regex, `^` and `$` match at the start and end of each line, in live,
+shared-cache and headless searches alike. To match only the start or the end
+of the note, write `(?<![\s\S])` or `(?![\s\S])`.
+
+Live search reads the notes from the vault folder when the server runs on the
+same machine as Obsidian, `OBSIDIAN_VAULT` points to the open vault, and the
+Atomic Write Bridge is enabled. The bridge then proves that this folder is the
+open vault. The search reads every note in scope on each call, without an
+index, so it returns the text currently on disk. In every other case, including
+a vault that contains symbolic links, or whose own path goes through a link or
+a Windows short name (`DOCUME~1`), the search goes through Obsidian.
+Either way, text typed in Obsidian is found once Obsidian has saved the note,
+which it does a few seconds later.
+
+When live search reads the vault folder, it checks every Markdown note in
+scope, without a limit on their number. After 20 seconds, or when the snippets
+of the requested page would take too much memory, it stops and returns what it
+found as partial results. The server reads the folder for two searches at a
+time; the others wait for their turn.
+
+When live search goes through Obsidian, it scans at most 1,000 in-scope
+candidates. Shared-cache search scans within the time budget and keeps at most
+1,000 matching notes.
 An empty or failed cache can start a shared refresh within the request.
 The refresh can finish after the request deadline.
 
@@ -87,6 +109,7 @@ this precedence:
 | Semantic similarity                               | `smart_semantic_search`                                                   | This is the only semantic-search name taught to new agents and exposed by modern profiles.                             |
 | Operon-managed task reads                         | `operon_list_tasks`, `operon_query_tasks`                                 | `list_all_tasks` and `query_tasks` inspect Obsidian Tasks-compatible Markdown.                                         |
 | Complete replacement of an existing Markdown note | `obsidian_read_note`, then `obsidian_note_replace_plan` with the read's `sha256` as `expectedBeforeSha256`, then its matching apply/status/recover tools | `obsidian_update_note` overwrite has no durable receipt or exact-plan recovery. |
+| Tick or untick an ordinary checkbox | `obsidian_text_patch_plan` with `complete_task` | An Operon task goes through `operon_transition_task`. |
 | Append, prepend, or literal body replacement      | `obsidian_text_patch_plan` then its matching lifecycle                    | Direct update/search-replace remains a compatibility or create fallback without a durable receipt.                     |
 | Top-level frontmatter set/delete                  | `obsidian_frontmatter_patch_plan` then its matching lifecycle             | `obsidian_manage_frontmatter` remains useful for reads, compatibility, or when the governed live projection is absent. |
 | Named Base formula set/delete                     | `bases_formula_patch_plan` then its matching lifecycle                    | `bases_upsert_config` is a default-off whole-config compatibility path.                                                |

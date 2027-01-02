@@ -1,3 +1,4 @@
+import { isReadOnlyFile, READ_ONLY_FILE, READ_ONLY_FILE_MESSAGE } from "../readOnlyFiles.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { confirmTrialPublication, abandonTrialPublication } from "./publicationJournalTrial.js";
@@ -72,7 +73,7 @@ export async function applyHeadlessNoteCreate(journal: ObsidianNoteReplaceJourna
   if (plan.status !== "planned") return reconcileHeadlessNoteCreate(journal, planner, plan);
   const admitted = await planner.creationCommand(plan);
   if ("refusal" in admitted) {
-    const reason = "headless_markdown_seal_" + admitted.refusal;
+    const reason = admitted.refusal === READ_ONLY_FILE ? READ_ONLY_FILE : "headless_markdown_seal_" + admitted.refusal;
     return move(journal, plan, CONFLICTS.has(reason) ? "conflict" : "rejected", reason);
   }
   // The plan stays as sealed: the worker dates it under the vault lock, then has the save journal keep those bytes.
@@ -125,6 +126,7 @@ export async function reconcileHeadlessNoteCreate(journal: ObsidianNoteReplaceJo
 }
 
 const MESSAGES: Record<string, string> = {
+  [READ_ONLY_FILE]: READ_ONLY_FILE_MESSAGE,
   [SYNC_RUNNING_RETRY]: "Sync was running, so the note was not created. The plan stays valid: send the same apply again in a moment.",
   [DATED_ATTEMPT_STOPPED]: "The creation stopped after its dates were set and before any link (for example Sync started), so the note was not created. A plan is dated once: plan the creation again.",
   publication_private_cleanup_pending: "The note may exist, but the private staging file could not be removed yet (access denied or busy). Request status again.",
@@ -152,8 +154,12 @@ const MESSAGES: Record<string, string> = {
 const NOT_PUBLISHED = "The server did not publish this creation: it made no link, and the private staging file it wrote, if any, has no name left (kernel link count 0 after its removal). This covers that file only, not other changes in the vault.";
 
 /** Public refusal of a headless creation receipt, if any. */
-export function headlessNoteCreateRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure">) {
-  if (!plan.headlessMarkdown || !plan.failure) return undefined;
+export function headlessNoteCreateRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure" | "path">) {
+  if (!plan.headlessMarkdown) return undefined;
+  if (plan.status === "planned" && isReadOnlyFile(plan.path)) {
+    return { reasonCode: READ_ONLY_FILE, message: READ_ONLY_FILE_MESSAGE, mutationMayHaveApplied: false, retryable: false };
+  }
+  if (!plan.failure) return undefined;
   // A plan interrupted by a restart carries a sentence, not a reason code.
   const failure = /^[a-z][a-z0-9_]{0,95}$/u.test(plan.failure) ? plan.failure : "publication_unverified";
   if (plan.status === "planned") {
