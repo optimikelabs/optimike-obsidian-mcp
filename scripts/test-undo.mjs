@@ -1853,6 +1853,20 @@ sections["closed-short"] = async () => {
   await t.end();
 };
 
+// Too many files cite the note: with a closed one among them, the answer is the same as for one closed note, whatever the total.
+sections["closed-count"] = async () => {
+  const t = await closedSetup("closed-count"), plan = (family, args) => t.server.call(`${family}_plan`, { ...args, idempotencyKey: randomUUID() });
+  await t.close();
+  for (const [open, closed, expected] of [[150, 40, "denied_folder"], [150, 60, "denied_folder"], [200, 1, "denied_folder"], [201, 0, "move_neighborhood_limit"], [1001, 0, "denied_folder"]]) {
+    t.reset({ "Notes/A.md": "a\n", ...Object.fromEntries([...Array(open).keys()].map((i) => [`Notes/N${i}.md`, "[[A]]\n"])),
+      ...Object.fromEntries([...Array(closed).keys()].map((i) => [`Privé/P${i}.md`, "[[A]]\n"])) }, ["Notes", "Privé"]);
+    const view = await plan("obsidian_note_move", { sourcePath: "Notes/A.md", destinationPath: "Notes/B.md" });
+    assert.equal(view.error?.details?.reasonCode, expected, `${open} and ${closed}: ${JSON.stringify(view)}`);
+    t.silent(view, `${open} and ${closed}`);
+  }
+  await t.end();
+};
+
 // A closed note waits for a name: one move leaves it alone, a batch that gives the name twice would have it rewritten.
 sections["closed-waiting"] = async () => {
   const t = await closedSetup("closed-waiting"), notes = { "Notes/A.md": "a\n", "Notes/B.md": "b\n", "Privé/Journal.md": "intime [[N]]\n" };

@@ -119,6 +119,14 @@ async function noteLinks(request: AxiosRequestConfig, send: Send): Promise<NoteL
   };
 }
 
+const TOO_MANY = new Set(["move_neighborhood_limit", "move_reference_limit", "move_snapshot_byte_limit", "delete_backlink_limit"]);
+/** More links than one answer holds, or no answer: nothing proves that none is closed. */
+async function refuseIfLinkedWithClosed(path: unknown, send: Send): Promise<void> {
+  const links = await send<NoteLinksResponse>({ method: "POST", url: `${ATOMIC}/notes/links`, data: { contractVersion: 1, path, limit: LINKS_LIMIT } }).catch(() => undefined);
+  if (!links || links.coverage.backlinks.truncated || links.coverage.outgoing.truncated || links.backlinks.some(({ sourcePath }) => !visible(sourcePath)) ||
+    links.outgoing.some(({ resolution }) => resolution.status === "resolved" && !visible(resolution.targetPath))) refuse();
+}
+
 /**
  * Obsidian would rewrite a closed note, or say that one links here. Refuse the
  * move or the deletion instead of describing it.
@@ -139,6 +147,9 @@ async function neighbourhood<T>(request: AxiosRequestConfig, send: Send): Promis
   } catch (error) {
     // The file in the way of a move is named by the bridge in its refusal.
     if (error instanceof McpError && typeof error.details?.blockingPath === "string" && !visible(error.details.blockingPath)) refuse();
+    // Too many files: a closed one may be among those counted, and the number would tell it. The same refusal then, whatever the total.
+    if (error instanceof McpError && TOO_MANY.has(String(error.details?.reasonCode)))
+      for (const path of new Set([body.sourcePath ?? body.path, error.details?.blockingPath ?? body.sourcePath ?? body.path])) await refuseIfLinkedWithClosed(path, send);
     if (!(error instanceof McpError) || error.details?.reasonCode !== "note_has_backlinks") throw error;
     const links = await noteLinks({
       method: "POST", url: `${ATOMIC}/notes/links`, data: { contractVersion: 1, path: body.path, limit: LINKS_LIMIT },

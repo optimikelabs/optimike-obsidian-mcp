@@ -216,7 +216,9 @@ export class UndoVault {
     }
     if (route === "/notes/links") {
       const all = this.links(body.path), part = (items) => ({ available: true, total: items.length, returned: Math.min(items.length, body.limit), truncated: items.length > body.limit });
-      return { outgoing: [], unresolved: [], backlinks: [], coverage: { outgoing: part(all), unresolved: part(this.semantic(body.path).unresolved), backlinks: part(this.backlinks(body.path)) } };
+      const first = (items) => items.slice(0, body.limit);
+      return { outgoing: first(all).map(({ target, subpath, to }) => ({ linkPath: target, subpath, resolution: to ? { status: "resolved", targetPath: to } : { status: "unresolved" } })),
+        unresolved: first(this.semantic(body.path).unresolved), backlinks: first(this.backlinks(body.path)), coverage: { outgoing: part(all), unresolved: part(this.semantic(body.path).unresolved), backlinks: part(this.backlinks(body.path)) } };
     }
     if (route === "/canvas/read") {
       const canvas = this.canvases.get(body.path);
