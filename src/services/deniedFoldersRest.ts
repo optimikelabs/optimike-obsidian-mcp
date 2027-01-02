@@ -3,6 +3,7 @@ import { parse as parseYaml } from "yaml";
 import { deniedFolderRefusal, deniedFolders } from "./deniedFolders.js";
 import { isHiddenVaultPath } from "./hiddenVaultPath.js";
 import { isShortSeal, type NativeMovePreflightAnswer, type WaitingLink } from "./nativeNoteMoveContract.js";
+import { linkPath, linkTargets } from "./operations/linkForms.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type {
   BaseConfigResponse, BaseSchemaResponse, BasesListResponse,
@@ -120,10 +121,23 @@ async function noteLinks(request: AxiosRequestConfig, send: Send): Promise<NoteL
 }
 
 const TOO_MANY = new Set(["move_neighborhood_limit", "move_reference_limit", "move_snapshot_byte_limit", "delete_backlink_limit"]);
+/** An index with more links than one answer holds: its text says them all, and Obsidian where each leads. */
+async function mayCiteClosed(path: unknown, send: Send): Promise<boolean> {
+  try {
+    const { content } = await send<{ content: string }>({ method: "POST", url: `${ATOMIC}/notes/read`, data: { contractVersion: 1, path } });
+    const links = [...new Set(linkTargets(content).map(linkPath))].filter(Boolean);
+    for (let at = 0; at < links.length; at += 200) {
+      const asked = links.slice(at, at + 200);
+      const { targets } = await send<{ targets: unknown[] }>({ method: "POST", url: `${ATOMIC}/notes/links/resolve`, data: { contractVersion: 1, path, links: asked } });
+      if (targets.length !== asked.length || targets.some((target) => target !== null && !(typeof target === "string" && visible(target)))) return true;
+    }
+    return false;
+  } catch { return true; }
+}
 /** More links than one answer holds, or no answer: nothing proves that none is closed. */
 async function refuseIfLinkedWithClosed(path: unknown, send: Send): Promise<void> {
   const links = await send<NoteLinksResponse>({ method: "POST", url: `${ATOMIC}/notes/links`, data: { contractVersion: 1, path, limit: LINKS_LIMIT } }).catch(() => undefined);
-  if (!links || links.coverage.backlinks.truncated || links.coverage.outgoing.truncated || links.backlinks.some(({ sourcePath }) => !visible(sourcePath)) ||
+  if (!links || links.coverage.backlinks.truncated || (links.coverage.outgoing.truncated && await mayCiteClosed(path, send)) || links.backlinks.some(({ sourcePath }) => !visible(sourcePath)) ||
     links.outgoing.some(({ resolution }) => resolution.status === "resolved" && !visible(resolution.targetPath))) refuse();
 }
 
