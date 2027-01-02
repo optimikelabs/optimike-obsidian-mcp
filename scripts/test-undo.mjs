@@ -1040,7 +1040,7 @@ sections["move-halfway-redo"] = async () => {
     const after = t.vault.bytes(), back = await t.undo(plan.planRef);
     assert.deepEqual([t.vault.bytes(), back.linksRepairedOnly], [before, []], `group ${group}`);
     const again = await t.undo(back.planRef);
-    assert.deepEqual([again.state, again.linksRepairedOnly], ["done", []], `group ${group}: ${JSON.stringify(again).slice(0, 500)}`);
+    assert.deepEqual([again.state, again.linksRepairedOnly, again.changedSince, again.emptyNotesFilled], ["done", [], undefined, group ? undefined : ["N5.md"]], `group ${group}: ${JSON.stringify(again).slice(0, 500)}`);
     assert.deepEqual(t.vault.bytes(), group ? after : { ...after, "N5.md": "5 [[Autre]]\n" });
     await t.undo(again.planRef);
     assert.deepEqual(t.vault.bytes(), before, `group ${group}: taken back once more`);
@@ -1227,6 +1227,15 @@ sections["shared-name"] = async () => {
     }
     await exact(plan.planRef, before, undefined, `cut, then undone ${group}`);
   }
+  // Left with a wrong link by the stop, then written in: the text stays, and its link is to check, never called repaired.
+  t.reset(both, ["D", "E"]);
+  const key = randomUUID(), { planRef: batch } = await t.server.call("obsidian_note_move_plan", { moves: [to, { sourcePath: "B.md", destinationPath: "D/B2.md" }], idempotencyKey: key });
+  cutRename(t.vault, ["N1.md", "N2.md"], [], () => { t.vault.closed = true; });
+  await t.server.call("obsidian_note_move_apply", { planRef: batch, idempotencyKey: key }); t.vault.closed = false;
+  assert.equal((await t.server.call("obsidian_note_move_apply", { planRef: batch, idempotencyKey: key })).state, "done");
+  t.vault.notes.set("N1.md", `${t.vault.notes.get("N1.md")}phrase\n`);
+  const checked = await t.undo(batch);
+  assert.deepEqual([checked.linksNotRepaired, checked.linksRepairedOnly, t.vault.notes.get("N1.md"), t.vault.notes.get("N2.md")], [["N1.md"], [], "1 [[Hub]] et [[Hub]]\nphrase\n", both["N2.md"]], JSON.stringify(checked));
   // Someone pointed one of two links to the other note of the same name after the move, and changed nothing else: their choice stays, and the note is named.
   for (const group of [false, true]) {
     const mine = { "C1.md": "voir [[Hub]] et [[Hub|lui]]\n", "C2.md": "voir [[Hub]] et [[Hub|lui]]\n" };
@@ -1290,6 +1299,15 @@ sections["touched-after-cut"] = async () => {
     assert.equal((await finish(plan)).state, "done");
     assert.deepEqual(t.vault.bytes(), before);
   }
+  // Written in after the stop, then a second stop just after our own write: the receipt says that it was written, and the note is named all the same.
+  t.reset({ "Hub.md": "hub\n", ...citing(4) }, ["D"]);
+  const twice = await t.plan((await t.server.write("obsidian_note_move", MOVED)).planRef), closed = () => { t.vault.closed = true; };
+  cutRename(t.vault, ["N2.md"], [], () => { t.vault.notes.set("N2.md", "2 [[D/Autre]]\r\nphrase\n"); closed(); });
+  await t.apply(twice); t.vault.closed = false;
+  lose("/notes/cas", 1, true, closed);
+  await t.apply(twice); t.vault.closed = false;
+  const named = await finish(twice);
+  assert.deepEqual([named.state, t.vault.notes.get("N2.md"), [...named.linksRepairedOnly, ...named.changedSince ?? []]], ["done", "2 [[Hub]]\r\nphrase\n", ["N2.md"]], JSON.stringify(named));
   // The first try of a batch had begun to repair links when the note was taken away, then put back: the undo knows the texts from before that try.
   for (const closes of [false, true]) {
     t.reset({ "Hub.md": "hub\n", "Base.md": "[[Hub]]\n", ...citing(6) }, ["D"]);

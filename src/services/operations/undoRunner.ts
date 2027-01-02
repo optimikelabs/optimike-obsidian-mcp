@@ -6,7 +6,7 @@ import { runTrace } from "./changeTrace.js";
 import { operationDigest } from "./contract.js";
 import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
 import { diskFullRefusal } from "./diskFull.js";
-import { asksFor, headerLinks, linkPath, linkSpellingPairs, linkTargets, maskedLinksSha256, respellLinks, spellsPath, stillSays } from "./linkForms.js";
+import { asksFor, headerLinks, lineLinkPairs, linkPath, linkSpellingPairs, linkTargets, maskedLinksSha256, respellLinks, spellsPath, stillSays } from "./linkForms.js";
 import {
   RUN_PREFIXES, UNDO_CONTRACT_VERSION, type RunKind, type RunState, type RunView, type Step, type StepRunner, type StepState,
 } from "./undoContract.js";
@@ -46,6 +46,8 @@ type StepRecord = {
   interrupted?: boolean;
   /** An earlier attempt of this step may have given the text back before its answer was lost: what the note says now may come after it. */
   landed?: boolean;
+  /** An earlier call ended without knowing what this step did: its own account of it is not trusted. */
+  stopped?: boolean;
   /** Moves only: earlier attempts that may have begun to repair links before the note was found at its old path again. */
   earlier?: string[];
   /** Texts only: someone changed, renamed or deleted the note meanwhile. It is left as it is. */
@@ -146,7 +148,7 @@ export class UndoRunner implements StepRunner {
     const changed = steps.filter((record) => record.state === "done" && record.changed && !record.empty).map(({ step }) => (step as { path: string }).path);
     // Under the name the note has once the moves that followed are made.
     const nowAt = (path: string, index: number) => steps.slice(index + 1).reduce((at, { step, state: done }) => step.type === "move" && done === "done" && step.from === at ? step.to : at, path);
-    const filled = [...new Set(steps.flatMap((record) => record.step.type === "move" || record.state === "done" ? record.filled ?? [] : []))], unrepaired = [...new Set(steps.flatMap((record, index) => (record.unrepaired ?? []).map((path) => nowAt(path, index))))].filter((path) => texts.get(path) !== true);
+    const filled = [...new Set(steps.flatMap((record) => record.step.type === "move" || record.state === "done" ? record.filled ?? [] : []))], unrepaired = [...new Set(steps.flatMap((record, index) => (record.step.type === "move" || record.state === "done" ? record.unrepaired ?? [] : []).map((path) => nowAt(path, index))))].filter((path) => texts.get(path) !== true);
     const empty = [...new Set(steps.flatMap((record, index) => (record.empty ?? []).map((path) => nowAt(path, index))))].filter((path) => texts.get(path) !== true);
     const guidance = [...(missing ? [permissionMessage(missing, true)] : unannounced ? [unannouncedGuidance(steps.some((record) => record.state === "done"))]
       : changedNote ? [noteChangedGuidance(steps.some((record) => record.state === "done"))] : away ? [stopped.step.type === "move" ? MOVED_AWAY : stopped.step.type === "trash" ? GONE : GIVEN_THEN_GONE] : []), ...(changed.length ? [CHANGED] : []), ...(filled.length ? [FILLED] : []), ...(empty.length ? [LEFT_EMPTY] : []), ...(unrepaired.length ? [LEFT_BEHIND] : []), ...(run.kind === "moves" && (unrepaired.length || empty.length) ? [UNDO_GIVES_BACK] : [])];
@@ -156,7 +158,7 @@ export class UndoRunner implements StepRunner {
         path: step.type === "move" ? step.from : step.path, ...(step.type === "move" ? { newPath: step.to } : {}), state: stepState,
         ...(reasonCode ? { reasonCode } : {}), ...(missing && setting ? { setting } : {}), ...(blockingPath && !this.denied(blockingPath) ? { blockingPath } : {}), ...(planRef ? { planRef } : {}) })),
       exactNotes: [...texts].filter(([path, exact]) => exact && !reformatted.includes(path)).length,
-      linksRepairedOnly: [...texts].filter(([path, exact]) => !exact && !unrepaired.includes(path) && !changed.includes(path) && !empty.includes(path)).map(([path]) => path),
+      linksRepairedOnly: [...texts].filter(([path, exact]) => !exact && !unrepaired.includes(path) && !changed.includes(path) && !empty.includes(path) && !filled.includes(path)).map(([path]) => path),
       ...(filled.length ? { emptyNotesFilled: filled } : {}), ...(empty.length ? { notesLeftEmpty: empty } : {}), ...(unrepaired.length ? { linksNotRepaired: unrepaired } : {}),
       ...(changed.length ? { changedSince: changed } : {}),
       ...(reformatted.length ? { headersReformatted: reformatted } : {}),
@@ -248,6 +250,10 @@ export class UndoRunner implements StepRunner {
         save(state);
         return this.viewOf(this.require(runId));
       }
+      if (this.afterStop(run, steps)) try { await this.review(steps); } catch (error) {
+        if (!isUnavailable(error)) throw error;
+        return this.viewOf({ ...run, steps: JSON.stringify(steps), state: "in_progress" });
+      }
       state = "done";
       save(state);
       // Nothing is left of a cut: a note found empty later was emptied by someone.
@@ -281,6 +287,7 @@ export class UndoRunner implements StepRunner {
   private async execute(runId: string, index: number, steps: StepRecord[], execution: Execution): Promise<StepEnd> {
     const record = steps[index];
     if (record.planRef && ["running", "uncertain"].includes(record.state)) {
+      record.stopped = true;
       const known = await this.reconcile(record);
       if (typeof known === "object") return known;
       if (known === "over") this.mayHaveLanded(record);
@@ -298,7 +305,7 @@ export class UndoRunner implements StepRunner {
       if (!("operation" in prepared)) return prepared;
       record.reformatted = prepared.reformatted;
       // Stored with the attempt: said even if its answer is lost.
-      if (record.step.type !== "move") record.filled = prepared.fills ? [(record.step as { path: string }).path] : undefined;
+      if (record.step.type !== "move") Object.assign(record, { filled: prepared.fills ? [(record.step as { path: string }).path] : undefined, exact: prepared.exact, changed: prepared.changed, unrepaired: prepared.unrepaired });
       const end = await this.launch(runId, index, steps, prepared.operation, execution);
       if (end.state === "done" && prepared.exact !== undefined) end.exact = prepared.exact;
       if (end.state === "done") Object.assign(end, prepared.unrepaired ? { unrepaired: prepared.unrepaired } : {}, prepared.changed ? { changed: true } : {});
@@ -687,6 +694,37 @@ export class UndoRunner implements StepRunner {
     const run = change.runId === null ? undefined : this.store().getRun(change.runId);
     const record = run && (JSON.parse(run.steps) as StepRecord[]).find(({ planRef }) => planRef && planRef === change.changeRef);
     return (record?.earlier ?? []).map(operationOf);
+  }
+  /** Obsidian or the server stopped during this run, during another one that took the same change back, or during what it takes back, however far back. */
+  private afterStop({ changeRef }: Pick<StoredRun, "changeRef">, steps: readonly StepRecord[]): boolean {
+    const origin = changeRef ? this.store().getRun(operationOf(changeRef)) : undefined;
+    if (origin && this.afterStop(origin, JSON.parse(origin.steps) as StepRecord[])) return true;
+    return [...steps, ...changeRef ? this.store().runsOfChange(changeRef).flatMap((run) => JSON.parse(run.steps) as StepRecord[]) : []].some(({ step, stopped, interrupted, cut, earlier }) => {
+      const change = step.type === "restore_text" ? this.store().getChange(step.operationId) : undefined;
+      return stopped || interrupted || cut || earlier?.length || (change?.kind === "move" && !wentToItsEnd(change));
+    });
+  }
+  /** After a stop, no step is believed: each note is read again, and named for what it says and for where its links lead. */
+  private async review(steps: readonly StepRecord[]): Promise<void> {
+    for (const record of steps) {
+      const { step } = record;
+      if (step.type !== "restore_text" || isCanvasPath(step.path)) continue;
+      const kept = this.store().imageText(step.operationId, step.path), now = await this.engine.read(step.path), believed = record.exact !== false;
+      if (kept === undefined) continue;
+      const exact = await this.reached(step, "") === true, empty = !exact && !!now && this.staysEmpty(now.content, kept, step.path, this.store().getChange(step.operationId)?.seq ?? 0);
+      const astray = !exact && !!now && !isBlank(now.content) && await this.linksAstray(kept, now.content, step.path);
+      // It was empty, and is not emptied again: what it said just before this run tells whether someone wrote in it since.
+      const before = isBlank(kept) ? this.textsBefore(step.path, steps).at(-1)?.text : undefined, same = !!now && before !== undefined && await this.sameButLinks(before, now.content, this.changeKeys(step.operationId));
+      if (same) record.filled = [step.path];
+      Object.assign(record, { exact, empty: empty ? [step.path] : undefined, unrepaired: !exact && !empty && (astray || record.unrepaired?.length) ? [step.path] : undefined, changed: !exact && !same && (believed || record.changed) ? true : undefined });
+    }
+  }
+  /** A link of the kept text leads, or may lead, elsewhere now. Lines that someone added or changed are theirs. */
+  private async linksAstray(kept: string, now: string, source: string): Promise<boolean> {
+    const pairs = (await this.formsOf(kept, [now])).flatMap((form) => lineLinkPairs(form, now)).map((pair) => [linkPath(pair.kept), linkPath(pair.now)]);
+    const asked = [...new Set(pairs.flat())], answers = asked.length ? await this.engine.resolveLinks(source, asked).catch((error) => { if (isUnavailable(error)) throw error; return undefined; }) : undefined;
+    const leads = (link: string) => answers?.[asked.indexOf(link)];
+    return pairs.some(([before, after]) => before !== after && (!leads(before) || leads(before) !== leads(after)));
   }
   private async reformats(path: string, text: string): Promise<{ reformatted?: true }> {
     return (await this.engine.pluginForms(path, text)).length ? { reformatted: true } : {};
