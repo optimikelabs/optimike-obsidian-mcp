@@ -706,8 +706,10 @@ export class UndoRunner implements StepRunner {
     const leadsTo = (link: string, note: string) => answers ? leads(link) === note || (leads(link) === null && asksFor(link, note, source)) : spellsPath(link, note, source);
     return pairs.every(({ index, ...pair }) => {
       const wanted = linkPath(pair.kept), link = linkPath(pair.now), there = leads(link), had = earlier.map((links) => links[index]);
+      // The very path of another note: someone chose that note after the move, Obsidian never writes it for the moved one.
+      const chosen = (move: MoveStep) => !!there && there !== move.from && there.toLowerCase() === `${link.replace(/\.md$/iu, "")}.md`.toLowerCase();
       return (!!there && there === leads(wanted)) || (former !== source && /^\.\.?\//u.test(link) && !!leads(place(link)) && leads(place(link)) === leads(wanted)) ||
-        moves.some((move) => (leadsTo(wanted, move.to) || (had.includes(wanted) && asksFor(wanted, move.from, former))) && (leadsTo(link, move.to) || (had.includes(link) && asksFor(link, move.from, former)))) ||
+        moves.some((move) => (leadsTo(wanted, move.to) || (had.includes(wanted) && asksFor(wanted, move.from, former))) && (leadsTo(link, move.to) || (had.includes(link) && asksFor(link, move.from, former) && !chosen(move)))) ||
         (!!there && (cut || had.includes(wanted)) && asksFor(wanted, there, source));
     });
   }

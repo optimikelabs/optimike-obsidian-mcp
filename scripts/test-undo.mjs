@@ -1177,6 +1177,16 @@ sections["shared-name"] = async () => {
     }
     await exact(plan.planRef, before, undefined, `cut, then undone ${group}`);
   }
+  // Someone pointed one of two links to the other note of the same name after the move, and changed nothing else: their choice stays, and the note is named.
+  for (const group of [false, true]) {
+    const mine = { "C1.md": "voir [[Hub]] et [[Hub|lui]]\n", "C2.md": "voir [[Hub]] et [[Hub|lui]]\n" };
+    t.reset({ "Hub.md": "hub\n", "B.md": "b\n", "Nom.md": "autre\n", ...mine }, ["D"]);
+    const { planRef } = await t.server.write("obsidian_note_move", group ? { moves: [to, { sourcePath: "B.md", destinationPath: "D/B2.md" }] } : to);
+    assert.equal(t.vault.notes.get("C1.md"), "voir [[D/Nom]] et [[D/Nom|lui]]\n");
+    t.vault.set("C1.md", "voir [[Nom]] et [[D/Nom|lui]]\n");
+    const view = await finish(await t.plan(planRef));
+    assert.deepEqual([view.state, view.linksRepairedOnly, t.vault.notes.get("C1.md"), t.vault.notes.get("C2.md")], ["done", ["C1.md"], "voir [[Nom]] et [[Hub|lui]]\n", mine["C2.md"]], `chosen ${group}: ${JSON.stringify(view)}`);
+  }
   // Another note made from the same model, where the moved one was going: never taken for it.
   t.reset({ ...other, "N.md": "[[Hub]]\n" }, ["D", "E", "F"]);
   const undo = await t.plan((await t.server.write("obsidian_note_move", to)).planRef);
@@ -2074,7 +2084,8 @@ sections["closed-crowded"] = async () => {
   const before = t.vault.bytes(), view = await t.server.call("obsidian_note_move_plan", { sourcePath: "Notes/A.md", destinationPath: "Notes/B.md", idempotencyKey: randomUUID() });
   assert.deepEqual([view.isError, view.error?.details?.reasonCode], [true, "denied_folder"], JSON.stringify(view));
   t.silent(view, "one move");
-  assert.doesNotMatch(JSON.stringify(view), /15[01]/u);
+  // Identifiers and dates are drawn: they may hold these digits by chance.
+  assert.doesNotMatch(JSON.stringify(view).replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\b[0-9a-f]{12,}\b|\d{4}-\d\d-\d\dT[\d:.]+Z/giu, "*"), /15[01]/u);
   assert.deepEqual(t.vault.bytes(), before);
   await t.end();
 };
