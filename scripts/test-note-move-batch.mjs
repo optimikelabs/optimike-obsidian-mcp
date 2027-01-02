@@ -519,6 +519,33 @@ sections["same-name"] = async () => {
   assert.match(off.error.details.items[0].hint, /Automatically update internal links/u);
   const alone = await t.server.write("obsidian_note_move", { sourcePath: "a.md", destinationPath: "X/N.md" });
   assert.equal(alone.outcome, "committed");
+  t.vault.updateLinks = true;
+
+  // The file that waits is one the Bridge cannot follow: it refuses the second move, so the batch is refused before the first.
+  const text = (value) => ({ type: "text", text: value }), card = { type: "file", file: "a.md" };
+  const canvas = (...nodes) => JSON.stringify({ nodes: [text("[[N]]"), ...nodes], edges: [] });
+  const CANVAS = "move_citing_file_unsupported", NOTE = "move_reference_limit";
+  for (const [label, file, content, reasonCode] of [
+    ["a small Canvas", "W.canvas", canvas(card), undefined], ["199 cards and one link", "W.canvas", canvas(...Array(199).fill(card)), undefined],
+    ["200 cards and one link", "W.canvas", canvas(...Array(200).fill(card)), CANVAS], ["200 more links in a card", "W.canvas", canvas(text("[[a]] [a](a.md) ".repeat(100))), CANVAS],
+    ["a web address is no link", "W.canvas", canvas(text("[a](https://a.example/b) ".repeat(300))), undefined],
+    ["a damaged Canvas", "W.canvas", canvas(card).slice(0, -4), CANVAS], ["a Canvas over 5 MB", "W.canvas", canvas(text("x".repeat(5 * 1024 * 1024))), CANVAS],
+    ["a note of 200 links", "W.md", "[[N]]" + "[[c]]".repeat(199), undefined], ["a note of 201 links", "W.md", "[[N]]" + "[[c]]".repeat(200), NOTE]]) {
+    t.reset({ "a.md": "a\n", "b.md": "b\n", "c.md": "c\n", ...(file.endsWith(".md") ? { [file]: content } : {}) });
+    t.vault.canvases = new Map(file.endsWith(".md") ? [] : [[file, { content, waits: "N" }]]);
+    const answer = await t.plan(lines(twice));
+    if (!reasonCode) { assert.equal(answer.isError, false, `${label}: ${JSON.stringify(answer)}`); continue; }
+    assert.deepEqual(answer.error?.details?.items?.map((item) => [item.index, item.reasonCode, item.blockingPath]), [[1, reasonCode, file]], `${label}: ${JSON.stringify(answer)}`);
+    assert.ok(answer.error.details.items[0].hint, label);
+  }
+  // The undo of a batch takes two names back the same way: refused whole, with the file to look at.
+  t.vault.canvases = new Map();
+  t.reset({ "X/N.md": "a\n", "Y/N.md": "b\n", "c.md": "c\n" });
+  const left = await t.planned(lines(twice.map(([from, to]) => [to, from])));
+  assert.equal((await t.apply(left)).state, "done");
+  t.vault.set("W.md", "[[N]]" + "[[c]]".repeat(200));
+  const back201 = await t.server.call("obsidian_undo_plan", { changeRef: left.planRef, idempotencyKey: randomUUID() });
+  assert.deepEqual([back201.error?.details?.reasonCode, back201.error?.details?.blockingPath], [NOTE, "W.md"], JSON.stringify(back201));
   await t.end();
 };
 sections["header-moved"] = async () => {

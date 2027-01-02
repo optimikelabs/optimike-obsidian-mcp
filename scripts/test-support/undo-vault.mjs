@@ -32,6 +32,8 @@ export class UndoVault {
   notes = new Map();
   folders = new Set([""]);
   trash = [];
+  /** Canvas files: text, and the links that lead nowhere that Obsidian counts in them. They only wait for a name. */
+  canvases = new Map();
   /** Base files, behind their own Bridge and its own setting (`allow.base`). */
   bases = new Map();
   binding = sha256("undo-fixture-vault");
@@ -202,6 +204,16 @@ export class UndoVault {
       if (content === undefined) refuse(404, "note_not_found");
       return { ok: true, contractVersion: 1, path: body.path, content, sha256: sha256(content), size: Buffer.byteLength(content), bindingFingerprint: this.binding };
     }
+    if (route === "/notes/links") {
+      const all = this.links(body.path), part = (items) => ({ available: true, total: items.length, returned: Math.min(items.length, body.limit), truncated: items.length > body.limit });
+      return { outgoing: [], unresolved: [], backlinks: [], coverage: { outgoing: part(all), unresolved: part(this.semantic(body.path).unresolved), backlinks: part(this.backlinks(body.path)) } };
+    }
+    if (route === "/canvas/read") {
+      const canvas = this.canvases.get(body.path);
+      if (!canvas) refuse(404, "canvas_not_found", "resource_not_found");
+      if (Buffer.byteLength(canvas.content) > 5 * 1024 * 1024) refuse(500, "read_error", "read_failed");
+      return { ok: true, contractVersion: 1, path: body.path, content: canvas.content, sha256: sha256(canvas.content), size: Buffer.byteLength(canvas.content), bindingFingerprint: this.binding };
+    }
     if (route === "/notes/cas") return this.effect(route, body, () => {
       if (!this.allow.edit) refuse(403, "writes_disabled");
       const content = this.notes.get(body.path);
@@ -275,7 +287,8 @@ export class UndoVault {
       return result;
     });
     if (route === "/native-note-move/waiting" && !this.oldBridge) return { contractVersion: 1,
-      links: waitingLinks(Object.fromEntries([...this.notes.keys()].map((note) => [note, Object.fromEntries(this.semantic(note).unresolved.map((link) => [link.linkText, link.count]))])), body.destinationPath) };
+      links: waitingLinks(Object.fromEntries([...[...this.notes.keys()].map((note) => [note, Object.fromEntries(this.semantic(note).unresolved.map((link) => [link.linkText, link.count]))]),
+        ...[...this.canvases].map(([canvas, { waits }]) => [canvas, { [waits]: 1 }])]), body.destinationPath) };
     if (route === "/native-note-move/preflight") return this.preflightMove(body.sourcePath, body.destinationPath);
     if (route === "/note-delete/status" || route === "/native-note-move/status") {
       const known = this.receipts.get(body.operationId);

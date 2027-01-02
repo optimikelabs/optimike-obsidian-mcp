@@ -1423,7 +1423,9 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
         try { return { paths: await names.affectedBy(moves, verifyNativeMovePreflight(await moves.preflight(from, free)), to) }; }
         catch (error) {
           const refusal = nativeMoveBridgeRefusal(error);
-          if (refusal) throw new McpError(refusal[0], "The native note move was refused by the Bridge policy.", { reasonCode: refusal[1], hint: refusal[2] });
+          const blockingPath = (error as { details?: { blockingPath?: unknown } }).details?.blockingPath;
+          if (refusal) throw new McpError(refusal[0], "The native note move was refused by the Bridge policy.",
+            { reasonCode: refusal[1], hint: refusal[2], ...(typeof blockingPath === "string" ? { blockingPath } : {}) });
           throw error;
         }
       },

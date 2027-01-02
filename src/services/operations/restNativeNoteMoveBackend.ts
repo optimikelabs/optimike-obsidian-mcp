@@ -1,10 +1,21 @@
 import type { ObsidianRestApiService } from "../obsidianRestAPI/service.js";
 import type { AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
-import type { NativeMoveApply } from "../nativeNoteMoveContract.js";
+import { isCanvasPath, NATIVE_MOVE_MAX_REFERENCES, type NativeMoveApply } from "../nativeNoteMoveContract.js";
 import type { NativeNoteMoveBackend } from "./nativeNoteMoveOperationAdapter.js";
 import { requestContextService } from "../../utils/index.js";
 import { assertNoFoldedSibling } from "../noteNameMcp.js";
 import { requireAtomicBridgeVersion } from "../atomicBridgeVersion.js";
+import { countLinks } from "./linkForms.js";
+import { reasonOf } from "./undoEngine.js";
+
+/** The cards of a Canvas and the links written in its text cards, or `undefined` when it is not a readable Canvas. */
+function canvasReferenceCount(content: string): number | undefined {
+  let nodes: unknown;
+  try { nodes = content.trim() === "" ? [] : (JSON.parse(content) as { nodes?: unknown } | null)?.nodes ?? []; } catch { return undefined; }
+  if (!Array.isArray(nodes)) return undefined;
+  return nodes.reduce((count: number, node: { type?: unknown; file?: unknown; text?: unknown } | null) =>
+    count + (node?.type === "file" && typeof node.file === "string" ? 1 : node?.type === "text" && typeof node.text === "string" ? countLinks(node.text) : 0), 0);
+}
 
 export class RestNativeNoteMoveBackend implements NativeNoteMoveBackend {
   constructor(private readonly rest: ObsidianRestApiService) {}
@@ -27,6 +38,20 @@ export class RestNativeNoteMoveBackend implements NativeNoteMoveBackend {
     if ((await this.bridgeStatus() as AtomicWriteStatusResponse).nativeMove?.waitingLinks !== true) return [];
     return (await this.rest.nativeNoteMoveWaiting({ contractVersion: 1, destinationPath },
       requestContextService.createRequestContext({ operation: "NativeNoteMoveWaiting" }))).links;
+  }
+  async cannotFollow(path: string) {
+    try {
+      if (isCanvasPath(path)) {
+        const count = canvasReferenceCount((await this.readCanvas(path)).content);
+        return count === undefined || count > NATIVE_MOVE_MAX_REFERENCES ? "citing_file_unsupported" as const : undefined;
+      }
+      const { coverage } = await this.rest.readNoteLinks({ contractVersion: 1, path, limit: NATIVE_MOVE_MAX_REFERENCES },
+        requestContextService.createRequestContext({ operation: "NativeNoteMoveLinksRead" }));
+      return [coverage.outgoing, coverage.unresolved, coverage.backlinks].some((part) => part.truncated) ? "move_reference_limit" as const : undefined;
+    } catch (error) {
+      // The Bridge says so of a Canvas over 5 MB. Any other failure says nothing of the file: the move itself will tell.
+      return isCanvasPath(path) && reasonOf(error) === "read_failed" ? "citing_file_unsupported" as const : undefined;
+    }
   }
   readCanvas(path: string) {
     return this.rest.readAtomicWriteCanvas({ contractVersion: 1, path },

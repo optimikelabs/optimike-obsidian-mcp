@@ -24,6 +24,9 @@ function split(text: string): { rest: string[]; targets: string[] } {
 /** SHA-256 of the text with every link target left out: a rename leaves it unchanged, an edit does not. */
 export const maskedLinksSha256 = (text: string): string => textSha256(split(text).rest.join("\0"));
 
+/** How many links to files of the vault the text holds, whether they lead somewhere or not. */
+export const countLinks = (text: string): number => split(text).targets.filter((target) => target && !/^<?[a-z][a-z0-9+.-]*:/iu.test(target)).length;
+
 export type LinkPair = { kept: string; now: string };
 /** The links spelled differently in the two texts, or `undefined` when anything else differs. */
 export function linkSpellingPairs(kept: string, now: string): LinkPair[] | undefined {

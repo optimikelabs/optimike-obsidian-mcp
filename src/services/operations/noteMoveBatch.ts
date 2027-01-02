@@ -71,7 +71,7 @@ const UNKNOWN = "This batch does not exist, has expired, or was in a file that w
 
 /** Two to twenty-five moves behind one plan. Not a transaction: note by note, stopping at the first refusal. */
 export class NoteMoveBatch {
-  constructor(private readonly runner: UndoRunner, private readonly backend: Pick<NativeNoteMoveBackend, "preflight" | "waiting">,
+  constructor(private readonly runner: UndoRunner, private readonly backend: Pick<NativeNoteMoveBackend, "preflight" | "waiting" | "cannotFollow">,
     private readonly undo: UndoService | undefined,
     private readonly authorize: (phase: "plan" | "apply", sourcePath: string) => void = (phase, sourcePath) =>
       assertWriteAllowed({ operation: phase === "plan" ? "obsidian_note_move_plan" : "obsidian_note_move_apply",

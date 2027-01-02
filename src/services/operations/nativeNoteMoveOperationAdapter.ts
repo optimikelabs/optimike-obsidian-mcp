@@ -50,6 +50,8 @@ export interface NativeNoteMoveBackend {
   preflight(sourcePath: string, destinationPath: string): Promise<unknown>;
   /** Links that lead nowhere today and would lead to a note at this path. */
   waiting?(destinationPath: string): Promise<WaitingLink[]>;
+  /** Why the Bridge would refuse a move that has this file rewritten; `undefined` when it would not, or when nothing tells. */
+  cannotFollow?(path: string): Promise<"citing_file_unsupported" | "move_reference_limit" | undefined>;
   apply(request: NativeMoveApply): Promise<unknown>;
   status(operationId: string, preconditionDigest: string): Promise<unknown>;
   /** Text of a Canvas that cites the moved note, kept for undo like the other citing files. */
