@@ -1,6 +1,6 @@
 import type { ObsidianRestApiService } from "../obsidianRestAPI/service.js";
 import type { AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
-import { isCanvasPath, NATIVE_MOVE_BASE_NEIGHBORS, NATIVE_MOVE_MAX_REFERENCES, nativeMoveNeighborLimit, type NativeMoveApply } from "../nativeNoteMoveContract.js";
+import { isCanvasPath, NATIVE_MOVE_BASE_NEIGHBORS, NATIVE_MOVE_BASE_REFERENCES, NATIVE_MOVE_MAX_REFERENCES, nativeMoveNeighborLimit, type NativeMoveApply } from "../nativeNoteMoveContract.js";
 import type { NativeNoteMoveBackend } from "./nativeNoteMoveOperationAdapter.js";
 import { requestContextService } from "../../utils/index.js";
 import { assertNoFoldedSibling } from "../noteNameMcp.js";
@@ -47,11 +47,12 @@ export class RestNativeNoteMoveBackend implements NativeNoteMoveBackend {
     try {
       if (isCanvasPath(path)) {
         const count = canvasReferenceCount((await this.readCanvas(path)).content);
-        return count === undefined || count > NATIVE_MOVE_MAX_REFERENCES ? "citing_file_unsupported" as const : undefined;
+        return count === undefined || count > NATIVE_MOVE_BASE_REFERENCES ? "citing_file_unsupported" as const : undefined;
       }
-      const { coverage } = await this.rest.readNoteLinks({ contractVersion: 1, path, limit: NATIVE_MOVE_MAX_REFERENCES },
+      const { coverage } = await this.rest.readNoteLinks({ contractVersion: 1, path, limit: 1 },
         requestContextService.createRequestContext({ operation: "NativeNoteMoveLinksRead" }));
-      return [coverage.outgoing, coverage.unresolved, coverage.backlinks].some((part) => part.truncated) ? "move_reference_limit" as const : undefined;
+      const most = await this.maxNeighbors() > NATIVE_MOVE_BASE_NEIGHBORS ? NATIVE_MOVE_MAX_REFERENCES : NATIVE_MOVE_BASE_REFERENCES;
+      return [coverage.outgoing, coverage.unresolved, coverage.backlinks].some((part) => (part.total ?? 0) > most) ? "move_reference_limit" as const : undefined;
     } catch (error) {
       // The Bridge says so of a Canvas over 5 MB. Any other failure says nothing of the file: the move itself will tell.
       return isCanvasPath(path) && reasonOf(error) === "read_failed" ? "citing_file_unsupported" as const : undefined;

@@ -26,7 +26,7 @@ const bare = (note) => note.replace(/\.md$/u, "");
 const HEADER = /^(\uFEFF?---\r?\n)([\s\S]*?\n)(?=---)/u;
 const header = (text) => HEADER.exec(text)?.[2];
 const written = (text) => text.replace(HEADER, (all, open, yaml) => open + stringify(parse(yaml), null, { nullStr: "", lineWidth: 0, aliasDuplicateObjects: false }));
-const refuse = (status, code, reasonCode = code) => { throw Object.assign(new Error(code), { status, code, reasonCode }); };
+const refuse = (status, code, reasonCode = code, blockingPath = undefined) => { throw Object.assign(new Error(code), { status, code, reasonCode, blockingPath }); };
 
 export class UndoVault {
   notes = new Map();
@@ -95,7 +95,11 @@ export class UndoVault {
     const attracted = [...this.notes.keys()].filter((note) => this.links(note).some(({ target, to }) => to && to !== source && choiceChanges(target, note, to, [source, destination])));
     const paths = new Set([source, ...this.backlinks(source).map((link) => link.sourcePath), ...attracted, ...this.links(source).map((link) => link.to).filter(Boolean)]);
     if (paths.size > limit + 1) refuse(400, "move_neighborhood_limit");
-    return [...paths].map((note) => this.semantic(note));
+    return [...paths].map((note) => {
+      const seen = this.semantic(note);
+      if (seen.references.length > (limit > 16 ? 2000 : 200)) refuse(400, "move_reference_limit", "move_reference_limit", limit > 16 ? note : undefined);
+      return seen;
+    });
   }
   preflightMove(sourcePath, destinationPath, limit) {
     if (!this.allow.move) refuse(400, "native_moves_disabled");

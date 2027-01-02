@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import {
-  NATIVE_MOVE_MAX_REFERENCES, nativeDigest, nativeGraphDigest, nativeNotePath, sealNativeMove, verifyNativeMovePreflight,
+  NATIVE_MOVE_BASE_REFERENCES, NATIVE_MOVE_MAX_REFERENCES, nativeDigest, nativeGraphDigest, nativeNotePath, sealNativeMove, verifyNativeMovePreflight,
   type NativeMoveApply, type NativeSemanticNote,
 } from "../../../src/services/nativeNoteMoveContract.js";
 import {
@@ -129,14 +129,14 @@ test("M3 oversized link coverage is refused with its limit, never sealed partial
     links: Array.from({ length: outgoing }, (_, i) => ({ link: "N" + i, original: "[[N" + i + "]]" })),
     embeds: [], frontmatterLinks: [],
     resolvedLinks: Object.fromEntries(Array.from({ length: backlinks }, (_, i) => ["B" + i + ".md", { "Hub.md": 1 }])),
-    unresolvedLinks: {}, limit: NATIVE_MOVE_MAX_REFERENCES,
+    unresolvedLinks: {}, limit: NATIVE_MOVE_BASE_REFERENCES,
     parseLinktext: (link) => ({ path: link, subpath: "" }),
     resolveLink: (link) => link + ".md", validateSubpath: () => ({ status: "not_requested" }),
   }).coverage;
-  assert.equal(linkCoverageRefusal(project(NATIVE_MOVE_MAX_REFERENCES, 2)), null);
+  assert.equal(linkCoverageRefusal(project(NATIVE_MOVE_BASE_REFERENCES, 2)), null);
   assert.equal(linkCoverageRefusal(project(653, 2)), "move_reference_limit");
   // A linking note with more than 200 backlinks hits the per-note bound, not the 16-note neighborhood.
-  assert.equal(linkCoverageRefusal(project(2, NATIVE_MOVE_MAX_REFERENCES + 1)), "move_reference_limit");
+  assert.equal(linkCoverageRefusal(project(2, NATIVE_MOVE_BASE_REFERENCES + 1)), "move_reference_limit");
   const unavailable = { ...project(2, 2), outgoing: { available: false, truncated: false } };
   assert.equal(linkCoverageRefusal(unavailable), "metadata_snapshot_unavailable");
 
@@ -151,6 +151,40 @@ test("M3 oversized link coverage is refused with its limit, never sealed partial
   assert.equal(nativeMoveRefusal(new Error("Old/Source.md")).error.reasonCode, "native_move_failed");
   assert.equal(JSON.stringify(nativeMoveRefusal(refused)).includes("Source"), false);
   assert.equal(f.writes(), 0);
+});
+
+test("a large index keeps the digest of its links, however few notes cite the moved one", async () => {
+  const paths = ["Old/Source.md", "New/Destination.md"] as const;
+  const index = (f: ReturnType<typeof fixture>, name: string, links: number) => { f.notes.get(name)!.references = Array.from({ length: links }, (_, i) => (
+    { kind: "link" as const, targetPath: i || name === paths[0] ? `N${i}.md` : paths[0], unresolvedPath: null, subpath: "", anchor: "not_requested" })); };
+  for (const name of ["Back.md", paths[0]]) {
+    const f = fixture();
+    index(f, name, NATIVE_MOVE_BASE_REFERENCES);
+    const small = await f.service.preflight(...paths, 200);
+    assert.deepEqual([small, LegacyMoveSnapshot.safeParse(small).success], [await f.service.preflight(...paths), true], "the same seal as before up to two hundred links");
+    for (const links of [NATIVE_MOVE_BASE_REFERENCES + 1, NATIVE_MOVE_MAX_REFERENCES]) {
+      index(f, name, links);
+      const plan = await f.service.preflight(...paths, 200);
+      assert.deepEqual(plan.notes.map((note) => Object.keys(note)), [["path", "sha256"], ["path", "sha256"]]);
+      assert.deepEqual(verifyNativeMovePreflight(JSON.parse(JSON.stringify(plan))), plan);
+      assert.deepEqual(await f.service.preflight(...paths, 200), plan, "the same vault, the same seal");
+      assert.ok(Buffer.byteLength(JSON.stringify(plan)) < 1024);
+    }
+    index(f, name, NATIVE_MOVE_MAX_REFERENCES + 1);
+    await assert.rejects(f.service.preflight(...paths, 200), /unbounded/u);
+    // A link that changed since the plan, in a text that did not: refused.
+    index(f, name, NATIVE_MOVE_MAX_REFERENCES);
+    const sent = async () => { const plan = await f.service.preflight(...paths, 200); return { contractVersion: 1 as const, operationId: randomUUID(), sourcePath: paths[0], destinationPath: paths[1],
+      bindingFingerprint: plan.bindingFingerprint, preconditionDigest: plan.preconditionDigest }; };
+    const stale = await sent();
+    f.notes.get(name)!.references[7].targetPath = "Else.md";
+    assert.deepEqual([(await f.service.apply(stale)).outcome, f.writes()], ["conflict", 0]);
+    const fresh = await sent();
+    assert.equal((await f.service.apply(fresh)).outcome, "committed");
+    f.resolve();
+    await f.service.status(fresh.operationId, fresh.preconditionDigest); f.tick();
+    assert.equal((await f.service.status(fresh.operationId, fresh.preconditionDigest)).graphPostflight, "verified");
+  }
 });
 
 test("up to two hundred notes may cite the moved one, for a server that asks for it", async () => {

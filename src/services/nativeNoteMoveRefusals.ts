@@ -14,7 +14,7 @@ export const NATIVE_MOVE_REFUSALS = {
   move_neighborhood_limit: [BaseErrorCode.VALIDATION_ERROR, "move_neighborhood_limit",
     "More than 200 notes link to the source, or to another note of the same name by a short link that Obsidian would write again (more than 16 when the Atomic Write Bridge is older than this server: update it). Nothing was moved. Inspect them with obsidian_note_links; the vault owner can still move the note in Obsidian."],
   move_reference_limit: [BaseErrorCode.VALIDATION_ERROR, "move_reference_limit",
-    "The source or a note linking to it has more than 200 links, unresolved links or backlinks, so the move neighborhood cannot be sealed completely. Find it with obsidian_note_links; the vault owner can still move the note in Obsidian."],
+    "The note to move, or a note that Obsidian would write again with it, has more than 2000 links, unresolved links or backlinks: blockingPath names it. Nothing was moved. Without blockingPath, the Atomic Write Bridge is older than this server and refuses more than 200: update it. The vault owner can still move the note in Obsidian."],
   move_snapshot_byte_limit: [BaseErrorCode.VALIDATION_ERROR, "move_snapshot_byte_limit",
     "The sealed move neighborhood exceeds the plan size limit. The vault owner can still move the note in Obsidian."],
   metadata_snapshot_unavailable: [BaseErrorCode.CONFLICT, "move_metadata_unavailable",
@@ -47,7 +47,7 @@ export function isNativeMoveHint(value: unknown): boolean {
 }
 
 /** Bridge reasons that name the file in the way. */
-export const NATIVE_MOVE_BLOCKING_REASONS: ReadonlySet<string> = new Set(["note_being_edited", "citing_file_unsupported"]);
+export const NATIVE_MOVE_BLOCKING_REASONS: ReadonlySet<string> = new Set(["note_being_edited", "citing_file_unsupported", "move_reference_limit"]);
 
 /** An ordinary vault-relative path: nothing hidden, absolute or outside the vault. */
 export function isPlainVaultPath(value: string): boolean {

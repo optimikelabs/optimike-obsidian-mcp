@@ -534,7 +534,9 @@ sections["same-name"] = async () => {
     ["200 cards and one link", "W.canvas", canvas(...Array(200).fill(card)), CANVAS], ["200 more links in a card", "W.canvas", canvas(text("[[a]] [a](a.md) ".repeat(100))), CANVAS],
     ["a web address is no link", "W.canvas", canvas(text("[a](https://a.example/b) ".repeat(300))), undefined],
     ["a damaged Canvas", "W.canvas", canvas(card).slice(0, -4), CANVAS], ["a Canvas over 5 MB", "W.canvas", canvas(text("x".repeat(5 * 1024 * 1024))), CANVAS],
-    ["a note of 200 links", "W.md", "[[N]]" + "[[c]]".repeat(199), undefined], ["a note of 201 links", "W.md", "[[N]]" + "[[c]]".repeat(200), NOTE]]) {
+    ["a note of 2000 links", "W.md", "[[N]]" + "[[c]]".repeat(1999), undefined], ["a note of 2001 links", "W.md", "[[N]]" + "[[c]]".repeat(2000), NOTE],
+    ["200 links, older Bridge", "W.md", "[[N]]" + "[[c]]".repeat(199), undefined], ["201 links, older Bridge", "W.md", "[[N]]" + "[[c]]".repeat(200), NOTE]]) {
+    t.vault.maxNeighbors = label.endsWith("older Bridge") ? undefined : 200;
     t.reset({ "a.md": "a\n", "b.md": "b\n", "c.md": "c\n", ...(file.endsWith(".md") ? { [file]: content } : {}) });
     t.vault.canvases = new Map(file.endsWith(".md") ? [] : [[file, { content, waits: "N" }]]);
     const answer = await t.plan(lines(twice));
@@ -542,14 +544,15 @@ sections["same-name"] = async () => {
     assert.deepEqual(answer.error?.details?.items?.map((item) => [item.index, item.reasonCode, item.blockingPath]), [[1, reasonCode, file]], `${label}: ${JSON.stringify(answer)}`);
     assert.ok(answer.error.details.items[0].hint, label);
   }
+  t.vault.maxNeighbors = 200;
   // The undo of a batch takes two names back the same way: refused whole, with the file to look at.
   t.vault.canvases = new Map();
   t.reset({ "X/N.md": "a\n", "Y/N.md": "b\n", "c.md": "c\n" });
   const left = await t.planned(lines(twice.map(([from, to]) => [to, from])));
   assert.equal((await t.apply(left)).state, "done");
-  t.vault.set("W.md", "[[N]]" + "[[c]]".repeat(200));
-  const back201 = await t.server.call("obsidian_undo_plan", { changeRef: left.planRef, idempotencyKey: randomUUID() });
-  assert.deepEqual([back201.error?.details?.reasonCode, back201.error?.details?.blockingPath], [NOTE, "W.md"], JSON.stringify(back201));
+  t.vault.set("W.md", "[[N]]" + "[[c]]".repeat(2000));
+  const tooLong = await t.server.call("obsidian_undo_plan", { changeRef: left.planRef, idempotencyKey: randomUUID() });
+  assert.deepEqual([tooLong.error?.details?.reasonCode, tooLong.error?.details?.blockingPath], [NOTE, "W.md"], JSON.stringify(tooLong));
   await t.end();
 };
 sections["header-moved"] = async () => {

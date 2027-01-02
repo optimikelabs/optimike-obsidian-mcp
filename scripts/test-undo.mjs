@@ -929,6 +929,31 @@ sections.crowded = async () => {
   await t.end();
 };
 
+// An index of thousands of links among the few notes that cite the moved one, or moved itself.
+sections["large-index"] = async () => {
+  const t = await setup("large-index"), index = (links) => `# Index\r\n[[Hub]]\n${"- [[c]] fin\n".repeat(links - 1)}`;
+  const vault = (links) => ({ "Hub.md": "hub\n", "c.md": "c\n", "Index.md": index(links), ...Object.fromEntries([...Array(4).keys()].map((i) => [`N${i}.md`, `${i} [[Hub]] et [[Index]]\n`])) });
+  const plan = (sourcePath) => t.server.call("obsidian_note_move_plan", { sourcePath, destinationPath: "D/Nouveau.md", idempotencyKey: randomUUID() });
+  for (const links of [200, 201, 2000]) for (const sourcePath of ["Hub.md", "Index.md"]) {
+    t.reset(vault(links), ["D"]);
+    const before = t.vault.bytes(), moved = await t.server.write("obsidian_note_move", { sourcePath, destinationPath: "D/Nouveau.md" });
+    assert.equal(moved.outcome, "committed", `${links} ${sourcePath}: ${JSON.stringify(moved)}`);
+    assert.ok(Buffer.byteLength(JSON.stringify(moved)) < 2500);
+    await t.undo(moved.planRef);
+    assert.deepEqual(t.vault.bytes(), before, `${links} ${sourcePath}: to the byte`);
+  }
+  // One more: refused before anything, and the note to look at is named. An older Bridge keeps its own limit, and names none.
+  for (const [links, maxNeighbors, named] of [[2001, 200, "Index.md"], [201, undefined, undefined]]) for (const sourcePath of ["Hub.md", "Index.md"]) {
+    t.vault.maxNeighbors = maxNeighbors;
+    t.reset(vault(links), ["D"]);
+    const before = t.vault.bytes(), view = await plan(sourcePath);
+    assert.deepEqual([view.error?.details?.reasonCode, view.error?.details?.blockingPath], ["move_reference_limit", named], JSON.stringify(view));
+    assert.match(view.error.details.hint, /more than 2000 links.*refuses more than 200: update it.*still move the note in Obsidian/u);
+    assert.deepEqual([t.vault.bytes(), t.vault.effects], [before, []]);
+  }
+  await t.end();
+};
+
 // Obsidian closed while it was repairing the links of a move: some notes follow, others not, and nobody answers for it any more.
 sections["move-halfway"] = async () => {
   const t = await setup("move-halfway");
@@ -1697,6 +1722,21 @@ sections["closed-crowded"] = async () => {
   t.silent(view, "one move");
   assert.doesNotMatch(JSON.stringify(view), /15[01]/u);
   assert.deepEqual(t.vault.bytes(), before);
+  await t.end();
+};
+
+// A closed index too large to follow reads like any closed note that cites. An open one may hold links to closed notes: they are not its text's business.
+sections["closed-large-index"] = async () => {
+  const t = await closedSetup("closed-large-index"), long = (links, other) => `[[A]]\n${`[[${other}]]\n`.repeat(links - 1)}`;
+  for (const [links, closed] of [[2001, true], [3, true], [2000, false]]) {
+    t.reset({ "Notes/A.md": "a\n", "Notes/c.md": "c\n", "Privé/Journal.md": closed ? long(links, "c") : "intime\n", ...(closed ? {} : { "Notes/Index.md": long(links, "Journal") }) }, ["Notes", "Privé"]);
+    await t.close();
+    const before = t.vault.bytes(), view = await t.server.write("obsidian_note_move", { sourcePath: "Notes/A.md", destinationPath: "Notes/B.md" }).catch((error) => error);
+    const plan = closed ? await t.server.call("obsidian_note_move_plan", { sourcePath: "Notes/A.md", destinationPath: "Notes/B.md", idempotencyKey: randomUUID() }) : view;
+    t.silent(plan, `${links}`);
+    if (closed) assert.deepEqual([plan.error?.details?.reasonCode, plan.error?.details?.blockingPath, t.vault.bytes()], ["denied_folder", undefined, before], JSON.stringify(plan));
+    else { assert.equal(view.outcome, "committed", JSON.stringify(view)); assert.equal(t.vault.notes.get("Privé/Journal.md"), "intime\n"); }
+  }
   await t.end();
 };
 

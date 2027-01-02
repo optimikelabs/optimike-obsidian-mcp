@@ -5,7 +5,7 @@ import { writeSwitchMessage, writeSwitchRefusal } from "../writeSwitchRefusals.j
 import { asNoteNameMcpError } from "../noteNameMcp.js";
 import { NATIVE_MOVE_REFUSALS, nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
 import {
-  NATIVE_MOVE_BASE_NEIGHBORS, NATIVE_MOVE_MAX_NEIGHBORS, NATIVE_MOVE_PREFIX, nativeDigest, nativeMovePaths, verifyNativeMovePreflight,
+  NATIVE_MOVE_BASE_NEIGHBORS, NATIVE_MOVE_BASE_REFERENCES, NATIVE_MOVE_MAX_NEIGHBORS, NATIVE_MOVE_PREFIX, nativeDigest, nativeMovePaths, verifyNativeMovePreflight,
   type NativeMoveApply, type NativeMoveObservation, type NativeMovePreflight, type WaitingLink,
 } from "../nativeNoteMoveContract.js";
 import {
@@ -32,11 +32,11 @@ const Snapshot = z.object({
   createsFolders: z.array(z.string().max(1024)).max(64).optional(),
   notes: z.union([
     z.array(z.object({ path: z.string().max(1024), sha256: Hash,
-      references: z.array(Ref).max(200),
-      backlinks: z.array(z.object({ sourcePath: z.string().max(1024), count: z.number().int().positive().safe() }).strict()).max(200),
-      unresolved: z.array(z.object({ linkText: z.string().max(4096), count: z.number().int().positive().safe() }).strict()).max(200),
+      references: z.array(Ref).max(NATIVE_MOVE_BASE_REFERENCES),
+      backlinks: z.array(z.object({ sourcePath: z.string().max(1024), count: z.number().int().positive().safe() }).strict()).max(NATIVE_MOVE_BASE_REFERENCES),
+      unresolved: z.array(z.object({ linkText: z.string().max(4096), count: z.number().int().positive().safe() }).strict()).max(NATIVE_MOVE_BASE_REFERENCES),
     }).strict()).min(1).max(NATIVE_MOVE_BASE_NEIGHBORS + 1),
-    z.array(z.object({ path: z.string().max(1024), sha256: Hash }).strict()).min(NATIVE_MOVE_BASE_NEIGHBORS + 2).max(NATIVE_MOVE_MAX_NEIGHBORS + 1),
+    z.array(z.object({ path: z.string().max(1024), sha256: Hash }).strict()).min(1).max(NATIVE_MOVE_MAX_NEIGHBORS + 1),
   ]),
   preconditionDigest: Hash, expectedGraphDigest: Hash,
 }).strict();

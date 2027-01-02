@@ -4,13 +4,16 @@ import { assertNoteName } from "./noteNameRules.js";
 export const NATIVE_MOVE_CONTRACT = 1 as const;
 /** Most files that may cite the moved note. */
 export const NATIVE_MOVE_MAX_NEIGHBORS = 200;
-/** The bound of a Bridge or a server that names none. Up to here a seal keeps every link; beyond, only the digest of the links. */
+/** The bound of a Bridge or a server that names none. */
 export const NATIVE_MOVE_BASE_NEIGHBORS = 16;
 export const nativeMoveNeighborLimit = (named: unknown): number =>
   Number.isInteger(named) ? Math.max(NATIVE_MOVE_BASE_NEIGHBORS, Math.min(NATIVE_MOVE_MAX_NEIGHBORS, named as number)) : NATIVE_MOVE_BASE_NEIGHBORS;
 /** How long Obsidian may take to show the repaired links of this many files, once the rename has returned. */
 export const nativeMoveRepairWindowMs = (files: number): number => Math.max(5_000, files * 75);
-export const NATIVE_MOVE_MAX_REFERENCES = 200;
+/** Most links, unresolved links or backlinks of one sealed note. A Canvas keeps the base bound. */
+export const NATIVE_MOVE_MAX_REFERENCES = 2_000;
+/** The same, for a Bridge or a server that names no `maxNeighbors`. */
+export const NATIVE_MOVE_BASE_REFERENCES = 200;
 export const NATIVE_MOVE_MAX_PLAN_BYTES = 256 * 1024;
 export const NATIVE_MOVE_PREFIX = "obsidian-note-move:v1:";
 export const nativeDigest = (value: unknown): string =>
@@ -66,7 +69,7 @@ export type NativeSemanticNote = {
   backlinks: Array<{ sourcePath: string; count: number }>;
   unresolved: Array<{ linkText: string; count: number }>;
 };
-/** Beyond `NATIVE_MOVE_BASE_NEIGHBORS`, a sealed note has no links of its own: `expectedGraphDigest` is sealed in their place. */
+/** In the short form (see `isShort`) a sealed note has no links of its own: `expectedGraphDigest` is sealed in their place. */
 export type NativeSealedNote = Pick<NativeSemanticNote, "path" | "sha256"> & Partial<Omit<NativeSemanticNote, "path" | "sha256">>;
 export type NativeMovePreflight = {
   contractVersion: 1;
@@ -108,7 +111,7 @@ export type NativeMoveObservation = {
 
 const ordinal = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
 export const sortedSemantic = <T>(values: readonly T[]): T[] =>
-  [...values].sort((a, b) => ordinal(JSON.stringify(a), JSON.stringify(b)));
+  values.map((value) => ({ value, text: JSON.stringify(value) })).sort((a, b) => ordinal(a.text, b.text)).map(({ value }) => value);
 
 /** Count-based semantic projection, not a Markdown renderer or graph transaction. */
 export function nativeGraphDigest(
@@ -139,10 +142,12 @@ function folderChain(folders: readonly string[], destinationPath: string): boole
 }
 
 type NativeMoveSealInput = Omit<NativeMovePreflight, "contractVersion" | "preconditionDigest" | "expectedGraphDigest" | "notes">;
-const isCrowded = (notes: readonly unknown[]): boolean => notes.length > NATIVE_MOVE_BASE_NEIGHBORS + 1;
+/** Many notes, or one with many links: only the digest of the links is sealed. The vault alone decides, so it always gives the same seal. */
+const isShort = (notes: readonly NativeSemanticNote[]): boolean => notes.length > NATIVE_MOVE_BASE_NEIGHBORS + 1 ||
+  notes.some((note) => [note.references, note.backlinks, note.unresolved].some((links) => links.length > NATIVE_MOVE_BASE_REFERENCES));
+const keepsLinks = (note: NativeSealedNote): note is NativeSemanticNote => !!note.references && !!note.backlinks && !!note.unresolved;
 
 function sealed(input: NativeMoveSealInput, notes: NativeSealedNote[], expectedGraphDigest: string): NativeMovePreflight {
-  const crowded = isCrowded(notes);
   const canonical = {
     bindingFingerprint: input.bindingFingerprint,
     sourcePath: input.sourcePath,
@@ -151,7 +156,7 @@ function sealed(input: NativeMoveSealInput, notes: NativeSealedNote[], expectedG
     // Left out when empty: every other seal keeps the bytes of earlier versions.
     ...(input.createsFolders?.length ? { createsFolders: [...input.createsFolders] } : {}),
     notes,
-    ...(crowded ? { expectedGraphDigest } : {}),
+    ...(notes.every(keepsLinks) ? {} : { expectedGraphDigest }),
   };
   if (Buffer.byteLength(JSON.stringify(canonical), "utf8") > NATIVE_MOVE_MAX_PLAN_BYTES) {
     throw new Error("move_snapshot_byte_limit");
@@ -174,7 +179,6 @@ function assertSealable(input: NativeMoveSealInput, notes: readonly NativeSealed
   }
 }
 
-/** The form depends on the number of files only, so the same vault always gives the same seal. */
 export function sealNativeMove(input: NativeMoveSealInput & { notes: NativeSemanticNote[] }): NativeMovePreflight {
   assertSealable(input, input.notes);
   for (const note of input.notes) {
@@ -189,11 +193,11 @@ export function sealNativeMove(input: NativeMoveSealInput & { notes: NativeSeman
   if (!input.updateLinks && (source.references.length || source.backlinks.length || source.unresolved.length)) {
     throw new Error("update_links_disabled_for_linked_note");
   }
-  const crowded = isCrowded(input.notes);
+  const short = isShort(input.notes);
   return sealed(input, sortedSemantic(input.notes.map((note): NativeSealedNote => ({
     path: note.path,
     sha256: note.sha256,
-    ...(crowded ? {} : {
+    ...(short ? {} : {
       references: sortedSemantic(note.references),
       backlinks: sortedSemantic(note.backlinks),
       unresolved: sortedSemantic(note.unresolved),
@@ -201,11 +205,10 @@ export function sealNativeMove(input: NativeMoveSealInput & { notes: NativeSeman
   }))), nativeGraphDigest(input.notes, input.sourcePath, input.destinationPath));
 }
 
-const keepsLinks = (note: NativeSealedNote): note is NativeSemanticNote => !!note.references && !!note.backlinks && !!note.unresolved;
-/** A crowded seal has no links to compute its graph from: the digest the Bridge computed is part of what is sealed. */
+/** A short seal has no links to compute its graph from: the digest the Bridge computed is part of what is sealed. */
 function resealed(value: NativeMovePreflight, input: NativeMoveSealInput): NativeMovePreflight {
-  if (value.notes.every(keepsLinks) && !isCrowded(value.notes)) return sealNativeMove({ ...input, notes: value.notes });
-  if (!isCrowded(value.notes) || value.notes.some((note) => note.references || note.backlinks || note.unresolved) ||
+  if (value.notes.every(keepsLinks) && !isShort(value.notes)) return sealNativeMove({ ...input, notes: value.notes });
+  if (value.notes.some((note) => note.references || note.backlinks || note.unresolved) ||
       !input.updateLinks || !/^[a-f0-9]{64}$/u.test(value.expectedGraphDigest)) throw new Error("invalid_move_snapshot");
   assertSealable(input, value.notes);
   return sealed(input, sortedSemantic(value.notes.map(({ path, sha256 }) => ({ path, sha256 }))), value.expectedGraphDigest);

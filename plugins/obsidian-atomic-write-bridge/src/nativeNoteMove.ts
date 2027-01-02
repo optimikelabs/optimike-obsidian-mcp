@@ -1,6 +1,8 @@
 import {
   NATIVE_MOVE_BASE_NEIGHBORS,
+  NATIVE_MOVE_BASE_REFERENCES,
   NATIVE_MOVE_MAX_NEIGHBORS,
+  NATIVE_MOVE_MAX_REFERENCES,
   nativeDigest,
   nativeGraphDigest,
   nativeMovePaths,
@@ -20,9 +22,9 @@ export class NativeMoveUnsettled extends Error { constructor() { super("metadata
 const SETTLE_WAIT_MS = 10_000;
 const SETTLE_POLL_MS = 200;
 
-/** A refusal caused by one precise file that cites the note. The file is named, nothing else is. */
+/** A refusal caused by one precise file: one that cites the note, or the note itself. The file is named, nothing else is. */
 export class NativeMoveBlockedByFile extends Error {
-  constructor(readonly reason: "note_being_edited" | "citing_file_unsupported", readonly path: string) { super(reason); }
+  constructor(readonly reason: "note_being_edited" | "citing_file_unsupported" | "move_reference_limit", readonly path: string) { super(reason); }
 }
 
 /** Closed refusal vocabulary the routes may disclose; anything else is reported as native_move_failed. */
@@ -67,8 +69,9 @@ export interface NativeMoveHost {
   missingFolders(path: string): string[] | null;
   /** Throws `NativeMoveBlockedByFile` when one of the files has changes Obsidian has not saved yet. */
   assertSettled(paths: readonly string[]): void;
-  /** `moved`: the note to move, refused as `move_neighborhood_limit` when more files cite it than any move allows. */
-  note(path: string, moved?: boolean): Promise<NativeSemanticNote>;
+  /** `moved`: the note to move, refused as `move_neighborhood_limit` when more files cite it than any move allows.
+   * `maxReferences`: the most links it may hold, `NATIVE_MOVE_MAX_REFERENCES` unless named. */
+  note(path: string, moved?: boolean, maxReferences?: number): Promise<NativeSemanticNote>;
   /** Files that cite another note of the name this one leaves or takes, by a link Obsidian will write again. */
   attracted(sourcePath: string, destinationPath: string): string[];
   /** Must revalidate the source/destination/preference immediately before renameFile,
@@ -121,7 +124,7 @@ export class NativeNoteMoveService {
     return this.entries.size + extraEntries <= 128 && this.bytes + extraBytes <= 8 * 1024 * 1024;
   }
 
-  /** `limit`: how many citing files the caller can follow. A server that names none reads the full seal of sixteen at most. */
+  /** `limit`: how many citing files the caller can follow. A server that names none reads only the seal that keeps every link. */
   async preflight(source: string, destination: string, limit: number = NATIVE_MOVE_BASE_NEIGHBORS): Promise<NativeMovePreflight> {
     for (const until = Date.now() + SETTLE_WAIT_MS; ;) {
       try { return await this.observe(source, destination, limit); }
@@ -138,7 +141,8 @@ export class NativeNoteMoveService {
     if (createsFolders === null || !(await this.host.absent(paths.destinationPath))) {
       throw new Error("destination_not_free");
     }
-    const first = await this.host.note(paths.sourcePath, true);
+    const maxReferences = limit > NATIVE_MOVE_BASE_NEIGHBORS ? NATIVE_MOVE_MAX_REFERENCES : NATIVE_MOVE_BASE_REFERENCES;
+    const first = await this.host.note(paths.sourcePath, true, maxReferences);
     const attracted = this.host.attracted(paths.sourcePath, paths.destinationPath);
     // Obsidian would ask the person about these links, and the move would wait for the answer.
     if (!updateLinks && attracted.length) throw new Error("update_links_disabled_for_linked_note");
@@ -146,7 +150,7 @@ export class NativeNoteMoveService {
       .filter((path) => path !== paths.sourcePath);
     if (incoming.length > limit) throw new Error("move_neighborhood_limit");
     const notes = [first];
-    for (const path of incoming) notes.push(await this.host.note(path));
+    for (const path of incoming) notes.push(await this.host.note(path, false, maxReferences));
     this.host.assertSettled(notes.map((note) => note.path));
     return sealNativeMove({ ...paths, bindingFingerprint: this.host.binding(), updateLinks,
       ...(createsFolders.length ? { createsFolders } : {}), notes });
@@ -201,7 +205,7 @@ export class NativeNoteMoveService {
         afterSha256: result.afterSha256,
       };
     } catch (error) {
-      const blocked = error instanceof NativeMoveBlockedByFile;
+      const blocked = error instanceof NativeMoveBlockedByFile && error.reason !== "move_reference_limit";
       const before = !mayHaveDispatched || blocked || error instanceof NativeMoveBeforeEffectConflict;
       entry.observation = {
         ...observation,

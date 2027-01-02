@@ -60,8 +60,9 @@ async function bridge(notes: Record<string, { text?: string; links?: string[]; t
     const result = await call("apply", { ...operation, sourcePath, destinationPath, bindingFingerprint });
     return { result, status: () => call("status", operation) };
   };
+  const apply = (body: object) => call("apply", { operationId: randomUUID(), ...body });
   const waiting = (destinationPath: string) => call("waiting", { destinationPath });
-  return { obsidian, plan, move, waiting, card, writeCanvas: (content: string) => writeFileSync(at("Board.canvas"), content), exists: (name: string) => existsSync(at(name)), close: () => rmSync(root, { recursive: true, force: true }) };
+  return { obsidian, plan, apply, move, waiting, card, writeCanvas: (content: string) => writeFileSync(at("Board.canvas"), content), exists: (name: string) => existsSync(at(name)), close: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 test("a rename that fails leaves none of the folders created for it", async () => {
@@ -141,6 +142,22 @@ test("two hundred notes may cite the moved one, its link to itself apart; one mo
       assert.deepEqual([wide.error?.reasonCode, wide.notes?.length], [reason, reason ? undefined : 201]);
       assert.equal((await b.plan("Free.md", "Hub.md")).error?.reasonCode, "move_neighborhood_limit", "an older server names no limit");
       for (const maxNeighbors of ["200", null, 1.5]) assert.equal((await b.plan("Free.md", "Hub.md", { maxNeighbors })).error?.reasonCode, "invalid_native_request");
+    } finally { b.close(); }
+  }
+});
+test("a note may hold two thousand links, for a server that asks for it; one more is refused and named", async () => {
+  const index = (count: number) => ({ links: ["Hub", ...Array(count - 1).fill("Else")], to: { Hub: "Hub.md", Else: "A.md" } });
+  for (const [count, old, wide] of [[200, undefined, undefined], [201, "move_reference_limit", undefined], [2000, "move_reference_limit", undefined], [2001, "move_reference_limit", "move_reference_limit"]] as const) {
+    const b = await bridge({ "Hub.md": {}, "Index.md": index(count) });
+    try {
+      for (const source of ["Hub.md", "Index.md"]) for (const [more, reason] of [[{}, old], [{ maxNeighbors: 200 }, wide]] as const) {
+        const { error } = await b.plan("Free.md", source, more);
+        assert.deepEqual([error?.reasonCode, error?.blockingPath], reason ? [reason, "Index.md"] : [undefined, undefined], `${count} ${source}`);
+      }
+      if (wide) continue;
+      const { preconditionDigest, bindingFingerprint } = await b.plan("Free.md", "Hub.md", { maxNeighbors: 200 });
+      assert.equal((await b.apply({ sourcePath: "Hub.md", destinationPath: "Free.md", preconditionDigest, bindingFingerprint })).outcome, "committed", String(count));
+      await new Promise((resolve) => setTimeout(resolve, 150)); // Obsidian indexes the links after the answer.
     } finally { b.close(); }
   }
 });

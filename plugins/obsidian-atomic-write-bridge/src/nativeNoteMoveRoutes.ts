@@ -9,7 +9,7 @@ import { choiceChanges, waitingLinks } from "./attractedLinks.js";
 import { canvasReferences } from "./canvasReferences.js";
 import { projectNoteLinks } from "./noteLinks.js";
 import {
-  NATIVE_MOVE_MAX_NEIGHBORS, NATIVE_MOVE_MAX_REFERENCES, isCanvasPath, nativeCitingPath, nativeMoveNeighborLimit, nativeNotePath, sealNativeMove,
+  NATIVE_MOVE_BASE_REFERENCES, NATIVE_MOVE_MAX_NEIGHBORS, NATIVE_MOVE_MAX_REFERENCES, isCanvasPath, nativeCitingPath, nativeMoveNeighborLimit, nativeNotePath, sealNativeMove,
   type NativeSemanticNote, type NativeMoveApply,
 } from "../../../src/services/nativeNoteMoveContract.js";
 import {
@@ -132,7 +132,8 @@ export function createNativeNoteMoveRoutes(
     physical(logical);
     return entry;
   }
-  async function note(logical: string, moved = false): Promise<NativeSemanticNote> {
+  async function note(logical: string, moved = false, maxReferences = NATIVE_MOVE_MAX_REFERENCES): Promise<NativeSemanticNote> {
+    const most = isCanvasPath(logical) ? NATIVE_MOVE_BASE_REFERENCES : maxReferences;
     // Obsidian counts other kinds of files among those that cite a note; only these two are known to be repaired.
     if (!/\.(?:md|canvas)$/iu.test(logical)) throw new NativeMoveBlockedByFile("citing_file_unsupported", logical);
     const entry = file(logical);
@@ -150,7 +151,7 @@ export function createNativeNoteMoveRoutes(
     const links = projectNoteLinks({
       sourcePath: logical, cacheAvailable: true, links: cache.links ?? [], embeds: cache.embeds ?? [],
       frontmatterLinks: cache?.frontmatterLinks ?? [], resolvedLinks: metadata.resolvedLinks,
-      unresolvedLinks: metadata.unresolvedLinks, limit: NATIVE_MOVE_MAX_REFERENCES + toItself,
+      unresolvedLinks: metadata.unresolvedLinks, limit: most + toItself,
       parseLinktext,
       resolveLink: (link, source) => metadata.getFirstLinkpathDest(link, source)?.path ?? null,
       validateSubpath: (targetPath, subpath) => {
@@ -163,15 +164,16 @@ export function createNativeNoteMoveRoutes(
       },
     });
     if (resolved !== beforeResolved) throw new NativeMoveUnsettled();
-    if (moved && links.coverage.backlinks.truncated) throw new Error("move_neighborhood_limit");
-    const refusal = links.outgoing.length > NATIVE_MOVE_MAX_REFERENCES || links.unresolved.length > NATIVE_MOVE_MAX_REFERENCES
+    if (moved && links.coverage.backlinks.total - toItself > NATIVE_MOVE_MAX_NEIGHBORS) throw new Error("move_neighborhood_limit");
+    const refusal = links.outgoing.length > most || links.unresolved.length > most
       ? "move_reference_limit" : linkCoverageRefusal(links.coverage);
-    if (refusal) throw isCanvasPath(logical) && refusal === "move_reference_limit" ? new NativeMoveBlockedByFile("citing_file_unsupported", logical) : new Error(refusal);
+    if (refusal === "move_reference_limit") throw new NativeMoveBlockedByFile(isCanvasPath(logical) ? "citing_file_unsupported" : refusal, logical);
+    if (refusal) throw new Error(refusal);
     if (isCanvasPath(logical)) {
       const canvas = canvasReferences(content, metadata.resolvedLinks[logical] ?? {});
       if (!canvas) throw new NativeMoveBlockedByFile("citing_file_unsupported", logical);
       const references = [...canvas.cards, ...canvas.links];
-      if (references.length > NATIVE_MOVE_MAX_REFERENCES) throw new NativeMoveBlockedByFile("citing_file_unsupported", logical);
+      if (references.length > most) throw new NativeMoveBlockedByFile("citing_file_unsupported", logical);
       return { path: logical, sha256: sha256(content), references, backlinks: links.backlinks, unresolved: links.unresolved };
     }
     return { path: logical, sha256: sha256(content),
