@@ -93,7 +93,7 @@ const MOVED_AWAY = "The note of the step marked undo_note_missing is not where t
 const GONE = "The note to put in the trash is no longer at its path: it went to the trash, or someone renamed or deleted it. This cannot be told apart, so the step is not marked done. Nothing more can be done here: look in the trash and ask the person.";
 const GIVEN_THEN_GONE = "Obsidian was asked to give this note back, and it is not at its path: someone may have renamed it since. Ask the person. Calling obsidian_undo_apply again with the same arguments creates it once more.";
 const FILLED = "The notes in emptyNotesFilled were empty, and their text was put back: Obsidian can leave a note empty when it is closed while it writes. Tell the person, who may have emptied one on purpose.";
-const LEFT_BEHIND = "The notes in linksNotRepaired may have a link that no longer leads where it did: Obsidian was closed while it repaired them, and nothing says for certain which note the link meant. They are left as they are. Tell the person, who can check these links.";
+const LEFT_BEHIND = "The notes in linksNotRepaired may have a link that no longer leads where it did: Obsidian was closed while it repaired them, and nothing says for certain which note the link meant, or someone renamed or deleted the note meanwhile. They are left as they are. Tell the person, who can check these links.";
 const UNDO_GIVES_BACK = "Undoing these moves (obsidian_undo_plan with this planRef as changeRef) gives every note its exact text back.";
 /** An earlier call of this run may have written. */
 const wroteBefore = (steps: readonly StepRecord[]) => steps.some(({ state, planRef }) => state === "done" || (planRef !== undefined && ["running", "uncertain"].includes(state)));
@@ -500,8 +500,8 @@ export class UndoRunner implements StepRunner {
         for (let retry = 0; ; retry++) {
           if (this.now() > until) return "later";
           const now = await this.engine.read(path);
-          // Away now, but a later step waits for it to move it: its links were not repaired here, and that is said.
-          if (!now) { if (steps.slice(index + 1).some((later) => later.step.type === "move" && later.step.from === path)) unrepaired.add(path); break; }
+          // Renamed or deleted by someone since: its links were not repaired here, and that is said.
+          if (!now) { unrepaired.add(path); break; }
           if (isCanvasPath(path)) { if (now.content === kept && now.content.includes(step.from)) unrepaired.add(path); break; }
           const fills = kept !== undefined && !isBlank(kept) && isBlank(now.content) && !this.emptiedByAi(path, seq);
           const { text: next, doubt } = await this.mended(fills ? this.lastText(path, seq) ?? kept : now.content, before, step, steps, kept);
