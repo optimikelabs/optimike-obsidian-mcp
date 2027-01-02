@@ -417,7 +417,8 @@ for counting, timestamp fallbacks and hash limits.
   that they leave the groups. An older Bridge and the headless modes return one
   ungrouped list and say so in `warnings`. So does a view of more than 2,000
   groups, and a group or hidden sort that reads `file.backlinks` on more than
-  1,000 notes: Obsidian would stop answering for seconds.
+  1,000 files, or the backlinks of another file by a formula on more than 100:
+  Obsidian would stop answering for too long.
 - The optional `bases_query.filter` is a JSON object. A property table such as
   `{"status":"open","priority":{"gte":2}}` requires all its conditions.
   Values can be scalars, non-empty scalar arrays (any match), or operator objects with

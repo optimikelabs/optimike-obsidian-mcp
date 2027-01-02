@@ -65,6 +65,7 @@ async function queryRoute({
   table = TABLE,
   removedAfterSelection,
   values = {},
+  resolvedLinks = {},
   exported,
 } = {}) {
   const { Bridge, TFile } = await loadBridge(exported);
@@ -90,7 +91,8 @@ async function queryRoute({
     on: () => ({}),
   });
   const calls = [];
-  const rows = notes.map((path) => ({ path, name: path.split("/").pop(), values: values[path] }));
+  const plugin = new Bridge();
+  const rows = notes.map((path) => ({ path, name: path.split("/").pop(), values: typeof values === "function" ? values(path, plugin) : values[path] }));
   const nativeQuery = fakeBaseQueryHandler(vault, { rows, table, calls });
   const handler = async (params) => {
     const result = await nativeQuery(params);
@@ -117,11 +119,11 @@ async function queryRoute({
       return route;
     },
   };
-  const plugin = new Bridge();
   plugin.app = {
     workspace: { onLayoutReady: (callback) => callback() },
     plugins: { plugins: { "obsidian-local-rest-api": { getPublicApi: () => api } } },
     metadataCache: {
+      resolvedLinks,
       getFileCache: (file) => ({
         frontmatter: {
           status: file.basename === "b" ? "closed" : "open",
@@ -265,10 +267,33 @@ test("a view sorted by a property it does not show keeps the order and the rows 
   assert.equal(BasesQueryResult.prototype.applySort.name, "applySort", "the class of Obsidian is given back");
 });
 
+test("the links of the vault are read once for the backlinks of a page, a group or a sort", async () => {
+  const notes = Array.from({ length: 40 }, (_, index) => `Notes/n${String(index).padStart(2, "0")}.md`);
+  // Each note links to the first one and to the next.
+  const resolvedLinks = Object.fromEntries(notes.map((name, index) => [name, { [notes[0]]: 1, ...(notes[index + 1] && { [notes[index + 1]]: 1 }) }]));
+  let read = 0, app;
+  // Like Obsidian: every note that links is looked at, once per row, and the answer is kept.
+  const values = (name, plugin) => { let kept; return { get "file.backlinks"() {
+    app = plugin.app;
+    return kept ??= Object.keys(app.metadataCache.resolvedLinks).filter((source) => (read++, Object.hasOwn(app.metadataCache.resolvedLinks[source], name)));
+  } }; };
+  const ask = async (view) => { read = 0; return (await (await queryRoute({ notes, values, resolvedLinks, table: { "file.backlinks.length": (row) => String(row.values["file.backlinks"].length) },
+    baseText: JSON.stringify({ formulas: { count: "file.backlinks.length" }, views: [{ type: "table", name: "V", order: ["file.name"], ...view }] }) }))({ limit: 500, evaluate: false })).payload; };
+  const column = await ask({ order: ["file.name", "file.backlinks"] });
+  assert.deepEqual(plain(column.rows[2].props["file.backlinks"]), [notes[1]]);
+  assert.equal(column.rows[0].props["file.backlinks"].length, 40);
+  assert.equal(read, 79, "the 79 links, not 40 notes times 40");
+  for (const view of [{ groupBy: { property: "file.backlinks", direction: "ASC" } }, { sort: [{ property: "formula.count", direction: "DESC" }] }, { order: ["file.backlinks"], sort: [{ property: "file.backlinks", direction: "DESC" }] }]) {
+    await ask(view);
+    assert.equal(read, 79, JSON.stringify(view));
+  }
+  assert.equal(app.metadataCache.resolvedLinks, resolvedLinks, "given back to Obsidian");
+});
+
 test("a view that would block Obsidian for seconds keeps its plain list", async () => {
   const many = (count, property) => { const notes = Array.from({ length: count }, (_, index) => `Notes/m${index}.md`);
     return { notes, values: Object.fromEntries(notes.map((name, index) => [name, { [property]: property === "note.state" ? `s${index}` : "x" }])) }; };
-  const ask = async (data, view, formulas = {}) => (await (await queryRoute({ ...data, table: { "file.backlinks.length": () => "1" },
+  const ask = async (data, view, formulas = {}) => (await (await queryRoute({ ...data, table: { "file.backlinks.length": () => "1", 'file("Notes/m1.md").backlinks.length': () => "1" },
     baseText: JSON.stringify({ formulas, views: [{ type: "table", name: "V", order: ["file.name"], ...view }] }) }))({ evaluate: false })).payload;
   const groupBy = (property) => ({ groupBy: { property, direction: "ASC" } }), sort = (property) => ({ sort: [{ property, direction: "ASC" }] });
   assert.equal((await ask(many(2000, "note.state"), groupBy("state"))).groups.total, 2000);
@@ -280,6 +305,13 @@ test("a view that would block Obsidian for seconds keeps its plain list", async 
       assert.equal("viewSort" in await ask(many(size, "note.other"), sort(property), count), given, `${property} ${size}`);
     }
   }
+  // The backlinks of another file cannot be read in advance.
+  const other = { count: 'file("Notes/m1.md").backlinks.length' };
+  for (const [size, given] of [[100, true], [101, false]]) assert.equal("viewSort" in await ask(many(size, "note.other"), sort("formula.count"), other), given, `other ${size}`);
+  // Only the formula that is read counts, with those it uses.
+  const own = { mine: "file.backlinks.length", count: "formula.mine", aside: other.count };
+  assert.equal("viewSort" in await ask(many(1000, "note.other"), sort("formula.mine"), own), true);
+  assert.equal("viewSort" in await ask(many(1000, "note.other"), sort("formula.count"), { ...own, mine: other.count }), false, "through another formula");
 });
 
 test("files that are not notes, which the screen shows, are announced and take their places", async () => {

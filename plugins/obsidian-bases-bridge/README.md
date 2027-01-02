@@ -198,8 +198,9 @@ ceux de la page, avec leur `position`. Un `sort` de la requête ordonne toutes l
 lignes sans suivre les groupes, et `warnings` le dit. Les groupes viennent de la
 classe publique `BasesQueryResult` d’Obsidian ; s’ils manquent, `groups` est
 absent et l’ordre reste celui de la liste. C’est aussi le cas au-delà de 2 000
-groupes, et au-delà de 1 000 notes pour un groupe ou un tri caché qui lit
-`file.backlinks` : Obsidian ne répondrait plus pendant plusieurs secondes.
+groupes, et au-delà de 1 000 fichiers pour un groupe ou un tri caché qui lit
+`file.backlinks` (100 pour une formule qui lit les rétroliens d’un autre
+fichier) : Obsidian ne répondrait plus pendant trop longtemps.
 
 La réponse ne contient que des notes. Si l’écran montre aussi des Canvas, des
 images ou d’autres fichiers dans la vue, `warnings` donne leur nombre. Comme à
@@ -209,7 +210,9 @@ Le Bridge 1.3.5 rend aussi les colonnes `file.*` que la vue affiche au-delà du
 nom, du chemin, du dossier, de l’extension, de la taille et des dates :
 `file.tags`, `file.links`, `file.backlinks`, `file.embeds`, `file.properties`,
 etc. Leur valeur est le texte d’Obsidian ; une liste devient un tableau de
-textes. Elles ne sont calculées que pour les lignes de la page.
+textes. Elles ne sont calculées que pour les lignes de la page. Pour les
+rétroliens, Obsidian relit les liens de tout le coffre à chaque ligne ; le Bridge
+les lit une seule fois pour la page, le groupe ou le tri.
 
 - `evaluate: true` renvoie les valeurs de formule des lignes de la page dans
   `computed` et dans les clés de formule de `props`, sous la forme texte que

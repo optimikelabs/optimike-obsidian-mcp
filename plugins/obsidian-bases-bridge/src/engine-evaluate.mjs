@@ -36,8 +36,10 @@ export const ENGINE_MAX_FORMULA_FILTER_ROWS = 1000;
  * which it does not answer; 2,000 take about 0.15 s. Past it, the rows come without their groups.
  */
 export const ENGINE_MAX_GROUPS = 2000;
-/** `file.backlinks` reads the links of the whole vault for each note: past this number, no group or hidden sort on it. */
+/** Past this number of files, no group or hidden sort on `file.backlinks`, even read in advance (see `readBacklinks`). */
 export const ENGINE_MAX_BACKLINK_ROWS = 1000;
+/** The same for a formula that reads the backlinks of another file: each one reads the links of the whole vault. */
+export const ENGINE_MAX_OTHER_BACKLINK_ROWS = 100;
 const PARSED_MARKER = "PARSED";
 const CANARY_OK_PREFIX = "oobb-canary:";
 // A known-good formula (string concatenation over a row field) and a formula
@@ -543,9 +545,52 @@ async function withViewResult(Result, viewName, beforeSort, call) {
   return { rows, result: same ? result : undefined };
 }
 
-/** True when reading this property of that many rows makes Obsidian search backlinks for too long. */
-const tooManyBacklinks = (property, rows, formulas) => rows > ENGINE_MAX_BACKLINK_ROWS &&
-  (/^file\.backlinks$/iu.test(property) || (property.startsWith("formula.") && Object.values(formulas).some((text) => /backlinks/iu.test(text))));
+const OWN_BACKLINKS = /(?<![\w.)\]])file\.backlinks\b/giu;
+
+/** Whether reading this property makes Obsidian look for backlinks: of the row itself, or of another file. */
+function backlinksRead(property, formulas) {
+  if (/^file\.backlinks$/iu.test(property)) return "own";
+  if (!property.startsWith("formula.")) return undefined;
+  // This formula and, from one to the next, those whose name it contains.
+  const names = [property.slice("formula.".length)];
+  for (const name of names) {
+    names.push(...Object.keys(formulas).filter((other) => !names.includes(other) && String(formulas[name]).includes(other)));
+  }
+  const texts = names.map((name) => String(formulas[name])).filter((text) => /backlinks/iu.test(text));
+  if (texts.length === 0) return undefined;
+  return texts.every((text) => !/backlinks/iu.test(text.replace(OWN_BACKLINKS, ""))) ? "own" : "other";
+}
+
+function tooManyBacklinks(property, rows, formulas) {
+  const read = backlinksRead(property, formulas);
+  return read !== undefined && rows > (read === "own" ? ENGINE_MAX_BACKLINK_ROWS : ENGINE_MAX_OTHER_BACKLINK_ROWS);
+}
+
+/**
+ * For the backlinks of one row, Obsidian reads the links of every note: 1.5 ms on 9,000 notes, during which it does
+ * not answer. This reads the links once, then has Obsidian make the list of each row from the notes that link to it
+ * only, in its own order. The list stays on the entry. All in one go: nothing else sees the reduced links.
+ */
+function readBacklinks(app, entries) {
+  const cache = app.metadataCache;
+  const links = cache?.resolvedLinks;
+  if (!links || typeof links !== "object") return;
+  const sources = new Map(entries.map((entry) => [entry.file.path, {}]));
+  for (const source of Object.keys(links)) {
+    for (const target of Object.keys(links[source])) {
+      const own = sources.get(target);
+      if (own) own[source] = links[source];
+    }
+  }
+  try {
+    for (const entry of entries) {
+      cache.resolvedLinks = sources.get(entry.file.path);
+      entry.getValue("file.backlinks");
+    }
+  } finally {
+    cache.resolvedLinks = links;
+  }
+}
 
 /**
  * The handler sorts only by the columns of a view; its screen also sorts by a property no column shows. Adds to what
@@ -554,9 +599,11 @@ const tooManyBacklinks = (property, rows, formulas) => rows > ENGINE_MAX_BACKLIN
  * Returns true when the view has such a sort and it is now followed, false when Obsidian does not allow it.
  */
 function followHiddenSort(app, result, entries, formulas) {
-  const hidden = result.config.getSort().map(({ property }) => property).filter((property) => !result.allProperties.includes(property));
-  if (hidden.length === 0) return undefined;
+  const sorted = result.config.getSort().map(({ property }) => property);
+  const hidden = sorted.filter((property) => !result.allProperties.includes(property));
   if (hidden.some((property) => tooManyBacklinks(property, entries.length, formulas))) return false;
+  if (sorted.some((property) => backlinksRead(property, formulas))) readBacklinks(app, entries);
+  if (hidden.length === 0) return undefined;
   const fileProperties = entries[0]?.constructor.FILE_PROPERTIES ?? [];
   if (entries.length > 0 && fileProperties.length === 0) return false;
   const known = (property) => {
@@ -571,10 +618,11 @@ function followHiddenSort(app, result, entries, formulas) {
 }
 
 /** The groups of a view as its screen shows them, each with its rows in order; undefined when Obsidian does not give them. */
-function screenGroups(result, type, formulas) {
+function screenGroups(app, result, type, formulas) {
   const { groupBy, groupOrder } = result?.config ?? {};
   if (!groupBy || tooManyBacklinks(groupBy.property, result.data.length, formulas)) return undefined;
   try {
+    if (backlinksRead(groupBy.property, formulas)) readBacklinks(app, result.data);
     if (new Set(result.data.map((entry) => String(entry.getValue(groupBy.property)))).size > ENGINE_MAX_GROUPS) return undefined;
     const groups = result.groupedData.map((group) => ({
       key: group.hasKey() ? group.key.toString() : null,
@@ -608,6 +656,17 @@ function cellText(entry, column) {
   }
 }
 
+/** The `file.*` columns of these entries, one object per entry. Without an entry, its object is empty. */
+function readCells(app, entries, columns) {
+  const known = entries.filter(Boolean);
+  try {
+    if (columns.includes("file.backlinks")) readBacklinks(app, known);
+  } catch {
+    // Each cell is then read on its own, or left out.
+  }
+  return entries.map((entry) => entry ? Object.fromEntries(columns.map((column) => [column, cellText(entry, column)])) : {});
+}
+
 function engineFailure(error) {
   return {
     available: false,
@@ -638,15 +697,15 @@ function prepareQuery(deps, path, text) {
  * selected. `viewIndex` is the index of the view in `views`; a negative or
  * missing index means no view (global filters only, no limit).
  *
- * Returns { available: true, formulas: string[], paths: string[], otherFiles, cell, groups?, hiddenSort? } or
+ * Returns { available: true, formulas: string[], paths: string[], otherFiles, cells, groups?, hiddenSort? } or
  * { available: false, reason }. `groups` is there when the view has groups and
  * Obsidian gives them: { order, list: [{ key: string | null, paths }] }.
  * `paths` holds the notes of the view, in the order and within the limit of the
  * screen; `otherFiles` is the number of other files the screen shows with them.
  * `hiddenSort: true` says that the view sorts by a property it does not show,
  * and that the rows follow it.
- * `cell(index, column)` reads a `file.*` column of one row, and only then makes
- * Obsidian compute it: `file.backlinks` reads the links of the whole vault.
+ * `cells(indexes, columns)` reads `file.*` columns of these rows, and only then
+ * makes Obsidian compute them.
  */
 export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
   return runExclusive(async () => {
@@ -674,8 +733,8 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
         formulas: names,
         paths: notes.map((index) => shown[index]),
         otherFiles: shown.length - notes.length,
-        cell: (index, column) => (result ? cellText(result.data[notes[index]], column) : undefined),
-        groups: screenGroups(result, baseView?.type, formulas),
+        cells: (indexes, columns) => readCells(deps.app, indexes.map((index) => result?.data[notes[index]]), columns),
+        groups: screenGroups(deps.app, result, baseView?.type, formulas),
         hiddenSort: result ? hiddenSort : undefined,
       };
     } catch (error) {
