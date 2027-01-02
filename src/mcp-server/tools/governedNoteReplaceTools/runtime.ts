@@ -1355,7 +1355,10 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
   private undoEngine(rest: ObsidianRestApiService, moves: NativeNoteMoveBackend, creates: NoteCreateBackend, deletes: NoteDeleteBackend): UndoEngine {
     const move = this.nativeMove!, create = this.noteCreate!, trash = this.noteDelete!;
     const operationStatus = async (planRef: string): Promise<UndoReceipt> => {
-      if (planRef.startsWith(NATIVE_MOVE_PREFIX)) return move.status(planRef);
+      if (planRef.startsWith(NATIVE_MOVE_PREFIX)) {
+        const { receipt, running } = await move.observe(planRef);
+        return { ...receipt, running };
+      }
       if (planRef.startsWith(NOTE_CREATE_PREFIX)) return create.status(planRef);
       if (planRef.startsWith(NOTE_DELETE_PREFIX)) return trash.status(planRef);
       return this.status(PLAN_REF_PREFIX + planRef.slice(planRef.lastIndexOf(":") + 1));

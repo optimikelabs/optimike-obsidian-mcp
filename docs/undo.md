@@ -12,7 +12,7 @@ This does not touch Obsidian's own history (Ctrl+Z) or File Recovery.
 | `obsidian_undo_plan` | Shows what the undo would do, step by step. Writes nothing. Takes the `planRef` of the change, or a `changeRef` from the list. |
 | `obsidian_undo_apply` | Carries out the previewed undo. If it stops or the reply is lost, call it again with the same arguments: finished steps are never repeated. |
 
-The preview lists in `affectedPaths` every note the undo moves or writes, and every file that links to a note that goes back, or by a short link to another note of the same name, because Obsidian will repair those links. The rules of your vault and the closed folders apply to all of them. Beyond 50, the answer gives the first 10 and their number in `affectedPathsTotal`; beyond 50 steps, `steps` keeps the notes that move and the steps with something to say, next to `stepsTotal` and `stepsDone`. Two lists are always whole: `linksRepairedOnly`, and `sameNamePaths`, given when `affectedPaths` is cut, which names the files that do not link to a moved note but to another one of the same name. The other lists are cut in the same way, with a `Total`.
+The preview lists in `affectedPaths` every note the undo moves or writes, and every file that links to a note that goes back, or by a short link to another note of the same name, because Obsidian will repair those links. The rules of your vault and the closed folders apply to all of them. Beyond 50, the answer gives the first 10 and their number in `affectedPathsTotal`; beyond 50 steps, `steps` keeps the notes that move and the steps with something to say, next to `stepsTotal` and `stepsDone`. The lists of notes to look at are always whole: `linksRepairedOnly`, `linksNotRepaired`, `emptyNotesFilled`, and `sameNamePaths`, given when `affectedPaths` is cut, which names the files that do not link to a moved note but to another one of the same name. The other lists are cut in the same way, with a `Total`.
 
 A preview stays valid for 24 hours. Every step goes through the same governed operations as an ordinary write, with the same checks and the same receipts.
 
@@ -50,7 +50,7 @@ A refused preview writes nothing.
 | `undo_text_expired` | The previous text was erased (age or size limit). |
 | `undo_note_too_large` | The deleted note was over 2 MiB: its text was not kept. |
 | `undo_not_recorded` | The tool is not covered, or the change predates this feature. |
-| `undo_origin_uncertain` | It is not known whether the change was written. Read its own status first. A move that Obsidian was making when it closed can be undone if the note is at its new path, unchanged; a note that this stop left empty gets its text back. |
+| `undo_origin_uncertain` | It is not known whether the change was written. Read its own status first. A move that Obsidian was making when it closed can be undone if the note is at its new path, even when someone wrote in it since. |
 | `undo_already_undone` | Already undone, wholly or in part. `redoRef` brings it back. When `planRef` is given too, that undo was started and is not finished: `obsidian_undo_apply` with this `planRef` and any `idempotencyKey` finishes it, also from another conversation. The list marks it `unfinished`. |
 | `undo_requires_obsidian` | Obsidian does not answer. The list still works. |
 | `undo_bridge_update_required` | Giving a deleted note back needs a newer Atomic Write Bridge. |
@@ -63,7 +63,9 @@ If a link to a note that goes back is written after the preview, in a file the p
 
 Dates kept up to date by a supported date plugin do not count as a change. When that plugin saves its date, Obsidian writes the whole header of the note again and drops the comments and the spelling of its properties. This does not block an undo either, but the plugin does it again after the undo: the preview warns with `header_reformatted_by_date_plugin`, and the result names these notes in `headersReformatted` instead of counting them in `exactNotes`. A note without a creation date can be undone like any other.
 
-An undo interrupted by a crash can wait up to 30 seconds before it resumes. It resumes only when nothing from the first attempt can still reach the vault. When that cannot be proven, the step stays `uncertain`, and nothing is announced as done. A deletion is announced as done only when the Bridge confirms it: if Obsidian was restarted in between, look in the vault and in the trash.
+**An empty note gets its text back.** When Obsidian closes while it writes, it can leave a note empty; the person may also have emptied it. Nothing on the disk tells one from the other, and an empty note holds nothing to lose, so the undo puts the kept text back. It always says so: `empty_notes_get_text_back` names these notes in the preview when they are already empty, and `emptyNotesFilled` names them in the final answer. Only a move, an undo or a batch during which Obsidian closed does this. A note that the AI emptied itself through this server stays empty, and `linksRepairedOnly` names it.
+
+An undo interrupted by a crash can wait up to 30 seconds before it resumes. It resumes only when nothing from the first attempt can still reach the vault. When Obsidian closed during the rename itself, the same call finishes what Obsidian had left: each link to the old path, in the notes as they are now. A link that cannot be finished is not announced as repaired: `linksNotRepaired` names the note, to correct by hand. When that cannot be proven, the step stays `uncertain`, and nothing is announced as done. A deletion is announced as done only when the Bridge confirms it: if Obsidian was restarted in between, look in the vault and in the trash.
 
 ## Permissions
 

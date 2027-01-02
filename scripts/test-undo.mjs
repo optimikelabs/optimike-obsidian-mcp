@@ -1043,7 +1043,7 @@ sections["large-index"] = async () => {
 sections["move-halfway"] = async () => {
   const t = await setup("move-halfway");
   const notes = { "Hub.md": "hub [[Hub]]\n", ...Object.fromEntries([...Array(8).keys()].map((i) => [`N${i}.md`, `${i} [[Hub]] et [[Hub|lui]]\r\n`])) };
-  for (const [label, touch, undone] of [["left as it was", () => {}, true], ["written since", () => t.vault.set("D/Autre.md", `${t.vault.notes.get("D/Autre.md")}une phrase\n`), false],
+  for (const [label, touch, undone] of [["left as it was", () => {}, true], ["written since", () => t.vault.set("D/Autre.md", `${t.vault.notes.get("D/Autre.md")}une phrase\n`), "D/Autre.md"],
     ["another note came back at the old path", () => t.vault.set("Hub.md", "nouvelle\n"), false]]) {
     t.reset(notes, ["D"]);
     const before = t.vault.bytes();
@@ -1055,8 +1055,10 @@ sections["move-halfway"] = async () => {
     if (!undone) { await t.refused(moved.planRef, "undo_origin_uncertain"); continue; }
     assert.deepEqual([t.vault.notes.has("Hub.md"), t.vault.notes.get("N0.md"), t.vault.notes.get("N7.md")], [false, "0 [[Autre]] et [[Autre|lui]]\r\n", notes["N7.md"]]);
     const back = await t.undo(moved.planRef);
-    assert.deepEqual([back.exactNotes, back.linksRepairedOnly], [9, []]);
-    assert.deepEqual(t.vault.bytes(), before, "to the byte, repaired or not");
+    // What someone wrote in the moved note stays, and the note is named. All the rest is as before, repaired or not.
+    const wrote = undone !== true;
+    assert.deepEqual([back.exactNotes, back.linksRepairedOnly], wrote ? [8, ["Hub.md"]] : [9, []], label);
+    assert.deepEqual(t.vault.bytes(), wrote ? { ...before, "Hub.md": `${before["Hub.md"]}une phrase\n` } : before, label);
   }
   await t.end();
 };
@@ -1090,6 +1092,82 @@ sections.redo = async () => {
   await t.end();
 };
 
+// --- 7 again. Obsidian closed during the rename of an undo, of a redo or of a batch: everything follows, and what was empty is said ---
+/** The next rename stops halfway: some notes keep their old link, others are left empty. */
+const cutRename = (vault, old, blank, after = () => {}) => {
+  let prior;
+  vault.before = (route) => { if (route === "/native-note-move/apply") prior = new Map(vault.notes); };
+  vault.after = (route) => {
+    if (route !== "/native-note-move/apply") return;
+    vault.before = vault.after = undefined;
+    for (const note of old) vault.notes.set(note, prior.get(note));
+    for (const note of blank) vault.notes.set(note, "");
+    vault.restart(); after();
+    return "drop";
+  };
+};
+const MOVED = { sourcePath: "Hub.md", destinationPath: "D/Autre.md" };
+const citing = (count) => Object.fromEntries([...Array(count).keys()].map((i) => [`N${i}.md`, `${i} [[Hub]]\r\n`]));
+sections["cut-rename"] = async () => {
+  const t = await setup("cut-rename"), finish = async (plan) => { await t.apply(plan); return t.apply(plan); };
+  for (const count of [8, 40]) for (const [old, blank] of [[["N3.md", "N4.md"], []], [[], ["N5.md"]], [["N3.md", "N4.md"], ["N5.md"]]]) {
+    const label = `${count} ${old} ${blank}`;
+    t.reset({ "Hub.md": "hub\n", ...citing(count) }, ["D"]);
+    const before = t.vault.bytes(), { planRef } = await t.server.write("obsidian_note_move", MOVED), moved = t.vault.bytes();
+    const undo = await t.plan(planRef);
+    cutRename(t.vault, old, blank);
+    const undone = await finish(undo);
+    assert.deepEqual([undone.state, t.vault.bytes(), undone.linksRepairedOnly, undone.linksNotRepaired, undone.emptyNotesFilled], ["done", before, [], undefined, blank.length ? blank : undefined], label);
+    if (blank.length) assert.match(undone.guidance, /were empty, and their text was put back/u);
+    const redo = await t.plan(undo.planRef);
+    cutRename(t.vault, old, blank);
+    const redone = await finish(redo);
+    assert.deepEqual([redone.state, t.vault.bytes(), redone.linksRepairedOnly], ["done", moved, []], `redo, ${label}`);
+    await t.undo(redo.planRef);
+    assert.deepEqual(t.vault.bytes(), before, `undone again, ${label}`);
+  }
+  // Someone wrote, before the same call, in the note that moved and in one left with its old link: both texts stay, both notes are named.
+  t.reset({ "Hub.md": "hub\n", ...citing(8) }, ["D"]);
+  const before = t.vault.bytes(), undo = await t.plan((await t.server.write("obsidian_note_move", MOVED)).planRef);
+  cutRename(t.vault, ["N3.md"], [], () => { for (const note of ["Hub.md", "N3.md"]) t.vault.notes.set(note, `${t.vault.notes.get(note)}phrase\n`); });
+  const view = await finish(undo);
+  assert.deepEqual([view.state, view.linksRepairedOnly.sort()], ["done", ["Hub.md", "N3.md"]], JSON.stringify(view));
+  assert.deepEqual(t.vault.bytes(), { ...before, "Hub.md": "hub\nphrase\n", "N3.md": "3 [[Hub]]\r\nphrase\n" });
+  // The move itself was cut, then someone wrote in the note: it can still be taken back.
+  t.reset({ "Hub.md": "hub\n", ...citing(8) }, ["D"]);
+  cutRename(t.vault, ["N3.md"], [], () => t.vault.notes.set("D/Autre.md", "hub\nphrase\n"));
+  const cut = await t.server.write("obsidian_note_move", MOVED);
+  assert.equal(cut.outcome, "outcome_unknown");
+  assert.equal((await t.undo(cut.planRef)).state, "done");
+  assert.deepEqual(t.vault.bytes(), { ...before, "Hub.md": "hub\nphrase\n" });
+  // A batch goes on by the same call.
+  t.reset({ "Hub.md": "hub\n", "B.md": "b [[Hub]]\n", ...citing(8) }, ["D"]);
+  const key = randomUUID(), moves = [MOVED, { sourcePath: "B.md", destinationPath: "D/B2.md" }], start = t.vault.bytes();
+  const plan = await t.server.call("obsidian_note_move_plan", { moves, idempotencyKey: key }), go = () => t.server.call("obsidian_note_move_apply", { planRef: plan.planRef, idempotencyKey: key });
+  cutRename(t.vault, ["N3.md"], ["N5.md"]);
+  await go();
+  const done = await go();
+  assert.deepEqual([done.state, done.emptyNotesFilled, [...t.vault.notes.keys()].filter((note) => t.vault.links(note).some((link) => !link.to))], ["done", ["N5.md"], []], JSON.stringify(done));
+  await t.undo(plan.planRef);
+  assert.deepEqual(t.vault.bytes(), start);
+  await t.end();
+};
+// An empty note gets its text back, and it is said before and after. One the AI emptied itself stays empty.
+sections["empty-note"] = async () => {
+  const t = await setup("empty-note");
+  for (const ai of [false, true]) {
+    t.reset({ "Hub.md": "hub\n", ...citing(8) }, ["D"]);
+    const before = t.vault.bytes();
+    cutRename(t.vault, ["N3.md"], []);
+    const { planRef } = await t.server.write("obsidian_note_move", MOVED);
+    if (ai) await t.server.write("obsidian_note_replace", { path: "N5.md", nextContent: "", expectedBeforeSha256: sha256(t.vault.notes.get("N5.md")) });
+    else t.vault.notes.set("N5.md", "");
+    const view = await t.undo(planRef);
+    assert.deepEqual([view.warnings.find(({ code }) => code === "empty_notes_get_text_back")?.paths, view.emptyNotesFilled, view.linksRepairedOnly], ai ? [undefined, undefined, ["N5.md"]] : [["N5.md"], ["N5.md"], []], JSON.stringify(view));
+    assert.deepEqual(t.vault.bytes(), ai ? { ...before, "N5.md": "" } : before);
+  }
+  await t.end();
+};
 // An undo or a redo left halfway, taken back since, then called again: it says so, and moves nothing.
 sections.overtaken = async () => {
   const t = await setup("overtaken"), half = async (plan) => {

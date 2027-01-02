@@ -10,6 +10,8 @@ export type UndoReceipt = {
   outcome: string | null;
   refusal?: { reasonCode: string };
   graph_postflight?: string;
+  /** Moves: the Bridge is still executing this very operation. */
+  running?: boolean;
   /** Moves: the files Obsidian will rewrite, and the note itself. */
   affectedPaths?: string[];
 };

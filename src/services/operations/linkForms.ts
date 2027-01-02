@@ -27,6 +27,38 @@ export const maskedLinksSha256 = (text: string): string => textSha256(split(text
 /** How many links to files of the vault the text holds, whether they lead somewhere or not. */
 export const countLinks = (text: string): number => split(text).targets.filter((target) => target && !/^<?[a-z][a-z0-9+.-]*:/iu.test(target)).length;
 
+/**
+ * Both texts are the same note, written in since: one line of words at least is still there, links apart. A note that had
+ * no such line is taken for the same.
+ */
+export function stillSays(kept: string, now: string): boolean {
+  const lines = (text: string) => split(text).rest.join("\0").split(/\r?\n/u).map((line) => line.trim());
+  const words = lines(kept).filter((line) => /[\p{L}\p{N}]/u.test(line)), there = new Set(lines(now));
+  return words.length === 0 || words.some((line) => there.has(line) || [...there].some((other) => other.startsWith(line)));
+}
+
+/** The link targets of the text, as they are written. */
+export const linkTargets = (text: string): string[] => split(text).targets;
+
+/**
+ * The same text with some link targets written otherwise, every other byte kept. `paths` gives the new path of each target,
+ * without the extension. `undefined` when a header could no longer be read: a quote in the new name, inside quotes.
+ */
+export function respellLinks(text: string, paths: ReadonlyMap<string, string>): string | undefined {
+  const header = frontmatterEnvelope(text);
+  if (header && split(text.slice(0, header.end)).targets.some((target) => /['"]/u.test(paths.get(target) ?? ""))) return undefined;
+  const { rest, targets } = split(text);
+  return rest.reduce((all, part, index) => {
+    if (index % 2 === 0 && index / 2 < targets.length) {
+      const target = targets[index / 2], path = paths.get(target), markdown = part.endsWith("](");
+      if (path === undefined) return all + part + target;
+      const named = markdown || /\.md\\?$/iu.test(target) ? `${path}.md` : path;
+      return all + part + (!markdown ? named + (target.endsWith("\\") ? "\\" : "") : target.startsWith("<") ? `<${named}>` : encodeURI(named).replace(/[()#?]/gu, (sign) => `%${sign.charCodeAt(0).toString(16)}`));
+    }
+    return all + part;
+  }, "");
+}
+
 export type LinkPair = { kept: string; now: string };
 /** The links spelled differently in the two texts, or `undefined` when anything else differs. */
 export function linkSpellingPairs(kept: string, now: string): LinkPair[] | undefined {

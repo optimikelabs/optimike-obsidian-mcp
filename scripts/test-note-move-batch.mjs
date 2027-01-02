@@ -741,6 +741,14 @@ sections["edited-after-cut"] = async () => {
     closed = false; t.vault.route = route; t.vault.after = undefined; t.vault.restart();
     touch(t.vault.notes);
     const text = t.vault.bytes();
+    // Written in at its new path: it is the same note, and the batch goes on.
+    if (label === "edited") {
+      assert.equal((await t.apply(plan)).state, "done", label);
+      assert.deepEqual([t.moved(), t.vault.notes.get(to(2)).endsWith(" une phrase")], [FOUR.map(from), true], `${label}: each note moved once`);
+      await t.undo(plan.planRef);
+      assert.ok(t.vault.notes.get(from(2)).endsWith(" une phrase") && FOUR.every((i) => t.vault.notes.has(from(i))), label);
+      continue;
+    }
     for (const turn of [1, 2]) {
       const view = await t.apply(plan);
       assert.deepEqual([view.state, states(view), view.steps[1].reasonCode, view.nextAction], ["uncertain", ["done", "uncertain", "pending", "pending"], "move_note_missing", "plan"], `${label} ${turn}: ${JSON.stringify(view)}`);

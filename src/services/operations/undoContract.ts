@@ -121,6 +121,10 @@ export type RunView = {
   exactNotes: number;
   /** Notes someone edited since: their text was kept, only their links were repaired by Obsidian. */
   linksRepairedOnly: string[];
+  /** Notes found empty after Obsidian was closed in the middle of a write: their kept text was put back. */
+  emptyNotesFilled?: string[];
+  /** Notes with a link that a cut move left behind, and that could not be written again: it leads nowhere, or to another note. */
+  linksNotRepaired?: string[];
   /** Notes given back whose header an active date plugin writes again: comments and spelling of the properties go. */
   headersReformatted?: string[];
   /** Where the person finds the setting that stopped this run, or how to go on after a file the preview did not name. */

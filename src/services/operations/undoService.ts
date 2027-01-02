@@ -10,7 +10,7 @@ import { isUnavailable, reasonOf, type UndoEngine } from "./undoEngine.js";
 import { EARLIER_CHANGES_LOST, type UndoRecorder } from "./undoRecorder.js";
 import { capability, isServerModeRefusal, permissionMessage, settingName, type Grant } from "./undoPermission.js";
 import { refuseUndo as refuse, type UndoFacts } from "./undoRefusal.js";
-import { isBlank, RUN_PLAN_LIFETIME_MS, unchangedSince, UndoRunner } from "./undoRunner.js";
+import { arrived, isBlank, RUN_PLAN_LIFETIME_MS, unchangedSince, UndoRunner } from "./undoRunner.js";
 import type { StoredChange, StoredRun, UndoStore } from "./undoStore.js";
 import { withoutDates } from "./undoText.js";
 
@@ -23,7 +23,7 @@ function refusePermission(grant: Grant | "server"): never {
   refuse("undo_permission_missing", { setting }, permissionMessage(setting));
 }
 
-export type UndoWarning = { code: "content_changed_since_move" | "incoming_links_will_break" | "links_repaired_not_exact" | "copy_stays_in_trash" | "file_dates_not_restored" | "header_reformatted_by_date_plugin" | "created_folders_stay"; paths?: string[] };
+export type UndoWarning = { code: "content_changed_since_move" | "incoming_links_will_break" | "links_repaired_not_exact" | "copy_stays_in_trash" | "file_dates_not_restored" | "header_reformatted_by_date_plugin" | "created_folders_stay" | "empty_notes_get_text_back"; paths?: string[] };
 export type ChangeView = {
   changeRef: string | null; kind: string; tool: string; paths: string[]; noteCount: number; at: string; thisConnection: boolean;
   undo: { state: "kept" | "unavailable"; reasonCode?: string }; undoneBy: string | null; undoOf: string | null;
@@ -153,7 +153,11 @@ export class UndoService {
     let steps: Step[];
     try {
       const applied: StoredChange[] = [];
-      for (const change of changes) if (await this.wasApplied(change).catch((error) => this.uncertainStep(error, changeRef, change))) applied.push(change);
+      // A note that a move of the group rewrote gets the text kept by that move: what became of a later write on it changes nothing.
+      const moved = changes.filter((change) => change.kind === "move" && change.outcome !== "not_applied");
+      const covered = (change: StoredChange) => change.kind === "edit" && moved.some((move) => move.seq < change.seq &&
+        (move.newPath === change.path || this.store.imagePaths(move.operationId).some((image) => image.path === change.path)));
+      for (const change of changes) if (covered(change) || await this.wasApplied(change).catch((error) => this.uncertainStep(error, changeRef, change))) applied.push(change);
       if (applied.length === 0) refuse("undo_not_applied");
       steps = await this.steps(applied, status, warnings);
       if (steps.length === 0) refuse("undo_text_expired");
@@ -221,11 +225,11 @@ export class UndoService {
       // Written or not, someone wrote after it: the text of the note is theirs.
       if (now && (kept === undefined || undated(now.content) !== undated(kept))) refuse("undo_note_changed", this.laterChanges([change.path!], change.seq));
     }
-    // Obsidian closed in the middle of this move: the note left its path and is at the new one, as it was. What was kept gives the rest back.
+    // Obsidian closed in the middle of this move: the note left its path and is at the new one, as it was or written in since. What was kept gives the rest back.
     if (change.kind === "move" && outcome === "outcome_unknown" && !await this.engine.read(change.path!)) {
       const now = await this.engine.read(change.newPath!), kept = this.store.imageText(change.operationId, change.path!);
       const said = (text: string) => maskedLinksSha256(withoutDates(text, change.dateKeys));
-      if (now && kept !== undefined && said(now.content) === said(kept)) return true;
+      if (now && kept !== undefined && (said(now.content) === said(kept) || arrived(kept, now.content))) return true;
     }
     return refuse("undo_origin_uncertain", { statusTool: `${change.tool}_status`, planRef: change.changeRef! });
   }
@@ -303,6 +307,13 @@ export class UndoService {
       const others = unique([...planned.flatMap((step) => step.others ?? []), ...[...texts.keys()].filter((path) => !cited.has(path))]);
       if (others.length) planned[0].others = others;
     }
+    // Read before only when Obsidian was closed during the move: nothing else leaves a note empty.
+    const empty: string[] = [];
+    for (const change of moves) if (change.outcome !== "committed") for (const { path: kept } of this.store.imagePaths(change.operationId)) {
+      const path = moves.find((move) => move.path === kept)?.newPath ?? kept, now = await this.engine.read(path);
+      if (now && this.runner.leftEmpty(now.content, this.store.imageText(change.operationId, kept) ?? "", path, change)) empty.push(path);
+    }
+    if (empty.length) warnings.push({ code: "empty_notes_get_text_back", paths: unique(empty) });
     if (created.length) warnings.push({ code: "created_folders_stay", paths: unique(created) });
     if (moves.length) { this.granted(status, "edit", { ...moves[0], kind: "move" }); steps.push(...texts.values()); }
 
