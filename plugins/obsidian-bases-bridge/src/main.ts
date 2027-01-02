@@ -1882,7 +1882,7 @@ export default class BasesBridgePlugin extends Plugin {
       (this.getValueForRef(row.file, prop, schema, row.values) ?? null) !== null));
     const ignored = [...new Set(asked.filter((spec) => !followed.includes(spec)).map(({ prop }) => prop))];
     if (ignored.length > 0) {
-      addWarnings([`\`sort\` changes nothing for ${ignored.join(", ")}: none of these rows has a value to sort by.${
+      addWarnings([`\`sort\` changes nothing for ${ignored.join(", ")}: none of these rows has a value it can sort by.${
         ignored.some((prop) => prop.startsWith("file.")) ? " File columns it sorts by: file.name, file.path, file.folder, file.ext, file.size, file.ctime, file.mtime." : ""}`]);
     }
     if (groups && followed.length > 0) addWarnings(["These rows follow the requested sort, not the groups of the view."]);

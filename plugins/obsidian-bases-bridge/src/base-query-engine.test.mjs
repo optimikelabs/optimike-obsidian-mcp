@@ -287,7 +287,7 @@ test("a sort on a shown column the screen does not know is skipped, as on screen
 test("a requested sort that changes nothing is announced, and a grouped view keeps its groups", async () => {
   const ask = async (view, ...props) => plain((await (await queryRoute({ ...STATES, baseText: JSON.stringify({ views: [{ type: "table", name: "V", order: ["file.name"], ...view }] }) }))({ sort: props.map((prop) => ({ prop, dir: "desc" })), evaluate: false })).payload);
   const files = " File columns it sorts by: file.name, file.path, file.folder, file.ext, file.size, file.ctime, file.mtime.";
-  const nothing = (names) => `\`sort\` changes nothing for ${names}: none of these rows has a value to sort by.`;
+  const nothing = (names) => `\`sort\` changes nothing for ${names}: none of these rows has a value it can sort by.`;
   for (const prop of ["file.backlinks", "file.tags", "file.links", "file.basename"]) assert.deepEqual((await ask({}, prop)).warnings, [nothing(prop) + files], prop);
   for (const prop of ["never", "Status", "formula.gone"]) assert.deepEqual((await ask({}, prop)).warnings, [nothing(prop)], prop);
   assert.deepEqual((await ask({}, "never", "file.tags", "file.name")).warnings, [nothing("never, file.tags") + files]);
