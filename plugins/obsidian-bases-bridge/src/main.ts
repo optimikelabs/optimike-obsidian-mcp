@@ -17,6 +17,7 @@ import {
 import {
   ENGINE_MAX_FORMULA_FILTER_ROWS,
   EngineRequestError,
+  MAX_LIST_ITEMS,
   evaluateBaseFormulas,
   evaluateRowsWithEngine,
   parseEvaluateRequest,
@@ -647,11 +648,14 @@ type BaseQueryRow = {
   file: { path: string; name: string };
   props: Record<string, any>;
   computed?: Record<string, string | null>;
+  /** The full length of each list of `props` that is cut. */
+  truncated?: Record<string, number>;
   /** The title of its group in a grouped view; null for a note without a value. */
   group?: string | null;
 };
 /** The `file.*` columns that only Obsidian's engine knows; undefined for one it does not give. */
 type FileCells = Record<string, string | string[] | null | undefined>;
+type RowCells = { values: FileCells; truncated: Record<string, number> };
 type QueryCandidateRow = {
   file: TFile;
   group?: number;
@@ -1743,7 +1747,7 @@ export default class BasesBridgePlugin extends Plugin {
     const source = supportedFilterSnapshot ? "fallback" : "engine";
     let candidates: QueryCandidateRow[] = [];
     let hiddenSort: boolean | undefined;
-    let readCells: ((indexes: number[], columns: string[]) => FileCells[]) | undefined;
+    let readCells: ((indexes: number[], columns: string[]) => RowCells[]) | undefined;
     let groups: { order: string; list: Array<{ key: string | null; paths: string[] }> } | undefined;
     const engineDeps = { app: this.app, parseYaml, stringifyYaml, obsidianVersion: apiVersion, BasesQueryResult };
     if (!supportedFilterSnapshot) {
@@ -1893,11 +1897,14 @@ export default class BasesBridgePlugin extends Plugin {
     const engineColumns = (Array.isArray(shown) ? shown : []).filter((name): name is string => typeof name === "string" &&
       name.startsWith("file.") && name !== "file.file" && pageRows.length > 0 && this.getValueForRef(pageRows[0].file, name) === undefined);
     const cells = engineColumns.length > 0 ? readCells?.(pageRows.map(({ index }) => index!), engineColumns) : undefined;
+    const isCut = (row?: RowCells) => row !== undefined && Object.keys(row.truncated).length > 0;
+    if (cells?.some(isCut)) addWarnings([`Long lists are cut at ${MAX_LIST_ITEMS} items: the full length of each is in \`truncated\`, on its row.`]);
     const rows: BaseQueryRow[] = pageRows
       .map(({ file, values, group }, place) => ({
         file: { path: file.path, name: file.basename },
-        props: this.buildRowProps(file, schema, viewColumns, evaluate ? values : undefined, cells?.[place]),
+        props: this.buildRowProps(file, schema, viewColumns, evaluate ? values : undefined, cells?.[place].values),
         computed: evaluate && values ? { ...values } : undefined,
+        ...(isCut(cells?.[place]) ? { truncated: cells![place].truncated } : {}),
         ...(groups ? { group: groups.list[group!].key } : {}),
       }));
 

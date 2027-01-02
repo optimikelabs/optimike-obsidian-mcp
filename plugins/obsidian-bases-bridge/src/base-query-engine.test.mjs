@@ -281,7 +281,7 @@ test("the links of the vault are read once for the backlinks of a page, a group 
     baseText: JSON.stringify({ formulas: { count: "file.backlinks.length" }, views: [{ type: "table", name: "V", order: ["file.name"], ...view }] }) }))({ limit: 500, evaluate: false })).payload; };
   const column = await ask({ order: ["file.name", "file.backlinks"] });
   assert.deepEqual(plain(column.rows[2].props["file.backlinks"]), [notes[1]]);
-  assert.equal(column.rows[0].props["file.backlinks"].length, 40);
+  assert.equal(column.rows[0].truncated["file.backlinks"], 40);
   assert.equal(read, 79, "the 79 links, not 40 notes times 40");
   for (const view of [{ groupBy: { property: "file.backlinks", direction: "ASC" } }, { sort: [{ property: "formula.count", direction: "DESC" }] }, { order: ["file.backlinks"], sort: [{ property: "file.backlinks", direction: "DESC" }] }]) {
     await ask(view);
@@ -342,6 +342,33 @@ test("files that are not notes, which the screen shows, are announced and take t
   assert.deepEqual([empty.total, empty.warnings.length], [0, 1], "a view that shows none of its notes is not simply empty");
   const filtered = await ask({ filters: 'file.path.endsWith(".md")' });
   assert.deepEqual([names(filtered), filtered.warnings], ["bde", []]);
+});
+
+test("a long list is cut at 20 items, and its full length is given", async () => {
+  const links = (count) => Array.from({ length: count }, (_, index) => `[[n${index}]]`);
+  const values = { "Notes/a.md": { "file.backlinks": links(500), "file.tags": ["#x"] }, "Notes/b.md": { "file.backlinks": links(20) } };
+  const view = { type: "table", name: "V", order: ["file.name", "file.backlinks", "file.tags"] };
+  const ask = async (more, request = {}) => plain((await (await queryRoute({ notes: Object.keys(values), values, baseText: JSON.stringify({ views: [{ ...view, ...more }] }) }))(request)).payload);
+  const { rows: [long, short], warnings } = await ask({});
+  assert.deepEqual([long.props["file.backlinks"], long.truncated], [links(20), { "file.backlinks": 500 }]);
+  assert.deepEqual([short.props["file.backlinks"], "truncated" in short], [links(20), false]);
+  assert.deepEqual(warnings, ["Long lists are cut at 20 items: the full length of each is in `truncated`, on its row."]);
+  assert.deepEqual((await ask({}, { page: 2, limit: 1 })).warnings, [], "nothing is cut on this page");
+  const grouped = await ask({ order: ["file.name"], groupBy: { property: "file.backlinks", direction: "ASC" } });
+  const title = `${links(20).join(", ")}… (500 items in all)`;
+  assert.deepEqual(grouped.groups.list.map(({ key }) => key), [links(20).join(", "), title]);
+  assert.equal(grouped.rows[1].group, title);
+});
+
+test("a long title of a group is cut, and two groups that start alike stay apart", async () => {
+  const long = "é".repeat(199) + "😀" + "x".repeat(4800);
+  const texts = { a: long + "1", b: long + "2", c: long + "1", d: "y".repeat(200) };
+  const values = Object.fromEntries(Object.entries(texts).map(([name, text]) => [`Notes/${name}.md`, { "note.text": text }]));
+  const { rows, groups } = plain((await (await queryRoute({ notes: Object.keys(values), values,
+    baseText: JSON.stringify({ views: [{ type: "table", name: "V", order: ["file.name"], groupBy: { property: "text", direction: "ASC" } }] }) }))({ evaluate: false })).payload);
+  const title = `${"é".repeat(199)}… (5002 characters in all)`;
+  assert.deepEqual(groups.list, [{ key: title, rows: 2 }, { key: `${title} [2]`, rows: 1 }, { key: texts.d, rows: 1 }]);
+  assert.deepEqual(rows.map(({ file, group }) => [file.name, group]), [["a", title], ["c", title], ["b", `${title} [2]`], ["d", texts.d]]);
 });
 
 test("nothing changes for a view without groups, nor when Obsidian does not give its groups", async () => {

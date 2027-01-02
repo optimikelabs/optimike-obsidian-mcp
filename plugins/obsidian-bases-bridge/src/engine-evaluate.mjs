@@ -40,6 +40,10 @@ export const ENGINE_MAX_GROUPS = 2000;
 export const ENGINE_MAX_BACKLINK_ROWS = 1000;
 /** The same for a formula that reads the backlinks of another file: each one reads the links of the whole vault. */
 export const ENGINE_MAX_OTHER_BACKLINK_ROWS = 100;
+/** Items given of a list, in a cell or in the title of a group: a note can be linked from hundreds of others. */
+export const MAX_LIST_ITEMS = 20;
+/** Characters given of the title of a group, which each of its rows repeats. */
+const MAX_TITLE_LENGTH = 200;
 const PARSED_MARKER = "PARSED";
 const CANARY_OK_PREFIX = "oobb-canary:";
 // A known-good formula (string concatenation over a row field) and a formula
@@ -627,6 +631,45 @@ function followHiddenSort(app, result, entries, formulas) {
   return true;
 }
 
+/** The first items of a list of Obsidian, in its text, and how many it has; undefined for any other value. */
+function listItems(value) {
+  if (typeof value?.length !== "function" || typeof value.get !== "function") return undefined;
+  const total = value.length();
+  return { total, items: Array.from({ length: Math.min(total, MAX_LIST_ITEMS) }, (_, index) => String(value.get(index))) };
+}
+
+/** The title of a group, in Obsidian's text. A longer one is cut; `cuts` counts the same ones, numbered from the second. */
+function groupTitle(key, cuts) {
+  const list = listItems(key);
+  const text = list && list.total > list.items.length ? list.items.join(", ") : key.toString();
+  if (text.length <= MAX_TITLE_LENGTH && !(list?.total > list?.items.length)) return text;
+  const title = `${text.slice(0, MAX_TITLE_LENGTH).replace(/[\uD800-\uDBFF]$/u, "")}… (${list ? `${list.total} items` : `${text.length} characters`} in all)`;
+  const same = (cuts.get(title) ?? 0) + 1;
+  cuts.set(title, same);
+  return same === 1 ? title : `${title} [${same}]`;
+}
+
+/**
+ * What a `file.*` column of this entry shows, in Obsidian's text: a list as an array of texts, null when empty.
+ * undefined when Obsidian cannot give it. A longer list is cut, and its length put in `truncated`.
+ */
+function cellText(entry, column, truncated) {
+  try {
+    const value = entry.getValue(column);
+    if (value === null || value === undefined) return null;
+    const list = listItems(value);
+    if (list) {
+      if (list.total > list.items.length) truncated[column] = list.total;
+      return list.items;
+    }
+    const text = String(value);
+    // Obsidian writes an absent value "null"; the text "null" is a value like another.
+    return text === "null" && !value.isTruthy() ? null : text;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The groups of a view as its screen shows them, each with its rows in order; undefined when Obsidian does not give them. */
 function screenGroups(app, result, type, formulas) {
   const { groupBy, groupOrder } = result?.config ?? {};
@@ -634,8 +677,9 @@ function screenGroups(app, result, type, formulas) {
   try {
     if (backlinksRead(groupBy.property, formulas)) readBacklinks(app, result.data);
     if (new Set(result.data.map((entry) => String(entry.getValue(groupBy.property)))).size > ENGINE_MAX_GROUPS) return undefined;
+    const cuts = new Map();
     const groups = result.groupedData.map((group) => ({
-      key: group.hasKey() ? group.key.toString() : null,
+      key: group.hasKey() ? groupTitle(group.key, cuts) : null,
       paths: group.entries.map((entry) => entry.file.path),
     }));
     if (groups.reduce((sum, group) => sum + group.paths.length, 0) !== result.data.length) return undefined;
@@ -647,26 +691,7 @@ function screenGroups(app, result, type, formulas) {
   }
 }
 
-/**
- * What a `file.*` column of this entry shows, in Obsidian's text: a list as an array of texts, null when empty.
- * undefined when Obsidian cannot give it.
- */
-function cellText(entry, column) {
-  try {
-    const value = entry.getValue(column);
-    if (value === null || value === undefined) return null;
-    if (typeof value.length === "function" && typeof value.get === "function") {
-      return Array.from({ length: value.length() }, (_, index) => String(value.get(index)));
-    }
-    const text = String(value);
-    // Obsidian writes an absent value "null"; the text "null" is a value like another.
-    return text === "null" && !value.isTruthy() ? null : text;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The `file.*` columns of these entries, one object per entry. Without an entry, its object is empty. */
+/** The `file.*` columns of these entries: `values`, and the full length of the lists cut in `truncated`. */
 function readCells(app, entries, columns) {
   const known = entries.filter(Boolean);
   try {
@@ -674,7 +699,10 @@ function readCells(app, entries, columns) {
   } catch {
     // Each cell is then read on its own, or left out.
   }
-  return entries.map((entry) => entry ? Object.fromEntries(columns.map((column) => [column, cellText(entry, column)])) : {});
+  return entries.map((entry) => {
+    const truncated = {};
+    return { values: entry ? Object.fromEntries(columns.map((column) => [column, cellText(entry, column, truncated)])) : {}, truncated };
+  });
 }
 
 function engineFailure(error) {

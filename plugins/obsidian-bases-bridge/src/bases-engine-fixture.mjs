@@ -49,6 +49,7 @@ const NULL = new Value(null);
 class ListValue extends Value {
   length() { return this.data.length; }
   get(index) { return new Value(this.data[index]); }
+  toString() { return this.data.join(", "); }
 }
 const asValue = (data) => data === undefined || data === null ? NULL : Array.isArray(data) ? new ListValue(data) : new Value(data);
 

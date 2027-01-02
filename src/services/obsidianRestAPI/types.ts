@@ -508,6 +508,8 @@ export interface BaseQueryRow {
   };
   props: Record<string, unknown>;
   computed?: Record<string, unknown>;
+  /** The full length of each list of `props` that the Bridge cut. */
+  truncated?: Record<string, number>;
   /** The title of its group in a grouped view; null for a note without a value. */
   group?: string | null;
 }

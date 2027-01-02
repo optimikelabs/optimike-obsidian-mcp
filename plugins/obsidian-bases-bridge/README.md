@@ -212,7 +212,11 @@ nom, du chemin, du dossier, de l’extension, de la taille et des dates :
 etc. Leur valeur est le texte d’Obsidian ; une liste devient un tableau de
 textes. Elles ne sont calculées que pour les lignes de la page. Pour les
 rétroliens, Obsidian relit les liens de tout le coffre à chaque ligne ; le Bridge
-les lit une seule fois pour la page, le groupe ou le tri.
+les lit une seule fois pour la page, le groupe ou le tri. Une liste s’arrête à
+20 éléments : `truncated`, sur la ligne, donne alors sa longueur réelle par
+colonne, et `warnings` le dit. Le titre d’un groupe s’arrête à 20 éléments
+ou 200 caractères et finit par le nombre total ; un deuxième groupe au même
+début finit par `[2]`.
 
 - `evaluate: true` renvoie les valeurs de formule des lignes de la page dans
   `computed` et dans les clés de formule de `props`, sous la forme texte que

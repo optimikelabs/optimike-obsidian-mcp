@@ -401,7 +401,11 @@ for counting, timestamp fallbacks and hash limits.
   folder, extension, size and dates of a file keep their form; every other
   `file.*` column, such as `file.tags`, `file.links` or `file.backlinks`, holds
   Obsidian's own text, a list as an array of texts (Bases Bridge 1.3.5). It is
-  computed for the rows of the page only. `warnings` names the columns that an
+  computed for the rows of the page only. Such a list stops at 20 items: the
+  `truncated` of the row then gives its full length by column, and `warnings`
+  says so. The title of a group stops at 20 items or 200 characters and ends
+  with the full number; the second group whose title starts alike ends with
+  `[2]`. `obsidian_note_links` lists the links of one note. `warnings` names the columns that an
   older Bridge or a headless mode leaves out.
   A grouped view comes back in the order of the screen (Bases Bridge 1.3.5):
   each row has its `group`, the text of its title or `null` without a value,
