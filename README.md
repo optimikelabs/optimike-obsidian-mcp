@@ -81,7 +81,7 @@ Unqualified `/mcp` now uses `standard`; `/mcp/full` remains the explicit complet
 Install Optimike Obsidian MCP for me: run "npx -y optimike-obsidian-mcp@latest guide" and follow the instructions it prints. If npx is missing, first help me install Node.js LTS from https://nodejs.org.
 ```
 
-Your AI shows you what will change, asks which vault to connect and whether it may write, installs the server and the plugins, connects Claude Code, Codex and Claude Desktop, then checks that everything answers. Writing stays off until you click **Allow** in Obsidian. The page it reads is [llms-install.md](llms-install.md). Later, paste `Update Optimike Obsidian MCP: run "npx -y optimike-obsidian-mcp@latest update" and follow what it prints.` The server and the plugins change together, and the previous version comes back on its own if the check fails.
+Your AI shows you what will change, asks which vault to connect and whether it may write, installs the server and the plugins, connects Claude Code, Codex and Claude Desktop, then checks that everything answers. Writing stays off until you click **Allow** in Obsidian. The page it reads is [llms-install.md](llms-install.md). Later, paste `Update Optimike Obsidian MCP: run "npx -y optimike-obsidian-mcp@latest update" and follow what it prints.` The server and the plugins change together: Obsidian may reload its window once, after saving the open note. The previous version comes back on its own if the check fails.
 
 **Prefer to do it by hand, or from source? Follow [Getting started](docs/getting-started.md)**: Obsidian settings, server, plugins, write switches, Claude Desktop, Claude Code or Codex, and a first verified note.
 
