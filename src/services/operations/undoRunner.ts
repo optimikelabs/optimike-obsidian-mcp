@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isPublicReasonCode } from "../../utils/internal/errorHandler.js";
-import { isCanvasPath } from "../nativeNoteMoveContract.js";
+import { isCanvasPath, nativeMoveRepairWindowMs } from "../nativeNoteMoveContract.js";
 import { runTrace } from "./changeTrace.js";
 import { operationDigest } from "./contract.js";
 import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
@@ -20,8 +20,6 @@ import { withCurrentDates, withoutDates } from "./undoText.js";
 const LEASE_MS = 30_000;
 /** A preview older than this describes a vault that has moved on. */
 export const RUN_PLAN_LIFETIME_MS = 24 * 60 * 60 * 1000;
-/** Obsidian finishes repairing links after the rename returns. */
-const LINK_REPAIR_WAIT_MS = 5_000;
 const CONFLICT_RETRIES = 3;
 /** Obsidian saves what is typed after two seconds at most. */
 const EDITOR_SAVE_WAIT_MS = 1_000;
@@ -190,7 +188,7 @@ export class UndoRunner implements StepRunner {
         if (this.now() - started > budgetMs) return this.viewOf({ ...run, steps: JSON.stringify(steps), state: "in_progress" });
         const end = await this.withSetting(record.step, await runTrace.run({ runId, index }, () => this.execute(runId, index, steps, execution)));
         // Also when the answer of the move was lost: only links seen repaired are announced without a word.
-        if (end.state === "done" && record.step.type === "move" && await this.awaitLinkRepair(end.planRef!) !== "verified") end.reasonCode = "move_links_unverified";
+        if (end.state === "done" && record.step.type === "move" && await this.awaitLinkRepair(end.planRef!, record.step.affects?.length) !== "verified") end.reasonCode = "move_links_unverified";
         Object.assign(record, { reasonCode: undefined, setting: undefined, blockingPath: undefined }, end);
         if (end.state === "done") { save("in_progress"); continue; }
         state = end.state === "uncertain" ? "uncertain" : "stopped";
@@ -388,8 +386,8 @@ export class UndoRunner implements StepRunner {
   }
 
   /** What Obsidian shows of the links once repaired, as the status of the move reports it. */
-  private async awaitLinkRepair(planRef: string): Promise<string | undefined> {
-    const until = this.now() + LINK_REPAIR_WAIT_MS;
+  private async awaitLinkRepair(planRef: string, files = 0): Promise<string | undefined> {
+    const until = this.now() + nativeMoveRepairWindowMs(files);
     try {
       for (;;) {
         const { graph_postflight: seen } = await this.engine.operationStatus(planRef);

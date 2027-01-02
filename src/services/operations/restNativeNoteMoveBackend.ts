@@ -1,6 +1,6 @@
 import type { ObsidianRestApiService } from "../obsidianRestAPI/service.js";
 import type { AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
-import { isCanvasPath, NATIVE_MOVE_MAX_REFERENCES, type NativeMoveApply } from "../nativeNoteMoveContract.js";
+import { isCanvasPath, NATIVE_MOVE_BASE_NEIGHBORS, NATIVE_MOVE_MAX_REFERENCES, nativeMoveNeighborLimit, type NativeMoveApply } from "../nativeNoteMoveContract.js";
 import type { NativeNoteMoveBackend } from "./nativeNoteMoveOperationAdapter.js";
 import { requestContextService } from "../../utils/index.js";
 import { assertNoFoldedSibling } from "../noteNameMcp.js";
@@ -22,8 +22,11 @@ export class RestNativeNoteMoveBackend implements NativeNoteMoveBackend {
   async bridgeStatus(): Promise<unknown> {
     return requireAtomicBridgeVersion(await this.rest.getAtomicWriteStatus(requestContextService.createRequestContext({ operation: "AtomicWriteStatus" })));
   }
+  async maxNeighbors(): Promise<number> {
+    return nativeMoveNeighborLimit((await this.bridgeStatus() as AtomicWriteStatusResponse).nativeMove?.maxNeighbors);
+  }
   async preflight(sourcePath: string, destinationPath: string): Promise<unknown> {
-    await this.bridgeStatus();
+    const maxNeighbors = await this.maxNeighbors();
     const context = requestContextService.createRequestContext({ operation: "NativeNoteMovePreflight" });
     const slash = destinationPath.lastIndexOf("/");
     let siblings: string[] | undefined;
@@ -31,7 +34,8 @@ export class RestNativeNoteMoveBackend implements NativeNoteMoveBackend {
     catch { /* listing unavailable: the Bridge applies the same check on the real directory */ }
     // Windows/macOS fold case and Unicode form: refuse a name that would collide with a sibling there.
     if (siblings) assertNoFoldedSibling(destinationPath.slice(slash + 1), siblings);
-    return this.rest.nativeNoteMovePreflight({ contractVersion: 1, sourcePath, destinationPath }, context);
+    // An older Bridge refuses a field it does not know.
+    return this.rest.nativeNoteMovePreflight({ contractVersion: 1, sourcePath, destinationPath, ...(maxNeighbors > NATIVE_MOVE_BASE_NEIGHBORS ? { maxNeighbors } : {}) }, context);
   }
   /** An older Bridge cannot tell: nothing is announced then, as before. */
   async waiting(destinationPath: string) {

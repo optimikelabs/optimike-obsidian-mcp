@@ -1,8 +1,10 @@
 import {
+  NATIVE_MOVE_BASE_NEIGHBORS,
   NATIVE_MOVE_MAX_NEIGHBORS,
   nativeDigest,
   nativeGraphDigest,
   nativeMovePaths,
+  nativeMoveRepairWindowMs,
   sealNativeMove,
   type NativeMoveApply,
   type NativeMoveObservation,
@@ -65,12 +67,14 @@ export interface NativeMoveHost {
   missingFolders(path: string): string[] | null;
   /** Throws `NativeMoveBlockedByFile` when one of the files has changes Obsidian has not saved yet. */
   assertSettled(paths: readonly string[]): void;
-  note(path: string): Promise<NativeSemanticNote>;
+  /** `moved`: the note to move, refused as `move_neighborhood_limit` when more files cite it than any move allows. */
+  note(path: string, moved?: boolean): Promise<NativeSemanticNote>;
   /** Files that cite another note of the name this one leaves or takes, by a link Obsidian will write again. */
   attracted(sourcePath: string, destinationPath: string): string[];
   /** Must revalidate the source/destination/preference immediately before renameFile,
-   * then admit the effect fence token in the same tick that starts the first effect. */
-  rename(plan: NativeMovePreflight, fence?: NativeMoveApply["fence"]): Promise<{ afterSha256: string; barrier: NativeMoveClock;
+   * then admit the effect fence token in the same tick that starts the first effect.
+   * `renamed` is called when Obsidian has returned, before any wait for the repaired files. */
+  rename(plan: NativeMovePreflight, fence?: NativeMoveApply["fence"], renamed?: () => void): Promise<{ afterSha256: string; barrier: NativeMoveClock;
     /** Whether the destination still holds the file that was moved, whatever was written in it since. */
     sameFile?: () => boolean }>;
 }
@@ -82,12 +86,14 @@ type Entry = {
   plan?: NativeMovePreflight;
   barrier?: NativeMoveClock;
   sameFile?: () => boolean;
-  dispatchedAt?: number;
+  renamedAt?: number;
   lastMatch?: { digest: string; at: number; resolved: number };
   bytes: number;
   settledAt?: number;
   lastAccess: number;
 };
+
+const repairWindow = (entry: Entry): number => nativeMoveRepairWindowMs(entry.plan?.notes.length ?? 0);
 
 /** Backend acknowledgements are bounded and process-local; the MCP journal is durable. */
 export class NativeNoteMoveService {
@@ -98,13 +104,13 @@ export class NativeNoteMoveService {
 
   /** Keep in-flight/uncertain receipts; bounded completed receipts have a 10-minute TTL.
    * Under pressure the least recently observed completed receipt may be evicted after
-   * the 5-second graph observation window. Durable MCP rows still prevent replay;
+   * the graph observation window. Durable MCP rows still prevent replay;
    * an evicted backend status honestly returns outcome_unknown, never absence proof.
    */
   private reserve(extraBytes: number, extraEntries: number): boolean {
     const now = this.now();
     const completed = [...this.entries.entries()]
-      .filter(([, entry]) => entry.settledAt !== undefined && now - entry.settledAt >= 5000)
+      .filter(([, entry]) => entry.settledAt !== undefined && now - entry.settledAt >= repairWindow(entry))
       .sort((a, b) => a[1].lastAccess - b[1].lastAccess);
     for (const [id, entry] of completed) {
       const expired = now - entry.lastAccess >= 10 * 60 * 1000;
@@ -115,14 +121,15 @@ export class NativeNoteMoveService {
     return this.entries.size + extraEntries <= 128 && this.bytes + extraBytes <= 8 * 1024 * 1024;
   }
 
-  async preflight(source: string, destination: string): Promise<NativeMovePreflight> {
+  /** `limit`: how many citing files the caller can follow. A server that names none reads the full seal of sixteen at most. */
+  async preflight(source: string, destination: string, limit: number = NATIVE_MOVE_BASE_NEIGHBORS): Promise<NativeMovePreflight> {
     for (const until = Date.now() + SETTLE_WAIT_MS; ;) {
-      try { return await this.observe(source, destination); }
+      try { return await this.observe(source, destination, limit); }
       catch (error) { if (!(error instanceof NativeMoveUnsettled) || Date.now() >= until) throw error; }
       await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
     }
   }
-  private async observe(source: string, destination: string): Promise<NativeMovePreflight> {
+  private async observe(source: string, destination: string, limit: number): Promise<NativeMovePreflight> {
     const paths = nativeMovePaths(source, destination);
     if (!this.host.enabled()) throw new Error("native_moves_disabled");
     const updateLinks = this.host.preference();
@@ -131,13 +138,13 @@ export class NativeNoteMoveService {
     if (createsFolders === null || !(await this.host.absent(paths.destinationPath))) {
       throw new Error("destination_not_free");
     }
-    const first = await this.host.note(paths.sourcePath);
+    const first = await this.host.note(paths.sourcePath, true);
     const attracted = this.host.attracted(paths.sourcePath, paths.destinationPath);
     // Obsidian would ask the person about these links, and the move would wait for the answer.
     if (!updateLinks && attracted.length) throw new Error("update_links_disabled_for_linked_note");
     const incoming = [...new Set([...first.backlinks.map((item) => item.sourcePath), ...attracted])]
       .filter((path) => path !== paths.sourcePath);
-    if (incoming.length > NATIVE_MOVE_MAX_NEIGHBORS) throw new Error("move_neighborhood_limit");
+    if (incoming.length > limit) throw new Error("move_neighborhood_limit");
     const notes = [first];
     for (const path of incoming) notes.push(await this.host.note(path));
     this.host.assertSettled(notes.map((note) => note.path));
@@ -175,7 +182,7 @@ export class NativeNoteMoveService {
     let mayHaveDispatched = false;
     try {
       if (request.bindingFingerprint !== this.host.binding()) throw new NativeMoveBeforeEffectConflict();
-      const plan = await this.preflight(request.sourcePath, request.destinationPath);
+      const plan = await this.preflight(request.sourcePath, request.destinationPath, NATIVE_MOVE_MAX_NEIGHBORS);
       if (plan.preconditionDigest !== request.preconditionDigest) throw new NativeMoveBeforeEffectConflict();
       const cost = Buffer.byteLength(JSON.stringify(plan), "utf8");
       if (!this.reserve(cost, 0)) throw new Error("native_move_capacity");
@@ -184,9 +191,8 @@ export class NativeNoteMoveService {
       this.bytes += cost;
       if (!this.host.enabled()) throw new Error("native_moves_disabled");
       if (this.host.preference() !== plan.updateLinks) throw new NativeMoveBeforeEffectConflict();
-      entry.dispatchedAt = this.now();
       mayHaveDispatched = true;
-      const result = await this.host.rename(plan, request.fence);
+      const result = await this.host.rename(plan, request.fence, () => { entry.renamedAt = this.now(); });
       if (!/^[a-f0-9]{64}$/u.test(result.afterSha256)) throw new Error("invalid_native_move_result");
       entry.barrier = result.barrier;
       entry.sameFile = result.sameFile;
@@ -221,20 +227,21 @@ export class NativeNoteMoveService {
     }
     entry.lastAccess = this.now();
     if (entry.observation.outcome !== "committed" || !entry.plan || !entry.barrier) return { ...entry.observation };
-    const elapsed = this.now() - (entry.dispatchedAt ?? this.now());
+    // Counted from the return of the rename: with many files, Obsidian takes seconds to write them all before it.
+    const waiting = this.now() - (entry.renamedAt ?? entry.settledAt!) < repairWindow(entry);
     const clock = this.host.clock();
     if (this.host.binding() !== entry.request.bindingFingerprint || clock.epoch !== entry.barrier.epoch) {
       return { ...entry.observation, graphPostflight: "indeterminate", reason: "backend_generation_changed" };
     }
     if (clock.resolved <= entry.barrier.resolved) {
-      return { ...entry.observation, graphPostflight: elapsed < 5000 ? "pending" : "indeterminate", reason: "cache_resolution_barrier_not_observed" };
+      return { ...entry.observation, graphPostflight: waiting ? "pending" : "indeterminate", reason: "cache_resolution_barrier_not_observed" };
     }
     try {
       if (!(await this.host.absent(entry.request.sourcePath))) throw new Error("source_path_reused");
       const notes: NativeSemanticNote[] = [];
       for (const note of entry.plan.notes) {
-        const path = note.path === entry.request.sourcePath ? entry.request.destinationPath : note.path;
-        notes.push(await this.host.note(path));
+        const moved = note.path === entry.request.sourcePath;
+        notes.push(await this.host.note(moved ? entry.request.destinationPath : note.path, moved));
       }
       const target = notes.find((note) => note.path === entry.request.destinationPath)!;
       // A date plugin, or the person, may have written in it since: the links are what is checked here.
@@ -248,7 +255,7 @@ export class NativeNoteMoveService {
       if (digest !== entry.plan.expectedGraphDigest) {
         entry.lastMatch = undefined;
         return { ...entry.observation, observedGraphDigest: digest,
-          graphPostflight: elapsed < 5000 ? "pending" : "failed", reason: "observed_semantic_effects_differ" };
+          graphPostflight: waiting ? "pending" : "failed", reason: "observed_semantic_effects_differ" };
       }
       const previous = entry.lastMatch;
       const quiet = previous?.digest === digest && previous.resolved === clock.resolved && this.now() - previous.at >= 100;
@@ -259,7 +266,7 @@ export class NativeNoteMoveService {
         graphPostflight: quiet ? "verified" : "pending",
         reason: quiet ? "sealed_neighborhood_verified" : "awaiting_second_stable_observation" };
     } catch {
-      return { ...entry.observation, graphPostflight: elapsed < 5000 ? "pending" : "indeterminate", reason: "graph_observation_unavailable_or_drifted" };
+      return { ...entry.observation, graphPostflight: waiting ? "pending" : "indeterminate", reason: "graph_observation_unavailable_or_drifted" };
     }
   }
 }

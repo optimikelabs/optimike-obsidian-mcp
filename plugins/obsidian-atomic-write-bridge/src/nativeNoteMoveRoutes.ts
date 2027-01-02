@@ -9,7 +9,7 @@ import { choiceChanges, waitingLinks } from "./attractedLinks.js";
 import { canvasReferences } from "./canvasReferences.js";
 import { projectNoteLinks } from "./noteLinks.js";
 import {
-  NATIVE_MOVE_MAX_REFERENCES, isCanvasPath, nativeCitingPath, nativeNotePath, sealNativeMove,
+  NATIVE_MOVE_MAX_NEIGHBORS, NATIVE_MOVE_MAX_REFERENCES, isCanvasPath, nativeCitingPath, nativeMoveNeighborLimit, nativeNotePath, sealNativeMove,
   type NativeSemanticNote, type NativeMoveApply,
 } from "../../../src/services/nativeNoteMoveContract.js";
 import {
@@ -132,7 +132,7 @@ export function createNativeNoteMoveRoutes(
     physical(logical);
     return entry;
   }
-  async function note(logical: string): Promise<NativeSemanticNote> {
+  async function note(logical: string, moved = false): Promise<NativeSemanticNote> {
     // Obsidian counts other kinds of files among those that cite a note; only these two are known to be repaired.
     if (!/\.(?:md|canvas)$/iu.test(logical)) throw new NativeMoveBlockedByFile("citing_file_unsupported", logical);
     const entry = file(logical);
@@ -143,12 +143,14 @@ export function createNativeNoteMoveRoutes(
     if (Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES) throw new Error("metadata_snapshot_unavailable");
     if (entry.path !== logical || entry.stat.mtime !== beforeMtime) throw new NativeMoveUnsettled();
     const metadata = app.metadataCache;
+    // Its own link to itself is not a file that cites it.
+    const toItself = moved && metadata.resolvedLinks[logical]?.[logical] ? 1 : 0;
     const cache = metadata.getFileCache(entry);
     if (!cache) throw new Error("metadata_snapshot_unavailable");
     const links = projectNoteLinks({
       sourcePath: logical, cacheAvailable: true, links: cache.links ?? [], embeds: cache.embeds ?? [],
       frontmatterLinks: cache?.frontmatterLinks ?? [], resolvedLinks: metadata.resolvedLinks,
-      unresolvedLinks: metadata.unresolvedLinks, limit: NATIVE_MOVE_MAX_REFERENCES,
+      unresolvedLinks: metadata.unresolvedLinks, limit: NATIVE_MOVE_MAX_REFERENCES + toItself,
       parseLinktext,
       resolveLink: (link, source) => metadata.getFirstLinkpathDest(link, source)?.path ?? null,
       validateSubpath: (targetPath, subpath) => {
@@ -161,7 +163,9 @@ export function createNativeNoteMoveRoutes(
       },
     });
     if (resolved !== beforeResolved) throw new NativeMoveUnsettled();
-    const refusal = linkCoverageRefusal(links.coverage);
+    if (moved && links.coverage.backlinks.truncated) throw new Error("move_neighborhood_limit");
+    const refusal = links.outgoing.length > NATIVE_MOVE_MAX_REFERENCES || links.unresolved.length > NATIVE_MOVE_MAX_REFERENCES
+      ? "move_reference_limit" : linkCoverageRefusal(links.coverage);
     if (refusal) throw isCanvasPath(logical) && refusal === "move_reference_limit" ? new NativeMoveBlockedByFile("citing_file_unsupported", logical) : new Error(refusal);
     if (isCanvasPath(logical)) {
       const canvas = canvasReferences(content, metadata.resolvedLinks[logical] ?? {});
@@ -213,10 +217,10 @@ export function createNativeNoteMoveRoutes(
     },
     missingFolders, assertSettled,
     note, attracted,
-    rename: async (plan, fence) => {
+    rename: async (plan, fence, renamed) => {
       const fresh: NativeSemanticNote[] = [];
       try {
-        for (const item of plan.notes) fresh.push(await note(item.path));
+        for (const item of plan.notes) fresh.push(await note(item.path, item.path === plan.sourcePath));
         const checked = sealNativeMove({ ...plan, notes: fresh, updateLinks: host.preference() as boolean });
         if (checked.preconditionDigest !== plan.preconditionDigest || !(await host.absent(plan.destinationPath)) ||
             attracted(plan.sourcePath, plan.destinationPath).some((item) => !plan.notes.some((known) => known.path === item))) {
@@ -253,6 +257,7 @@ export function createNativeNoteMoveRoutes(
         }
         try { await app.fileManager.renameFile(source, plan.destinationPath); }
         catch (error) { if (source.path === plan.sourcePath) await removeFolders(); throw error; }
+        renamed?.();
         await canvasesUpdated(plan);
       }
       finally { settleEffect?.(); }
@@ -273,8 +278,11 @@ export function createNativeNoteMoveRoutes(
       });
     };
     install("/preflight", async (value) => {
-      const r = body(value, ["contractVersion", "sourcePath", "destinationPath"]);
-      return service.preflight(nativeNotePath(r.sourcePath), nativeNotePath(r.destinationPath));
+      const keys = ["contractVersion", "sourcePath", "destinationPath"];
+      const named = !!value && typeof value === "object" && (value as Record<string, unknown>).maxNeighbors !== undefined;
+      const r = body(value, named ? [...keys, "maxNeighbors"] : keys);
+      if (named && !Number.isSafeInteger(r.maxNeighbors)) throw new Error("invalid_native_request");
+      return service.preflight(nativeNotePath(r.sourcePath), nativeNotePath(r.destinationPath), nativeMoveNeighborLimit(r.maxNeighbors));
     });
     // A route of its own: a field added to the preflight would be refused by the servers that check its exact shape.
     install("/waiting", async (value) => ({ contractVersion: 1,
@@ -297,5 +305,5 @@ export function createNativeNoteMoveRoutes(
   }
   return { mount, capabilities: () => ({ supported: true, enabled: host.enabled(),
     preferenceReadable: host.preference() !== null, bindingFingerprint: binding,
-    createsFolders: true, movesCanvasCards: true, waitingLinks: true, persistentBackendReceipts: false, graphScope: "sealed_neighborhood_only" }) };
+    createsFolders: true, movesCanvasCards: true, waitingLinks: true, maxNeighbors: NATIVE_MOVE_MAX_NEIGHBORS, persistentBackendReceipts: false, graphScope: "sealed_neighborhood_only" }) };
 }

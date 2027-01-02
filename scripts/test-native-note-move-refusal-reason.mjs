@@ -65,7 +65,7 @@ try {
   };
   const expected = {
     move_reference_limit: ["VALIDATION_ERROR", "move_reference_limit", /more than 200 links/u],
-    move_neighborhood_limit: ["VALIDATION_ERROR", "move_neighborhood_limit", /More than 16 notes/u],
+    move_neighborhood_limit: ["VALIDATION_ERROR", "move_neighborhood_limit", /More than 200 notes/u],
     metadata_snapshot_unavailable: ["CONFLICT", "move_metadata_unavailable", /stable metadata snapshot/u],
     destination_not_free: ["CONFLICT", "move_destination_not_free", /destination exists/u],
     native_moves_disabled: ["FORBIDDEN", "move_bridge_grant_disabled", /“Allow note moves and renames”.*“Autoriser les déplacements natifs gouvernés”/u],

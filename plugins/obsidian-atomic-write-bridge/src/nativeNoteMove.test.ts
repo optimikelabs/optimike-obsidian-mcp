@@ -29,6 +29,14 @@ function fixture() {
   notes.set("Back.md", { path: "Back.md", sha256: digest("back"), references: [{
     kind: "link", targetPath: "Old/Source.md", unresolvedPath: null, subpath: "#Heading", anchor: "valid:heading",
   }], backlinks: [], unresolved: [] });
+  /** `count` notes cite the source. */
+  const crowd = (count: number) => {
+    const source = notes.get("Old/Source.md")!;
+    notes.clear();
+    notes.set(source.path, { ...source, backlinks: Array.from({ length: count }, (_, i) => ({ sourcePath: `C${i}.md`, count: 1 })) });
+    for (let i = 0; i < count; i++) notes.set(`C${i}.md`, { path: `C${i}.md`, sha256: digest(String(i)), backlinks: [], unresolved: [],
+      references: [{ kind: "link", targetPath: source.path, unresolvedPath: null, subpath: "", anchor: "not_requested" }] });
+  };
   const host: NativeMoveHost = {
     binding: () => binding, enabled: () => enabled, preference: () => preference,
     clock: () => ({ epoch, resolved: generation }),
@@ -64,7 +72,7 @@ function fixture() {
       destinationPath: p.destinationPath, bindingFingerprint: p.bindingFingerprint,
       preconditionDigest: p.preconditionDigest };
   }
-  return { host, service, notes, plan, writes: () => writes,
+  return { host, service, notes, plan, crowd, writes: () => writes,
     tick: (ms = 101) => { now += ms; }, resolve: () => { generation++; },
     setPreference: (value: boolean | null) => { preference = value; },
     setFolders: (value: string[] | null) => { folders = value; }, edit: (path: string) => { editing = path; },
@@ -143,6 +151,47 @@ test("M3 oversized link coverage is refused with its limit, never sealed partial
   assert.equal(nativeMoveRefusal(new Error("Old/Source.md")).error.reasonCode, "native_move_failed");
   assert.equal(JSON.stringify(nativeMoveRefusal(refused)).includes("Source"), false);
   assert.equal(f.writes(), 0);
+});
+
+test("up to two hundred notes may cite the moved one, for a server that asks for it", async () => {
+  const f = fixture(), paths = ["Old/Source.md", "New/Destination.md"] as const;
+  const reason = (limit?: number) => f.service.preflight(...paths, limit).then(() => "sealed", (error) => nativeMoveRefusal(error).error.reasonCode);
+  f.crowd(16);
+  const small = await f.service.preflight(...paths, 200);
+  assert.deepEqual(small, await f.service.preflight(...paths), "the same seal as before up to sixteen");
+  assert.equal(LegacyMoveSnapshot.safeParse(small).success, true);
+  f.crowd(17);
+  assert.deepEqual([await reason(), await reason(200)], ["move_neighborhood_limit", "sealed"], "a server that names no limit is refused as before");
+  f.crowd(201);
+  assert.equal(await reason(200), "move_neighborhood_limit");
+
+  f.crowd(200);
+  const plan = await f.service.preflight(...paths, 200);
+  assert.deepEqual(verifyNativeMovePreflight(JSON.parse(JSON.stringify(plan))), plan);
+  assert.ok(Buffer.byteLength(JSON.stringify(plan)) < 32 * 1024);
+  for (const change of [{ expectedGraphDigest: digest("other") }, { updateLinks: false }, { notes: plan.notes.slice(1) },
+    { notes: plan.notes.map((note, i) => i ? note : { ...note, references: [] }) }, { notes: [...plan.notes, { path: "More.md", sha256: digest("m") }] }])
+    assert.throws(() => verifyNativeMovePreflight({ ...plan, ...change }));
+  const request = (preconditionDigest = plan.preconditionDigest): NativeMoveApply => ({ contractVersion: 1, operationId: randomUUID(), sourcePath: paths[0],
+    destinationPath: paths[1], bindingFingerprint: plan.bindingFingerprint, preconditionDigest });
+  // Neither a text nor a link may have changed since, although the links themselves are not in the plan.
+  const kept = f.notes.get("C7.md")!;
+  f.notes.set("C7.md", { ...kept, sha256: digest("typed") });
+  assert.equal((await f.service.apply(request())).outcome, "conflict");
+  f.notes.set("C7.md", { ...kept, references: [...kept.references, { ...kept.references[0], targetPath: "Else.md" }] });
+  assert.equal((await f.service.apply(request())).outcome, "conflict");
+  f.notes.set("C7.md", kept);
+  const sent = request();
+  assert.equal((await f.service.apply(sent)).outcome, "committed");
+  const seen = async () => (await f.service.status(sent.operationId, sent.preconditionDigest)).graphPostflight;
+  // Obsidian is still writing them after the five seconds that are enough for a few notes.
+  f.resolve(); f.notes.get("C7.md")!.references[0].targetPath = null; f.tick(6000);
+  assert.equal(await seen(), "pending");
+  f.notes.get("C7.md")!.references[0].targetPath = paths[1]; f.tick(6000);
+  assert.equal(await seen(), "pending"); f.tick();
+  assert.equal(await seen(), "verified");
+  f.notes.get("C7.md")!.references[0].targetPath = null; f.tick(6000);
+  assert.equal(await seen(), "failed", "a link that is never repaired is still told");
 });
 
 test("the links are checked even when something was written in the moved note since", async () => {

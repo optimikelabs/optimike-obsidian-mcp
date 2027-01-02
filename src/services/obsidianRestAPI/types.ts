@@ -86,7 +86,7 @@ export type AtomicWriteStatusResponse<Backend extends "obsidian-vault-process" |
   datePreparation?: { contractVersion: 1; supported: true; fileStatProvenance?: { contractVersion: 1 } };
   effectFence?: { contractVersion: 1; supported: true; epoch: string; requireFence: boolean; legacyQuiescent: boolean };
   noteCreate?: { supported: boolean; enabled: boolean; bindingFingerprint?: string };
-  nativeMove?: { supported: boolean; enabled: boolean; bindingFingerprint?: string; waitingLinks?: boolean };
+  nativeMove?: { supported: boolean; enabled: boolean; bindingFingerprint?: string; waitingLinks?: boolean; maxNeighbors?: number };
   ok: true;
   contractVersion: 1;
   plugin: { id: string; version: string };

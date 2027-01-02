@@ -12,7 +12,7 @@ export const NATIVE_MOVE_REFUSALS = {
   citing_file_unsupported: [BaseErrorCode.VALIDATION_ERROR, "move_citing_file_unsupported",
     "A file that cites this note cannot be repaired safely: blockingPath is not a note or a readable Canvas, or is a Canvas of more than 200 cards and links or 5 MB. Without blockingPath, the Atomic Write Bridge is too old to move a note placed in a Canvas: update it. The vault owner can still move the note in Obsidian."],
   move_neighborhood_limit: [BaseErrorCode.VALIDATION_ERROR, "move_neighborhood_limit",
-    "More than 16 notes link to the source, or to another note of the same name by a short link that Obsidian would write again; a governed move only seals small neighborhoods. Inspect them with obsidian_note_links; the vault owner can still move the note in Obsidian."],
+    "More than 200 notes link to the source, or to another note of the same name by a short link that Obsidian would write again (more than 16 when the Atomic Write Bridge is older than this server: update it). Nothing was moved. Inspect them with obsidian_note_links; the vault owner can still move the note in Obsidian."],
   move_reference_limit: [BaseErrorCode.VALIDATION_ERROR, "move_reference_limit",
     "The source or a note linking to it has more than 200 links, unresolved links or backlinks, so the move neighborhood cannot be sealed completely. Find it with obsidian_note_links; the vault owner can still move the note in Obsidian."],
   move_snapshot_byte_limit: [BaseErrorCode.VALIDATION_ERROR, "move_snapshot_byte_limit",

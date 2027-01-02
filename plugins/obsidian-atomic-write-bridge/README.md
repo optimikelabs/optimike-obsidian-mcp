@@ -198,6 +198,10 @@ These are primitive copies of `TFile.stat` observed just before the FDM command,
 
 The route also refuses, with the note untouched, in two cases an MCP can act on. `409 date_preparation_sync_arriving` (`retryable: true`, `details.retryAt` in UTC): FDM 1.7.0 reports through `isArriving` that Obsidian Sync just brought the note; the Bridge waited at most five seconds. `422 date_preparation_unchanged`: FDM ignored the command, the note kept its exact bytes and FDM has nothing pending. Earlier MCP versions treat both as before.
 
+## Version 0.12.0 — up to 200 files may cite a moved note
+
+`GET …/status` gives the limit as `nativeMove.maxNeighbors: 200`. A server that can follow that many sends `maxNeighbors` with the preflight; without it, the limit stays 16 and the answer keeps its earlier form. Beyond 16 citing files, `notes` holds only `path` and `sha256`, and `expectedGraphDigest` is part of `preconditionDigest`. A preflight that meets files still being written waits for them up to ten seconds.
+
 ## Version 0.9.1 — native-move refusal reasons
 
 A native move refused because the source or a note linking to it holds more than 200 links, unresolved links or backlinks now answers `move_reference_limit` instead of `metadata_snapshot_unavailable`; `move_neighborhood_limit` stays for more than 16 notes linking to the source. The bounds are unchanged. No setting or route changes.

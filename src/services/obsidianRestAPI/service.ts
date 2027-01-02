@@ -571,6 +571,7 @@ export class ObsidianRestApiService {
       contractVersion: 1;
       sourcePath: string;
       destinationPath: string;
+      maxNeighbors?: number;
     },
     context: RequestContext,
   ): Promise<unknown> {

@@ -200,7 +200,8 @@ export class UndoCapture {
         dateKeys: await this.dateKeys(), ...change, ...(unavailableReason ? { unavailableReason } : {}) };
       // The operation does not touch these: one that cannot be read or kept is no reason to stop it.
       const more: ChangeImage[] = [];
-      for (const path of waiting) try { more.push({ path, text: (await this.read(path)).content, role: "neighbour" }); } catch { /* Left out. */ }
+      for (let at = 0; at < waiting.length; at += 4)
+        await Promise.all(waiting.slice(at, at + 4).map(async (path) => { try { more.push({ path, text: (await this.read(path)).content, role: "neighbour" }); } catch { /* Left out. */ } }));
       if (more.length) try { this.recorder.prepare(prepared, [...images, ...more]); return undefined; } catch { /* Without them, below. */ }
       this.recorder.prepare(prepared, images);
       return undefined;

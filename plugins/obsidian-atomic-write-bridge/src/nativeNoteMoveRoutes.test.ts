@@ -54,7 +54,7 @@ async function bridge(notes: Record<string, { text?: string; links?: string[]; t
     await handlers.get(route)!({ body: { contractVersion: 1, ...body } }, { status: () => ({ json: (value: unknown) => { result = value; } }) });
     return result;
   };
-  const plan = (destinationPath: string, sourcePath = "A.md") => call("preflight", { sourcePath, destinationPath });
+  const plan = (destinationPath: string, sourcePath = "A.md", more = {}) => call("preflight", { sourcePath, destinationPath, ...more });
   const move = async (destinationPath: string, sourcePath = "A.md") => {
     const { preconditionDigest, bindingFingerprint } = await plan(destinationPath, sourcePath), operation = { operationId: randomUUID(), preconditionDigest };
     const result = await call("apply", { ...operation, sourcePath, destinationPath, bindingFingerprint });
@@ -131,6 +131,18 @@ test("too many notes cite another note of that name: refused with the existing l
     assert.equal((await b.plan("Sheet.md")).error?.reasonCode, "move_neighborhood_limit");
     assert.equal((await b.plan("Free.md")).error, undefined);
   } finally { b.close(); }
+});
+test("two hundred notes may cite the moved one, its link to itself apart; one more is refused for what it is", async () => {
+  const cites = { links: ["Hub"], to: { Hub: "Hub.md" } }, crowd = (count: number) => Object.fromEntries([...Array(count).keys()].map((i) => [`N${i}.md`, cites]));
+  for (const [count, reason] of [[200, undefined], [201, "move_neighborhood_limit"]] as const) {
+    const b = await bridge({ "Hub.md": cites, ...crowd(count) });
+    try {
+      const wide = await b.plan("Free.md", "Hub.md", { maxNeighbors: 200 });
+      assert.deepEqual([wide.error?.reasonCode, wide.notes?.length], [reason, reason ? undefined : 201]);
+      assert.equal((await b.plan("Free.md", "Hub.md")).error?.reasonCode, "move_neighborhood_limit", "an older server names no limit");
+      for (const maxNeighbors of ["200", null, 1.5]) assert.equal((await b.plan("Free.md", "Hub.md", { maxNeighbors })).error?.reasonCode, "invalid_native_request");
+    } finally { b.close(); }
+  }
 });
 test("files that wait for the name are told by their own route, and never stop or enter the move", async () => {
   // More than sixteen of them, one someone types in, an unreadable Canvas, and the repair of links switched off.

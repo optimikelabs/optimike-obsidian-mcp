@@ -791,6 +791,8 @@ sections["neighbours-redo"] = async () => {
 // A link that leads nowhere until the moved note takes its name: the move leaves it, the way back makes Obsidian write it again.
 sections.waiting = async () => {
   const t = await setup("waiting");
+  // The limit of an older Bridge: fewer notes, the same words. `crowded` has the one of today.
+  t.vault.maxNeighbors = undefined;
   const citing = (link) => `---\n# gardé\nprojet:   "${link}" # aussi\nnuméro: 007\n---\n${link}\r\nfin`;
   const move = (to) => t.server.write("obsidian_note_move", { sourcePath: "a.md", destinationPath: to });
   const start = (link, more = {}) => { t.reset({ "a.md": "a\n", "C.md": citing(link), "D/x.md": "x\n", ...more }); return t.vault.bytes(); };
@@ -857,6 +859,66 @@ sections.waiting = async () => {
   assert.ok((await t.plan(old.planRef)).affectedPaths.includes("C.md"));
   await t.undo(old.planRef);
   assert.ok(t.vault.notes.has("a.md"));
+  await t.end();
+};
+
+// --- A note that many others cite: moved and taken back to the byte ------------------------
+sections.crowded = async () => {
+  const t = await setup("crowded");
+  const crowd = (count, link = "[[Hub]]") => Object.fromEntries([...Array(count).keys()].map((i) => [`N${String(i).padStart(3, "0")}.md`,
+    i % 9 ? `${i} ${link} et ${link}\r\nfin` : `---\n# gardé\nlié:   "${link}" # aussi\nnuméro: 007\n---\n${i}\n`]));
+  const plan = (to) => { const idempotencyKey = randomUUID(); return t.server.call("obsidian_note_move_plan", { sourcePath: "Hub.md", destinationPath: to, idempotencyKey }).then((view) => Object.assign(view, { idempotencyKey })); };
+  for (const [count, to] of [[16, "D/Hub.md"], [17, "Autre.md"], [200, "D/Nouveau.md"]]) {
+    t.reset({ "Hub.md": "hub\n", ...crowd(count) }, ["D"]);
+    const before = t.vault.bytes(), planned = await plan(to);
+    assert.equal(planned.isError, false, JSON.stringify(planned));
+    assert.equal(planned.affectedPaths.length, count + 1);
+    assert.equal(planned.warnings, undefined);
+    const moved = await t.server.call("obsidian_note_move_apply", { planRef: planned.planRef, idempotencyKey: planned.idempotencyKey });
+    assert.equal(moved.outcome, "committed", JSON.stringify(moved));
+    const after = t.vault.bytes(), status = await t.server.call("obsidian_note_move_status", { planRef: planned.planRef });
+    assert.equal(status.graph_postflight, "verified");
+    const preview = await t.plan(planned.planRef), back = await t.apply(preview);
+    assert.deepEqual([back.state, back.exactNotes, back.linksRepairedOnly, back.nextAction], ["done", count + 1, [], "none"], JSON.stringify(back).slice(0, 600));
+    assert.deepEqual(t.vault.bytes(), before, `${count}: to the byte`);
+    assert.equal(back.steps.length, count + 2);
+    if (count !== 17) continue;
+    await t.undo(back.planRef);
+    assert.deepEqual(t.vault.bytes(), after, `${count}: the undo undone`);
+  }
+
+  // A text that someone wrote since stays, and is told although sixty others are not listed.
+  t.reset({ "Hub.md": "hub\n", ...crowd(60) }, ["D"]);
+  const moved = await t.server.write("obsidian_note_move", { sourcePath: "Hub.md", destinationPath: "D/Nouveau.md" });
+  t.vault.set("N020.md", `${t.vault.notes.get("N020.md")} écrite`);
+  const kept = await t.undo(moved.planRef);
+  assert.deepEqual([kept.linksRepairedOnly, kept.exactNotes], [["N020.md"], 60]);
+  assert.match(t.vault.notes.get("N020.md"), /\[\[Hub\]\] et \[\[Hub\]\]\r\nfin écrite$/u);
+
+  // One more than the limit: refused before anything, in a sentence that gives the number.
+  const refused = async (notes, limit) => {
+    t.reset({ "Hub.md": "hub\n", ...notes }, ["D"]);
+    const before = t.vault.bytes(), view = await plan("D/Hub.md");
+    assert.deepEqual([view.isError, view.error?.details?.reasonCode], [true, "move_neighborhood_limit"], JSON.stringify(view));
+    assert.match(view.error.details.hint, limit);
+    assert.deepEqual([t.vault.bytes(), t.vault.effects], [before, []]);
+  };
+  await refused(crowd(201), /^More than 200 notes link to the source/u);
+  // Links that wait for the new name count on the way back.
+  t.reset({ "Hub.md": "hub\n", ...crowd(201, "[[Nouveau]]") }, ["D"]);
+  const warned = await plan("D/Nouveau.md");
+  assert.match(warned.warnings?.[0]?.message ?? "", /more than 200 notes will link/u);
+  const sent = await t.server.call("obsidian_note_move_apply", { planRef: warned.planRef, idempotencyKey: warned.idempotencyKey });
+  assert.equal(sent.outcome, "committed");
+  await t.refused(sent.planRef, "move_neighborhood_limit");
+  // An older Bridge keeps its own limit, and is never sent what it does not know.
+  t.vault.maxNeighbors = undefined;
+  await refused(crowd(17), /more than 16 when the Atomic Write Bridge is older/u);
+  t.reset({ "Hub.md": "hub\n", ...crowd(16) }, ["D"]);
+  const before = t.vault.bytes(), small = await t.server.write("obsidian_note_move", { sourcePath: "Hub.md", destinationPath: "D/Nouveau.md" });
+  assert.equal(small.outcome, "committed");
+  await t.undo(small.planRef);
+  assert.deepEqual(t.vault.bytes(), before);
   await t.end();
 };
 
@@ -1596,9 +1658,23 @@ sections["closed-neighbour"] = async () => {
   await t.end();
 };
 
+// A closed note among two hundred that cite: refused as among two, without a name or a number.
+sections["closed-crowded"] = async () => {
+  const t = await closedSetup("closed-crowded");
+  t.reset({ "Notes/A.md": "a\n", "Privé/Journal.md": "intime [[A]]\n", ...Object.fromEntries([...Array(150).keys()].map((i) => [`Notes/N${i}.md`, "[[A]]\n"])) }, ["Notes", "Privé"]);
+  await t.close();
+  const before = t.vault.bytes(), view = await t.server.call("obsidian_note_move_plan", { sourcePath: "Notes/A.md", destinationPath: "Notes/B.md", idempotencyKey: randomUUID() });
+  assert.deepEqual([view.isError, view.error?.details?.reasonCode], [true, "denied_folder"], JSON.stringify(view));
+  t.silent(view, "one move");
+  assert.doesNotMatch(JSON.stringify(view), /15[01]/u);
+  assert.deepEqual(t.vault.bytes(), before);
+  await t.end();
+};
+
 // A closed note waits for a name: one move leaves it alone, a batch that gives the name twice would have it rewritten.
 sections["closed-waiting"] = async () => {
   const t = await closedSetup("closed-waiting"), notes = { "Notes/A.md": "a\n", "Notes/B.md": "b\n", "Privé/Journal.md": "intime [[N]]\n" };
+  t.vault.maxNeighbors = undefined; // Sixteen is enough to see where the limit falls.
   t.reset(notes, ["Notes", "Notes/X", "Notes/Y", "Privé"]);
   await t.close();
   const twice = await t.server.call("obsidian_note_move_plan", { ...batch(["Notes/A.md", "Notes/X/N.md"], ["Notes/B.md", "Notes/Y/N.md"]), idempotencyKey: randomUUID() });

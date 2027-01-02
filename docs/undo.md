@@ -53,7 +53,7 @@ A refused preview writes nothing.
 | `undo_requires_obsidian` | Obsidian does not answer. The list still works. |
 | `undo_bridge_update_required` | Giving a deleted note back needs a newer Atomic Write Bridge. |
 
-The undo of a move has two more refusals: `move_neighborhood_limit` (more than 16 files link to the moved note) and `denied_folder` (one of them is in a closed folder). The plan of the move warns of the first one with `undo_will_be_refused`, when links already ask for the new name. It says nothing of the second one, which is only known when the undo is asked.
+The undo of a move has two more refusals: `move_neighborhood_limit` (more than 200 files link to the moved note, or more than 16 with an Atomic Write Bridge before 0.12.0) and `denied_folder` (one of them is in a closed folder). The plan of the move warns of the first one with `undo_will_be_refused`, when links already ask for the new name. It says nothing of the second one, which is only known when the undo is asked.
 
 Undo the most recent change first. If a note that links to the moved one was corrected after the move, undoing the move first works, but that correction can then no longer be undone (`undo_note_changed`): nothing is overwritten.
 

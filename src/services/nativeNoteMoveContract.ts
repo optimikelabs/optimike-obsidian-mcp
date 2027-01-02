@@ -2,7 +2,14 @@ import { createHash } from "node:crypto";
 import { assertNoteName } from "./noteNameRules.js";
 
 export const NATIVE_MOVE_CONTRACT = 1 as const;
-export const NATIVE_MOVE_MAX_NEIGHBORS = 16;
+/** Most files that may cite the moved note. */
+export const NATIVE_MOVE_MAX_NEIGHBORS = 200;
+/** The bound of a Bridge or a server that names none. Up to here a seal keeps every link; beyond, only the digest of the links. */
+export const NATIVE_MOVE_BASE_NEIGHBORS = 16;
+export const nativeMoveNeighborLimit = (named: unknown): number =>
+  Number.isInteger(named) ? Math.max(NATIVE_MOVE_BASE_NEIGHBORS, Math.min(NATIVE_MOVE_MAX_NEIGHBORS, named as number)) : NATIVE_MOVE_BASE_NEIGHBORS;
+/** How long Obsidian may take to show the repaired links of this many files, once the rename has returned. */
+export const nativeMoveRepairWindowMs = (files: number): number => Math.max(5_000, files * 75);
 export const NATIVE_MOVE_MAX_REFERENCES = 200;
 export const NATIVE_MOVE_MAX_PLAN_BYTES = 256 * 1024;
 export const NATIVE_MOVE_PREFIX = "obsidian-note-move:v1:";
@@ -59,6 +66,8 @@ export type NativeSemanticNote = {
   backlinks: Array<{ sourcePath: string; count: number }>;
   unresolved: Array<{ linkText: string; count: number }>;
 };
+/** Beyond `NATIVE_MOVE_BASE_NEIGHBORS`, a sealed note has no links of its own: `expectedGraphDigest` is sealed in their place. */
+export type NativeSealedNote = Pick<NativeSemanticNote, "path" | "sha256"> & Partial<Omit<NativeSemanticNote, "path" | "sha256">>;
 export type NativeMovePreflight = {
   contractVersion: 1;
   bindingFingerprint: string;
@@ -67,7 +76,7 @@ export type NativeMovePreflight = {
   updateLinks: boolean;
   /** Folders the move creates, parents first. Absent when the destination folder exists. */
   createsFolders?: string[];
-  notes: NativeSemanticNote[];
+  notes: NativeSealedNote[];
   preconditionDigest: string;
   expectedGraphDigest: string;
 };
@@ -129,22 +138,49 @@ function folderChain(folders: readonly string[], destinationPath: string): boole
   return from >= 0 && folders.every((folder, index) => folder === parts.slice(0, from + index + 1).join("/"));
 }
 
-export function sealNativeMove(
-  input: Omit<NativeMovePreflight, "contractVersion" | "preconditionDigest" | "expectedGraphDigest">,
-): NativeMovePreflight {
+type NativeMoveSealInput = Omit<NativeMovePreflight, "contractVersion" | "preconditionDigest" | "expectedGraphDigest" | "notes">;
+const isCrowded = (notes: readonly unknown[]): boolean => notes.length > NATIVE_MOVE_BASE_NEIGHBORS + 1;
+
+function sealed(input: NativeMoveSealInput, notes: NativeSealedNote[], expectedGraphDigest: string): NativeMovePreflight {
+  const crowded = isCrowded(notes);
+  const canonical = {
+    bindingFingerprint: input.bindingFingerprint,
+    sourcePath: input.sourcePath,
+    destinationPath: input.destinationPath,
+    updateLinks: input.updateLinks,
+    // Left out when empty: every other seal keeps the bytes of earlier versions.
+    ...(input.createsFolders?.length ? { createsFolders: [...input.createsFolders] } : {}),
+    notes,
+    ...(crowded ? { expectedGraphDigest } : {}),
+  };
+  if (Buffer.byteLength(JSON.stringify(canonical), "utf8") > NATIVE_MOVE_MAX_PLAN_BYTES) {
+    throw new Error("move_snapshot_byte_limit");
+  }
+  return { contractVersion: NATIVE_MOVE_CONTRACT, ...canonical, preconditionDigest: nativeDigest(canonical), expectedGraphDigest };
+}
+
+function assertSealable(input: NativeMoveSealInput, notes: readonly NativeSealedNote[]): void {
   nativeMovePaths(input.sourcePath, input.destinationPath);
   if (!/^[a-f0-9]{64}$/u.test(input.bindingFingerprint) ||
-      typeof input.updateLinks !== "boolean" || !folderChain(input.createsFolders ?? [], input.destinationPath) || input.notes.length < 1 ||
-      input.notes.length > NATIVE_MOVE_MAX_NEIGHBORS + 1 ||
-      new Set(input.notes.map((note) => note.path)).size !== input.notes.length ||
-      !input.notes.some((note) => note.path === input.sourcePath)) {
+      typeof input.updateLinks !== "boolean" || !folderChain(input.createsFolders ?? [], input.destinationPath) || notes.length < 1 ||
+      notes.length > NATIVE_MOVE_MAX_NEIGHBORS + 1 ||
+      new Set(notes.map((note) => note.path)).size !== notes.length ||
+      !notes.some((note) => note.path === input.sourcePath)) {
     throw new Error("invalid_move_snapshot");
   }
-  for (const note of input.notes) {
+  for (const note of notes) {
     nativeCitingPath(note.path);
-    if (!/^[a-f0-9]{64}$/u.test(note.sha256) ||
-        note.references.length > NATIVE_MOVE_MAX_REFERENCES ||
-        note.backlinks.length > NATIVE_MOVE_MAX_REFERENCES ||
+    if (!/^[a-f0-9]{64}$/u.test(note.sha256)) throw new Error("invalid_or_unbounded_move_snapshot");
+  }
+}
+
+/** The form depends on the number of files only, so the same vault always gives the same seal. */
+export function sealNativeMove(input: NativeMoveSealInput & { notes: NativeSemanticNote[] }): NativeMovePreflight {
+  assertSealable(input, input.notes);
+  for (const note of input.notes) {
+    if (note.references.length > NATIVE_MOVE_MAX_REFERENCES ||
+        // A note may also link to itself, next to the files that cite it.
+        note.backlinks.length > NATIVE_MOVE_MAX_REFERENCES + (note.path === input.sourcePath ? 1 : 0) ||
         note.unresolved.length > NATIVE_MOVE_MAX_REFERENCES) {
       throw new Error("invalid_or_unbounded_move_snapshot");
     }
@@ -153,44 +189,39 @@ export function sealNativeMove(
   if (!input.updateLinks && (source.references.length || source.backlinks.length || source.unresolved.length)) {
     throw new Error("update_links_disabled_for_linked_note");
   }
-  const canonical = {
-    bindingFingerprint: input.bindingFingerprint,
-    sourcePath: input.sourcePath,
-    destinationPath: input.destinationPath,
-    updateLinks: input.updateLinks,
-    // Left out when empty: every other seal keeps the bytes of earlier versions.
-    ...(input.createsFolders?.length ? { createsFolders: [...input.createsFolders] } : {}),
-    notes: sortedSemantic(input.notes.map((note) => ({
-      path: note.path,
-      sha256: note.sha256,
+  const crowded = isCrowded(input.notes);
+  return sealed(input, sortedSemantic(input.notes.map((note): NativeSealedNote => ({
+    path: note.path,
+    sha256: note.sha256,
+    ...(crowded ? {} : {
       references: sortedSemantic(note.references),
       backlinks: sortedSemantic(note.backlinks),
       unresolved: sortedSemantic(note.unresolved),
-    }))),
-  };
-  if (Buffer.byteLength(JSON.stringify(canonical), "utf8") > NATIVE_MOVE_MAX_PLAN_BYTES) {
-    throw new Error("move_snapshot_byte_limit");
-  }
-  return {
-    contractVersion: NATIVE_MOVE_CONTRACT,
-    ...canonical,
-    preconditionDigest: nativeDigest(canonical),
-    expectedGraphDigest: nativeGraphDigest(canonical.notes, input.sourcePath, input.destinationPath),
-  };
+    }),
+  }))), nativeGraphDigest(input.notes, input.sourcePath, input.destinationPath));
+}
+
+const keepsLinks = (note: NativeSealedNote): note is NativeSemanticNote => !!note.references && !!note.backlinks && !!note.unresolved;
+/** A crowded seal has no links to compute its graph from: the digest the Bridge computed is part of what is sealed. */
+function resealed(value: NativeMovePreflight, input: NativeMoveSealInput): NativeMovePreflight {
+  if (value.notes.every(keepsLinks) && !isCrowded(value.notes)) return sealNativeMove({ ...input, notes: value.notes });
+  if (!isCrowded(value.notes) || value.notes.some((note) => note.references || note.backlinks || note.unresolved) ||
+      !input.updateLinks || !/^[a-f0-9]{64}$/u.test(value.expectedGraphDigest)) throw new Error("invalid_move_snapshot");
+  assertSealable(input, value.notes);
+  return sealed(input, sortedSemantic(value.notes.map(({ path, sha256 }) => ({ path, sha256 }))), value.expectedGraphDigest);
 }
 
 export function verifyNativeMovePreflight(input: unknown): NativeMovePreflight {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("invalid_move_preflight");
   const value = input as NativeMovePreflight;
   if (value.contractVersion !== 1 || !Array.isArray(value.notes)) throw new Error("invalid_move_preflight");
-  const sealed = sealNativeMove({
+  const verified = resealed(value, {
     sourcePath: value.sourcePath, destinationPath: value.destinationPath,
     bindingFingerprint: value.bindingFingerprint, updateLinks: value.updateLinks,
     ...(value.createsFolders === undefined ? {} : { createsFolders: value.createsFolders }),
-    notes: value.notes,
   });
-  if (value.preconditionDigest !== sealed.preconditionDigest || value.expectedGraphDigest !== sealed.expectedGraphDigest) {
+  if (value.preconditionDigest !== verified.preconditionDigest || value.expectedGraphDigest !== verified.expectedGraphDigest) {
     throw new Error("move_preflight_digest_mismatch");
   }
-  return sealed;
+  return verified;
 }

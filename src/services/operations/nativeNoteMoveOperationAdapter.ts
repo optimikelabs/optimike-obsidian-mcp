@@ -5,7 +5,7 @@ import { writeSwitchMessage, writeSwitchRefusal } from "../writeSwitchRefusals.j
 import { asNoteNameMcpError } from "../noteNameMcp.js";
 import { NATIVE_MOVE_REFUSALS, nativeMoveBridgeRefusal } from "../nativeNoteMoveRefusals.js";
 import {
-  NATIVE_MOVE_MAX_NEIGHBORS, NATIVE_MOVE_PREFIX, nativeDigest, nativeMovePaths, verifyNativeMovePreflight,
+  NATIVE_MOVE_BASE_NEIGHBORS, NATIVE_MOVE_MAX_NEIGHBORS, NATIVE_MOVE_PREFIX, nativeDigest, nativeMovePaths, verifyNativeMovePreflight,
   type NativeMoveApply, type NativeMoveObservation, type NativeMovePreflight, type WaitingLink,
 } from "../nativeNoteMoveContract.js";
 import {
@@ -13,7 +13,7 @@ import {
   type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
 import { effectFenceEpoch } from "./obsidianNoteReplaceOperationAdapter.js";
-import { NamesTaken, type MoveWarning } from "./namesTaken.js";
+import { NamesTaken, neighborLimit, type MoveWarning } from "./namesTaken.js";
 import { CONTENT_CHANGED, undoCaptureRefusal, type UndoCapture } from "./undoRecorder.js";
 
 const KIND = "obsidian.note.move";
@@ -30,11 +30,14 @@ const Snapshot = z.object({
   contractVersion: z.literal(1), bindingFingerprint: Hash,
   sourcePath: z.string().max(1024), destinationPath: z.string().max(1024), updateLinks: z.boolean(),
   createsFolders: z.array(z.string().max(1024)).max(64).optional(),
-  notes: z.array(z.object({ path: z.string().max(1024), sha256: Hash,
-    references: z.array(Ref).max(200),
-    backlinks: z.array(z.object({ sourcePath: z.string().max(1024), count: z.number().int().positive().safe() }).strict()).max(200),
-    unresolved: z.array(z.object({ linkText: z.string().max(4096), count: z.number().int().positive().safe() }).strict()).max(200),
-  }).strict()).min(1).max(17),
+  notes: z.union([
+    z.array(z.object({ path: z.string().max(1024), sha256: Hash,
+      references: z.array(Ref).max(200),
+      backlinks: z.array(z.object({ sourcePath: z.string().max(1024), count: z.number().int().positive().safe() }).strict()).max(200),
+      unresolved: z.array(z.object({ linkText: z.string().max(4096), count: z.number().int().positive().safe() }).strict()).max(200),
+    }).strict()).min(1).max(NATIVE_MOVE_BASE_NEIGHBORS + 1),
+    z.array(z.object({ path: z.string().max(1024), sha256: Hash }).strict()).min(NATIVE_MOVE_BASE_NEIGHBORS + 2).max(NATIVE_MOVE_MAX_NEIGHBORS + 1),
+  ]),
   preconditionDigest: Hash, expectedGraphDigest: Hash,
 }).strict();
 const Observation = z.object({
@@ -48,6 +51,8 @@ export interface NativeNoteMoveBackend {
   /** Atomic Write Bridge status; its effect-fence epoch is sealed before dispatch. */
   bridgeStatus?(): Promise<unknown>;
   preflight(sourcePath: string, destinationPath: string): Promise<unknown>;
+  /** How many files may cite the note this Bridge moves. */
+  maxNeighbors?(): Promise<number>;
   /** Links that lead nowhere today and would lead to a note at this path. */
   waiting?(destinationPath: string): Promise<WaitingLink[]>;
   /** Why the Bridge would refuse a move that has this file rewritten; `undefined` when it would not, or when nothing tells. */
@@ -186,7 +191,7 @@ export class NativeNoteMoveOperationAdapter {
     try {
       const links = await this.backend.waiting?.(plan.destinationPath) ?? [];
       const paths = [...new Set(links.map((link) => link.path))].filter((path): path is string => path !== null && !plan.notes.some((note) => note.path === path));
-      return paths.length > NATIVE_MOVE_MAX_NEIGHBORS ? [] : paths;
+      return paths.length > await neighborLimit(this.backend) ? [] : paths;
     } catch { return []; }
   }
   async apply(reference: string, idempotencyKey: string) {

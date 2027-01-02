@@ -41,6 +41,8 @@ export class UndoVault {
   trashOption = "local";
   linkFormat = "shortest";
   bridgeVersion = "0.12.0";
+  /** How many files may cite a moved note. `undefined`: a Bridge from before it said so, which allows sixteen. */
+  maxNeighbors = 200;
   /** A Bridge that creates the missing folders of a destination itself. */
   createsFolders = false;
   /** Date plugin: `{ created, modified }` property names, applied by the plugin after each write. */
@@ -89,19 +91,19 @@ export class UndoVault {
         anchor: link.subpath ? "valid:heading" : "not_requested" })),
       unresolved: [...unresolved].map(([linkText, count]) => ({ linkText, count })) };
   }
-  neighborhood(source, destination) {
+  neighborhood(source, destination, limit = 16) {
     const attracted = [...this.notes.keys()].filter((note) => this.links(note).some(({ target, to }) => to && to !== source && choiceChanges(target, note, to, [source, destination])));
     const paths = new Set([source, ...this.backlinks(source).map((link) => link.sourcePath), ...attracted, ...this.links(source).map((link) => link.to).filter(Boolean)]);
-    if (paths.size > 17) refuse(400, "move_neighborhood_limit");
+    if (paths.size > limit + 1) refuse(400, "move_neighborhood_limit");
     return [...paths].map((note) => this.semantic(note));
   }
-  preflightMove(sourcePath, destinationPath) {
+  preflightMove(sourcePath, destinationPath, limit) {
     if (!this.allow.move) refuse(400, "native_moves_disabled");
     if (!this.notes.has(sourcePath)) refuse(400, "metadata_snapshot_unavailable");
     if ([...this.notes.keys()].some((note) => note.toLowerCase() === destinationPath.toLowerCase())) refuse(400, "destination_not_free");
     const folders = destinationPath.split("/").slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join("/")).filter((folder) => !this.folders.has(folder));
     if (folders.length && !this.createsFolders) refuse(400, "destination_not_free");
-    return sealNativeMove({ ...(folders.length ? { createsFolders: folders } : {}), bindingFingerprint: sha256(this.binding + "move"), sourcePath, destinationPath, updateLinks: this.updateLinks !== false, notes: this.neighborhood(sourcePath, destinationPath) });
+    return sealNativeMove({ ...(folders.length ? { createsFolders: folders } : {}), bindingFingerprint: sha256(this.binding + "move"), sourcePath, destinationPath, updateLinks: this.updateLinks !== false, notes: this.neighborhood(sourcePath, destinationPath, limit) });
   }
   form(note, source) {
     if (this.linkFormat === "absolute") return bare(note);
@@ -155,7 +157,7 @@ export class UndoVault {
       backend: { kind: "obsidian-vault-process", bindingFingerprint: this.binding, atomicCas: true, writeEnabled: this.allow.edit },
       limits: { markdownOnly: true }, effectFence: this.fence.capability(), ...(this.oldBridge ? {} : { noteLinks: { resolve: true } }),
       noteCreate: { supported: true, enabled: this.allow.create, exclusiveCreate: true, bindingFingerprint: createBinding, ...(this.oldBridge ? {} : { restore: true }) },
-      nativeMove: { supported: true, enabled: this.allow.move, bindingFingerprint: sha256(this.binding + "move"), ...(this.oldBridge ? {} : { waitingLinks: true }) },
+      nativeMove: { supported: true, enabled: this.allow.move, bindingFingerprint: sha256(this.binding + "move"), ...(this.oldBridge ? {} : { waitingLinks: true }), ...(this.maxNeighbors ? { maxNeighbors: this.maxNeighbors } : {}) },
       noteDelete: { supported: true, enabled: this.allow.delete, bindingFingerprint: sha256(this.binding + "delete") },
       ...(this.dates ? {
         protection: { contractVersion: 1, frontmatterDateProperties: { integrations: [{ pluginId: "update-time-on-edit", modifiedPropertyName: this.dates.modified,
@@ -262,7 +264,7 @@ export class UndoVault {
     if (route === "/note-delete/apply" || route === "/native-note-move/apply") return this.effect(route, body, () => {
       const move = route.startsWith("/native"), common = { contractVersion: 1, operationId: body.operationId, bindingFingerprint: body.bindingFingerprint,
         preconditionDigest: body.preconditionDigest, replayAllowed: false };
-      const seal = () => move ? this.preflightMove(body.sourcePath, body.destinationPath)
+      const seal = () => move ? this.preflightMove(body.sourcePath, body.destinationPath, this.maxNeighbors)
         : sealNoteDelete({ bindingFingerprint: body.bindingFingerprint, path: body.path, sha256: sha256(decoded(this.notes.get(body.path))),
           byteLength: Buffer.byteLength(decoded(this.notes.get(body.path))), backlinks: this.backlinks(body.path), acknowledgeBacklinks: true, trashOption: this.trashOption });
       let plan;
@@ -289,7 +291,10 @@ export class UndoVault {
     if (route === "/native-note-move/waiting" && !this.oldBridge) return { contractVersion: 1,
       links: waitingLinks(Object.fromEntries([...[...this.notes.keys()].map((note) => [note, Object.fromEntries(this.semantic(note).unresolved.map((link) => [link.linkText, link.count]))]),
         ...[...this.canvases].map(([canvas, { waits }]) => [canvas, { [waits]: 1 }])]), body.destinationPath) };
-    if (route === "/native-note-move/preflight") return this.preflightMove(body.sourcePath, body.destinationPath);
+    if (route === "/native-note-move/preflight") {
+      if (!this.maxNeighbors && "maxNeighbors" in body) refuse(400, "invalid_native_request");
+      return this.preflightMove(body.sourcePath, body.destinationPath, body.maxNeighbors);
+    }
     if (route === "/note-delete/status" || route === "/native-note-move/status") {
       const known = this.receipts.get(body.operationId);
       if (known) return known;

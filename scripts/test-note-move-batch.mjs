@@ -278,7 +278,9 @@ sections.order = async () => {
   // Nine notes cite the one that arrives, nine others the name it takes: too many, and said before the first note has moved.
   const nine = (name, link) => Object.fromEntries([...Array(9).keys()].map((i) => [`Loin/${name} ${i}.md`, `[[${link}]]\n`]));
   t.reset({ "Loin/Fiche.md": "loin\n", "Tas/Fiche.md": "tas\n", "Autre.md": "autre\n", ...nine("Nom", "Fiche"), ...nine("Cite", "Autre") });
+  t.vault.maxNeighbors = undefined; // The limit of an older Bridge.
   const crowded = await t.plan([{ sourcePath: "Autre.md", destinationPath: "Tas/Fiche.md" }, { sourcePath: "Tas/Fiche.md", destinationPath: "Tas/Vieux.md" }]);
+  t.vault.maxNeighbors = 200;
   assert.deepEqual(crowded.error?.details?.items?.map((item) => [item.index, item.reasonCode]), [[0, "move_neighborhood_limit"]], JSON.stringify(crowded));
 
   // A note written since keeps its new text.
@@ -509,7 +511,9 @@ sections["same-name"] = async () => {
 
   // Too many wait: refused before anything moves, where the second move alone would be.
   t.reset({ ...notes, ...Object.fromEntries([...Array(16).keys()].map((i) => [`W${i}.md`, "[[N]]\n"])) });
+  t.vault.maxNeighbors = undefined; // The limit of an older Bridge.
   const refused = await t.plan(lines(twice));
+  t.vault.maxNeighbors = 200;
   assert.deepEqual(refused.error?.details?.items?.map((item) => [item.index, item.reasonCode]), [[1, "move_neighborhood_limit"]], JSON.stringify(refused));
   // So is it when Obsidian does not update links: a single move to that name passes, the second one would not.
   t.reset(notes);
