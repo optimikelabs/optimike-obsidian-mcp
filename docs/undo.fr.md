@@ -50,7 +50,7 @@ Un aperçu refusé n’écrit rien.
 | `undo_text_expired` | L’ancien texte a été effacé (âge ou taille). |
 | `undo_note_too_large` | La note supprimée dépassait 2 Mio : son texte n’a pas été gardé. |
 | `undo_not_recorded` | L’outil n’est pas couvert, ou le changement date d’avant cette fonction. |
-| `undo_origin_uncertain` | On ne sait pas si le changement a été écrit. Lire d’abord son propre état. Un déplacement qu’Obsidian faisait quand il s’est fermé s’annule si la note est à son nouveau chemin, même si quelqu’un y a écrit depuis. |
+| `undo_origin_uncertain` | On ne sait pas si le changement a été écrit. Lire d’abord son propre état. Un déplacement qu’Obsidian faisait quand il s’est fermé s’annule si la note est à son nouveau chemin, même si quelqu’un y a écrit depuis. Si la note trouvée là n’a plus toutes ses lignes, le refus donne `path` et `newPath` : demander à la personne et, si c’est bien cette note, la remettre à sa place avec `obsidian_note_move_plan`. Son nouveau texte reste. |
 | `undo_already_undone` | Déjà annulé, en tout ou en partie. `redoRef` permet de le rétablir. Quand `planRef` est donné aussi, cette annulation a commencé et n’est pas finie : `obsidian_undo_apply` avec ce `planRef` et n’importe quel `idempotencyKey` la termine, même depuis une autre conversation. La liste la marque `unfinished`. |
 | `undo_requires_obsidian` | Obsidian ne répond pas. La liste marche quand même. |
 | `undo_bridge_update_required` | Rendre une note supprimée demande un Atomic Write Bridge plus récent. |
@@ -69,7 +69,7 @@ Une annulation coupée par un arrêt brutal peut attendre jusqu’à 30 secondes
 
 **Quelqu’un a touché une note entre l’arrêt et l’appel suivant.** Ce qu’il a fait reste, et l’annulation va jusqu’au bout. `changedSince` nomme chaque note changée, renommée ou supprimée entre-temps : elle est laissée comme elle est, et n’a peut-être pas son ancien texte. Deux notes arrêtent quand même l’annulation, avec `undo_note_missing` et `nextAction: ask_person`, car seule la personne sait où elles sont :
 
-- la note à déplacer. C’est aussi la réponse quand la note trouvée au nouveau chemin n’a plus toutes ses lignes : c’est peut-être une autre note. Une fois remise au chemin de son étape, rappeler `obsidian_undo_apply` avec les mêmes arguments ;
+- la note à déplacer. C’est aussi la réponse quand la note trouvée au nouveau chemin n’a plus toutes ses lignes : c’est peut-être une autre note. Une fois remise au chemin de son étape, rappeler `obsidian_undo_apply` avec les mêmes arguments. Si la personne dit que la note au nouveau chemin est bien celle-là, récrite, la remettre d’abord au chemin de son étape avec `obsidian_note_move_plan`, puis redemander l’aperçu comme la réponse l’indique : son nouveau texte reste ;
 - la note à mettre à la corbeille. Une suppression n’est annoncée comme faite que si le Bridge la confirme : regarder dans le coffre et dans la corbeille, il n’y a plus rien d’autre à faire.
 
 Quand la note à déplacer a changé depuis l’aperçu, l’étape est refusée avec `undo_note_changed` et `nextAction: plan` : redemander l’aperçu, ou, si des étapes sont faites, annuler d’abord cette annulation.

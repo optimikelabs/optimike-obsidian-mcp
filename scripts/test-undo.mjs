@@ -1308,6 +1308,32 @@ sections["touched-after-cut"] = async () => {
   await t.apply(twice); t.vault.closed = false;
   const named = await finish(twice);
   assert.deepEqual([named.state, t.vault.notes.get("N2.md"), [...named.linksRepairedOnly, ...named.changedSince ?? []]], ["done", "2 [[Hub]]\r\nphrase\n", ["N2.md"]], JSON.stringify(named));
+  // The note that moves was written again from top to bottom after the stop: the answer gives the way out, and its new text stays.
+  t.reset({ "Hub.md": "hub\n", ...citing(4) }, ["D"]);
+  const start = t.vault.bytes(), { planRef: origin } = await t.server.write("obsidian_note_move", MOVED), blocked = await t.plan(origin);
+  cutRename(t.vault, ["N3.md"], [], () => { touches.rewritten("Hub.md"); t.vault.closed = true; });
+  await t.apply(blocked); t.vault.closed = false;
+  const stuck = await t.apply(blocked);
+  assert.deepEqual([stuck.steps[0].reasonCode, stuck.nextAction], ["undo_note_missing", "ask_person"]);
+  assert.match(stuck.guidance, /that one, rewritten, move it back to that path first \(obsidian_note_move_plan\)/u);
+  await t.server.write("obsidian_note_move", { sourcePath: "Hub.md", destinationPath: "D/Autre.md" });
+  assert.match((await t.apply(blocked)).guidance, /Call obsidian_undo_plan again with the same changeRef/u);
+  assert.equal((await t.undo(origin)).state, "done");
+  assert.deepEqual(t.vault.bytes(), { ...start, "Hub.md": "tout autre chose\n" });
+  // The same for a move: it cannot be undone as it is, and the refusal says how. One that was empty had nothing to recognise: it goes back.
+  for (const text of ["hub\n", ""]) {
+    t.reset({ "Hub.md": text, ...citing(4) }, ["D"]);
+    const before = t.vault.bytes();
+    cutRename(t.vault, ["N3.md"], [], () => touches.rewritten("D/Autre.md"));
+    const { planRef } = await t.server.write("obsidian_note_move", MOVED);
+    if (text) {
+      const refusal = await t.refused(planRef, "undo_origin_uncertain");
+      assert.deepEqual([refusal.details.path, refusal.details.newPath], ["Hub.md", "D/Autre.md"]);
+      assert.match(refusal.message, /If it is that note, move it back to path \(obsidian_note_move_plan\)/u);
+      await t.server.write("obsidian_note_move", { sourcePath: "D/Autre.md", destinationPath: "Hub.md" });
+    } else assert.deepEqual((await t.undo(planRef)).warnings.map(({ code }) => code), ["content_changed_since_move"]);
+    assert.deepEqual(t.vault.bytes(), { ...before, "Hub.md": "tout autre chose\n" }, text);
+  }
   // The first try of a batch had begun to repair links when the note was taken away, then put back: the undo knows the texts from before that try.
   for (const closes of [false, true]) {
     t.reset({ "Hub.md": "hub\n", "Base.md": "[[Hub]]\n", ...citing(6) }, ["D"]);

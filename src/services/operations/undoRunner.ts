@@ -93,7 +93,7 @@ const CHANGED = "The notes in changedSince were changed, renamed or deleted by s
 const noteChangedGuidance = (begun: boolean) => begun
   ? "The note of the refused step was changed since the preview, and is left as it is. The steps marked done stay done. To go on, undo this undo first (obsidian_undo_plan with this planRef as changeRef), then preview the undo of the original change again."
   : "The note of the refused step was changed since the preview. Nothing was changed. Call obsidian_undo_plan again with the same changeRef and a new idempotencyKey.";
-const MOVED_AWAY = "The note of the step marked undo_note_missing is not where this undo expects it: someone renamed, moved or deleted it, or it is already back, or the note at its new path says something else and may be another one. Nothing more was written. Look where it is and ask the person. Once it is at the path of that step again, call obsidian_undo_apply again with the same arguments.";
+const MOVED_AWAY = "The note of the step marked undo_note_missing is not where this undo expects it: someone renamed, moved or deleted it, or it is already back, or the note at its new path says something else and may be another one. Nothing more was written. Look where it is and ask the person. Once it is at the path of that step again, call obsidian_undo_apply again with the same arguments. If the person says that the note at newPath is that one, rewritten, move it back to that path first (obsidian_note_move_plan): its new text stays.";
 const GONE = "The note to put in the trash is no longer at its path: it went to the trash, or someone renamed or deleted it. This cannot be told apart, so the step is not marked done. Nothing more can be done here: look in the trash and ask the person.";
 const GIVEN_THEN_GONE = "Obsidian was asked to give this note back, and it is not at its path: someone may have renamed it since. Ask the person. Calling obsidian_undo_apply again with the same arguments creates it once more.";
 const FILLED = "The notes in emptyNotesFilled were empty, and their text was put back: Obsidian can leave a note empty when it is closed while it writes. Tell the person, who may have emptied one on purpose.";
@@ -463,9 +463,9 @@ export class UndoRunner implements StepRunner {
     if (now && kept !== undefined && await this.recognised(kept, now.content, this.changeKeys((step as { operationId: string }).operationId))) return { state: "done", exact: false, changed: true, planRef };
     return { state: "refused", reasonCode: now ? "undo_path_taken" : step.type === "recreate" ? "undo_note_missing" : "undo_step_refused", planRef };
   }
-  /** The note found at this path is that one, even written in or left empty since: every line of words it had is there. Otherwise nobody can tell. */
+  /** The note found at this path is that one, even written in or left empty since: every line of words it had is there. Otherwise nobody can tell. One that was empty had nothing to recognise: its path is all there is. */
   async recognised(kept: string, now: string, dateKeys: readonly string[]): Promise<boolean> {
-    if (isBlank(now)) return !isBlank(kept);
+    if (isBlank(now) || isBlank(kept)) return true;
     return [kept, ...await this.rewrittenForms(kept)].some((form) => stillSays(withoutDates(form, dateKeys), withoutDates(now, dateKeys)));
   }
   private changeKeys(operationId: string): string[] { return this.store().getChange(operationId)?.dateKeys ?? []; }

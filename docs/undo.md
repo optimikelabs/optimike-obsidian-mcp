@@ -50,7 +50,7 @@ A refused preview writes nothing.
 | `undo_text_expired` | The previous text was erased (age or size limit). |
 | `undo_note_too_large` | The deleted note was over 2 MiB: its text was not kept. |
 | `undo_not_recorded` | The tool is not covered, or the change predates this feature. |
-| `undo_origin_uncertain` | It is not known whether the change was written. Read its own status first. A move that Obsidian was making when it closed can be undone if the note is at its new path, even when someone wrote in it since. |
+| `undo_origin_uncertain` | It is not known whether the change was written. Read its own status first. A move that Obsidian was making when it closed can be undone if the note is at its new path, even when someone wrote in it since. If the note there no longer holds every line it had, the refusal gives `path` and `newPath`: ask the person, and if it is that note, move it back with `obsidian_note_move_plan`. Its new text stays. |
 | `undo_already_undone` | Already undone, wholly or in part. `redoRef` brings it back. When `planRef` is given too, that undo was started and is not finished: `obsidian_undo_apply` with this `planRef` and any `idempotencyKey` finishes it, also from another conversation. The list marks it `unfinished`. |
 | `undo_requires_obsidian` | Obsidian does not answer. The list still works. |
 | `undo_bridge_update_required` | Giving a deleted note back needs a newer Atomic Write Bridge. |
@@ -69,7 +69,7 @@ An undo interrupted by a crash can wait up to 30 seconds before it resumes. It r
 
 **Someone touched a note between the stop and the next call.** What they did stays, and the undo goes on to its end. `changedSince` names each note changed, renamed or deleted meanwhile: it is left as it is now, and may not have its earlier text. Two notes stop the undo instead, with `undo_note_missing` and `nextAction: ask_person`, because only the person knows where they went:
 
-- the note that has to move. This is also the answer when the note found at its new path no longer holds every line it had: it may be another one. Once the note is at the path of its step again, call `obsidian_undo_apply` again with the same arguments;
+- the note that has to move. This is also the answer when the note found at its new path no longer holds every line it had: it may be another one. Once the note is at the path of its step again, call `obsidian_undo_apply` again with the same arguments. If the person says that the note at its new path is that one, rewritten, move it back to the path of its step with `obsidian_note_move_plan` first, then preview again as the answer says: its new text stays;
 - the note to put in the trash. A deletion is announced as done only when the Bridge confirms it: look in the vault and in the trash, nothing more is left to do.
 
 When the note that has to move was changed since the preview, the step is refused with `undo_note_changed` and `nextAction: plan`: preview again, or, if some steps are done, undo this undo first.

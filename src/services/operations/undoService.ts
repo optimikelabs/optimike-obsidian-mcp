@@ -230,6 +230,8 @@ export class UndoService {
       const now = await this.engine.read(change.newPath!), kept = this.store.imageText(change.operationId, change.path!);
       const said = (text: string) => maskedLinksSha256(withoutDates(text, change.dateKeys));
       if (now && kept !== undefined && (said(now.content) === said(kept) || await this.runner.recognised(kept, now.content, change.dateKeys))) return true;
+      if (now) refuse("undo_origin_uncertain", { statusTool: `${change.tool}_status`, planRef: change.changeRef!, path: change.path!, newPath: change.newPath! },
+        "Obsidian was closed during this move, and the note at newPath no longer says what the moved note said: someone rewrote it, or it is another note. Nothing was written. Ask the person. If it is that note, move it back to path (obsidian_note_move_plan): its new text stays, and the links follow it.");
     }
     return refuse("undo_origin_uncertain", { statusTool: `${change.tool}_status`, planRef: change.changeRef! });
   }
@@ -238,7 +240,7 @@ export class UndoService {
   private uncertainStep(error: unknown, changeRef: string, change: StoredChange): never {
     if (!changeRef.startsWith(MOVE_BATCH_PREFIX) || reasonOf(error) !== "undo_origin_uncertain") throw error;
     return refuse("undo_origin_uncertain", { statusTool: "obsidian_note_move_status", planRef: changeRef, path: change.path!, newPath: change.newPath! },
-      "It is not known whether one note of this batch was moved, so the batch cannot be undone as a whole. Nothing was written. Undo the other notes one by one, last one first, with the planRef of each done step (obsidian_note_move_status of the batch gives them). For the note in path and newPath, look where it is and ask the person.");
+      "It is not known whether one note of this batch was moved, so the batch cannot be undone as a whole. Nothing was written. Undo the other notes one by one, last one first, with the planRef of each done step (obsidian_note_move_status of the batch gives them). For the note in path and newPath, look where it is and ask the person. If it is at newPath, rewritten, obsidian_note_move_plan can move it back.");
   }
 
   /** Our changes made after `seq` on the same note, newest first: what to undo before. */
