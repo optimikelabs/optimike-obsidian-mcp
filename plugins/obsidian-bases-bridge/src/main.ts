@@ -653,6 +653,8 @@ type BaseQueryRow = {
 type QueryCandidateRow = {
   file: TFile;
   group?: number;
+  /** A `file.*` column that only Obsidian's engine knows; undefined when it does not give it. */
+  cell?: (column: string) => string | string[] | null | undefined;
   values?: Record<string, string | null>;
 };
 
@@ -1616,10 +1618,11 @@ export default class BasesBridgePlugin extends Plugin {
     schema: BaseSchemaResponse,
     viewColumns: readonly string[],
     formulaValues?: Record<string, string | null>,
+    cell?: QueryCandidateRow["cell"],
   ): Record<string, any> {
     const props: Record<string, any> = {};
     for (const column of viewColumns) {
-      props[column] = column.startsWith("file.") ? this.getValueForRef(file, column, schema) : noteColumnValue(this.getFrontmatter(file), column);
+      props[column] = column.startsWith("file.") ? this.getValueForRef(file, column, schema) ?? cell?.(column) : noteColumnValue(this.getFrontmatter(file), column);
     }
     for (const p of schema.properties) {
       if (p.kind === "formula") {
@@ -1632,7 +1635,7 @@ export default class BasesBridgePlugin extends Plugin {
         if (formulaValues) props[p.key] = formulaValues[p.key.slice("formula.".length)] ?? null;
         continue;
       }
-      props[p.key] = this.getValueForRef(file, p.key, schema);
+      props[p.key] = this.getValueForRef(file, p.key, schema) ?? (p.key.startsWith("file.") ? cell?.(p.key) : undefined);
     }
     return props;
   }
@@ -1748,14 +1751,16 @@ export default class BasesBridgePlugin extends Plugin {
         return;
       }
       groups = engine.groups;
+      const shown: unknown = (rawViews[viewIndex] as { order?: unknown } | undefined)?.order;
+      const shows = (column: string) => Array.isArray(shown) && shown.includes(column);
       const groupOf = new Map(groups?.list.flatMap(({ paths }, index) => paths.map((rowPath) => [rowPath, index] as const)));
-      for (const rowPath of engine.paths) {
+      for (const [index, rowPath] of engine.paths.entries()) {
         const file = this.app.vault.getAbstractFileByPath(rowPath);
         if (!(file instanceof TFile)) {
           sendJson(res, 503, atomicError("base_query_row_disappeared"));
           return;
         }
-        candidates.push({ file, group: groupOf.get(rowPath) });
+        candidates.push({ file, group: groupOf.get(rowPath), cell: (column) => shows(column) ? engine.cell(index, column) : undefined });
       }
     } else {
       // Bridge supported-filter snapshot: global and view filters only.
@@ -1878,9 +1883,9 @@ export default class BasesBridgePlugin extends Plugin {
       schema.properties.filter((property) => !isFormula(property)).map(({ key }) => key),
       schema.properties.filter(isFormula).map(({ key }) => key));
     const rows: BaseQueryRow[] = pageRows
-      .map(({ file, values, group }) => ({
+      .map(({ file, values, group, cell }) => ({
         file: { path: file.path, name: file.basename },
-        props: this.buildRowProps(file, schema, viewColumns, evaluate ? values : undefined),
+        props: this.buildRowProps(file, schema, viewColumns, evaluate ? values : undefined, cell),
         computed: evaluate && values ? { ...values } : undefined,
         ...(groups ? { group: groups.list[group!].key } : {}),
       }));

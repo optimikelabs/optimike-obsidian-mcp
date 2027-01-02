@@ -397,8 +397,12 @@ for counting, timestamp fallbacks and hash limits.
   A column already returned under another name is not repeated. The saved sort
   is followed when the view shows the sorted column; otherwise `warnings` says
   which sort was not applied, and whether the view limit then keeps other rows
-  than Obsidian. `warnings` also names the
-  columns Obsidian shows that are not returned, such as `file.tags`.
+  than Obsidian. The name, path,
+  folder, extension, size and dates of a file keep their form; every other
+  `file.*` column, such as `file.tags`, `file.links` or `file.backlinks`, holds
+  Obsidian's own text, a list as an array of texts (Bases Bridge 1.3.5). It is
+  computed for the rows of the page only. `warnings` names the columns that an
+  older Bridge or a headless mode leaves out.
   A grouped view comes back in the order of the screen (Bases Bridge 1.3.5):
   each row has its `group`, the text of its title or `null` without a value,
   and `groups` holds `property`, `order` (`ASC`, `DESC` or `manual`), `total` and

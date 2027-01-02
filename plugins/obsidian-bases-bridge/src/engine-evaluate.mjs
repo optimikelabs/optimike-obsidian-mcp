@@ -528,6 +528,25 @@ function screenGroups(result, type) {
   }
 }
 
+/**
+ * What a `file.*` column of this entry shows, in Obsidian's text: a list as an array of texts, null when empty.
+ * undefined when Obsidian cannot give it.
+ */
+function cellText(entry, column) {
+  try {
+    const value = entry.getValue(column);
+    if (value === null || value === undefined) return null;
+    if (typeof value.length === "function" && typeof value.get === "function") {
+      return Array.from({ length: value.length() }, (_, index) => String(value.get(index)));
+    }
+    const text = String(value);
+    // Obsidian writes an absent value "null"; the text "null" is a value like another.
+    return text === "null" && !value.isTruthy() ? null : text;
+  } catch {
+    return undefined;
+  }
+}
+
 function engineFailure(error) {
   return {
     available: false,
@@ -558,9 +577,11 @@ function prepareQuery(deps, path, text) {
  * selected. `viewIndex` is the index of the view in `views`; a negative or
  * missing index means no view (global filters only, no limit).
  *
- * Returns { available: true, formulas: string[], paths: string[], groups? } or
+ * Returns { available: true, formulas: string[], paths: string[], cell, groups? } or
  * { available: false, reason }. `groups` is there when the view has groups and
  * Obsidian gives them: { order, list: [{ key: string | null, paths }] }.
+ * `cell(index, column)` reads a `file.*` column of one row, and only then makes
+ * Obsidian compute it: `file.backlinks` reads the links of the whole vault.
  */
 export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
   return runExclusive(async () => {
@@ -576,6 +597,7 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
         available: true,
         formulas: names,
         paths: rows.map((row) => String(row.path ?? "")),
+        cell: (index, column) => (result ? cellText(result.data[index], column) : undefined),
         groups: screenGroups(result, baseView?.type),
       };
     } catch (error) {

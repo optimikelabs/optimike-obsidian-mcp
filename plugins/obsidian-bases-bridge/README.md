@@ -197,6 +197,12 @@ lignes sans suivre les groupes, et `warnings` le dit. Les groupes viennent de la
 classe publique `BasesQueryResult` d’Obsidian ; s’ils manquent, `groups` est
 absent et l’ordre reste celui de la liste.
 
+Le Bridge 1.3.5 rend aussi les colonnes `file.*` que la vue affiche au-delà du
+nom, du chemin, du dossier, de l’extension, de la taille et des dates :
+`file.tags`, `file.links`, `file.backlinks`, `file.embeds`, `file.properties`,
+etc. Leur valeur est le texte d’Obsidian ; une liste devient un tableau de
+textes. Elles ne sont calculées que pour les lignes de la page.
+
 - `evaluate: true` renvoie les valeurs de formule des lignes de la page dans
   `computed` et dans les clés de formule de `props`, sous la forme texte que
   rend le moteur (`null` si vide).

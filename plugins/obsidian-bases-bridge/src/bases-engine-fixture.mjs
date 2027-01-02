@@ -42,9 +42,15 @@ function matches(filter, row) {
 class Value {
   constructor(data) { this.data = data; }
   toString() { return this.data === null ? "null" : String(this.data); }
+  isTruthy() { return Boolean(this.data); }
 }
 const NULL = new Value(null);
-const asValue = (data) => data === undefined || data === null ? NULL : new Value(data);
+/** Obsidian's list: `length()` and `get(index)`, as in its public class. */
+class ListValue extends Value {
+  length() { return this.data.length; }
+  get(index) { return new Value(this.data[index]); }
+}
+const asValue = (data) => data === undefined || data === null ? NULL : Array.isArray(data) ? new ListValue(data) : new Value(data);
 
 /** The public class whose `data` and `groupedData` Obsidian's own views show. */
 export class BasesQueryResult {

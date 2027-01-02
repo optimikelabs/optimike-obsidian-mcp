@@ -225,6 +225,19 @@ test("past 50 groups, the answer describes those of the page and gives their pos
   assert.deepEqual(plain(groups), { property: "state", order: "ASC", total: 60, list: [{ key: "02", rows: 1, position: 3 }, { key: "03", rows: 1, position: 4 }] });
 });
 
+test("the file columns a view shows carry Obsidian's values, computed for the rows of the page only", async () => {
+  const view = { type: "table", name: "Files", order: ["file.name", "file.links", "file.tags", "file.fullname", "file.unknown", "file.size"] };
+  const seen = [], links = { get "file.links"() { seen.push("b"); return ["[[a|A]]", "[[c|C]]"]; }, "file.tags": [], "file.fullname": "b.md" };
+  const options = { notes: ["Notes/a.md", "Notes/b.md"], values: { "Notes/a.md": { get "file.links"() { seen.push("a"); return []; } }, "Notes/b.md": links }, baseText: JSON.stringify({ views: [view] }) };
+  const { payload } = await (await queryRoute(options))({ limit: 1, page: 2 });
+  assert.deepEqual(plain(payload.rows[0].props), { "file.name": "b", "file.links": ["[[a|A]]", "[[c|C]]"], "file.tags": [], "file.fullname": "b.md", "file.unknown": null, "file.size": 1 });
+  assert.deepEqual(seen, ["b"]);
+  const configured = JSON.stringify({ properties: { "file.tags": { displayName: "Tags" }, "file.links": {} }, views: [{ ...view, order: ["file.tags"] }] });
+  assert.deepEqual(plain((await (await queryRoute({ ...options, baseText: configured }))({ page: 1 })).payload.rows[1].props), { "file.tags": [] }, "a configured column too, when the view shows it");
+  const without = (await (await queryRoute({ ...options, exported: {} }))({})).payload;
+  assert.deepEqual(plain(without.rows[1].props), { "file.name": "b", "file.size": 1 }, "left out, so that the server says it");
+});
+
 test("nothing changes for a view without groups, nor when Obsidian does not give its groups", async () => {
   const views = [{ type: "table", name: "Flat", order: ["file.name"], sort: [{ property: "file.name", direction: "DESC" }] }];
   const answers = [];
