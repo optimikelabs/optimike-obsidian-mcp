@@ -1312,6 +1312,33 @@ sections["touched-after-cut"] = async () => {
     assert.equal((await finish(plan)).state, "done");
     assert.deepEqual(t.vault.bytes(), before);
   }
+  // Every step is done after a stop, then Obsidian closes, or the server dies, before the notes are read again: not finished, and said so everywhere.
+  for (const dies of [false, true]) {
+    t.reset({ "Hub.md": "hub\n", ...Object.fromEntries([0, 1, 2, 3].map((i) => [`N${i}.md`, header(i)])) }, ["D"]);
+    const before = t.vault.bytes(), { planRef: origin } = await t.server.write("obsidian_note_move", MOVED), plan = await t.plan(origin), route = t.vault.route;
+    lose("/notes/cas", 1, true, () => { t.vault.closed = true; });
+    assert.equal((await t.apply(plan)).state, "uncertain"); t.vault.closed = false;
+    let last = false, gone;
+    t.vault.after = (at, { path: note }) => { last ||= at === "/notes/cas" && note === "N3.md"; };
+    t.vault.route = function (method, url, body) {
+      // The first note is only read again by that last check.
+      if (!last || (body?.path ?? decodeURIComponent(url.pathname)).split("/").at(-1) !== "N0.md") return route.call(this, method, url, body);
+      t.vault.route = route; t.vault.after = undefined;
+      if (dies) gone = t.server.kill(); else t.vault.closed = true;
+      return "drop";
+    };
+    const call = t.server.call("obsidian_undo_apply", { planRef: plan.planRef, idempotencyKey: plan.key }).catch(() => undefined), left = dies ? undefined : await call;
+    if (dies) { while (!gone) await wait(20); await gone; await t.start(); }
+    const seen = await t.server.call("obsidian_undo_status", { planRef: plan.planRef });
+    for (const view of left ? [left, seen] : [seen]) {
+      assert.deepEqual([view.state, view.nextAction, view.steps.every(({ state }) => state === "done")], ["in_progress", "apply", true], `${dies}: ${JSON.stringify(view)}`);
+      assert.match(view.guidance, /not finished, and its lists are not checked\. Call obsidian_undo_apply again with the same arguments/u);
+    }
+    t.vault.closed = false;
+    if (dies) { const file = new DatabaseSync(t.server.undoFile); file.exec("UPDATE runs SET lease_until = 0"); file.close(); }
+    assert.equal((await t.refused(origin, "undo_already_undone", /not finished/u)).details.planRef, plan.planRef);
+    assert.deepEqual([(await t.apply(plan)).state, (await t.server.call("obsidian_undo_status", { planRef: plan.planRef })).state, t.vault.bytes()], ["done", "done", before]);
+  }
   // Written in after the stop, then a second stop just after our own write: the receipt says that it was written, and the note is named all the same.
   t.reset({ "Hub.md": "hub\n", ...citing(4) }, ["D"]);
   const twice = await t.plan((await t.server.write("obsidian_note_move", MOVED)).planRef), closed = () => { t.vault.closed = true; };

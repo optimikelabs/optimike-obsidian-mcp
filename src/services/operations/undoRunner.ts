@@ -89,6 +89,7 @@ const UNANNOUNCED = "A file that the preview did not list now has a link to the 
 const unannouncedGuidance = (begun: boolean) => begun
   ? `${UNANNOUNCED} This step changed nothing; the steps marked done stay done. To go on, undo this undo first (obsidian_undo_plan with this planRef as changeRef), then preview the undo of the original change again. Or, if the person removes that link, call obsidian_undo_apply again with the same arguments.`
   : `${UNANNOUNCED} Nothing was changed. Call obsidian_undo_plan again with the same changeRef and a new idempotencyKey: the new preview lists that file.`;
+const NOT_REVIEWED = "Every step is done, but Obsidian or the server stopped meanwhile and the notes were not read again yet: this undo is not finished, and its lists are not checked. Call obsidian_undo_apply again with the same arguments.";
 const CHANGED = "The notes in changedSince were changed, renamed or deleted by someone meanwhile. They are left as they are now, and may not have their earlier text. Tell the person.";
 const noteChangedGuidance = (begun: boolean) => begun
   ? "The note of the refused step was changed since the preview, and is left as it is. The steps marked done stay done. To go on, undo this undo first (obsidian_undo_plan with this planRef as changeRef), then preview the undo of the original change again."
@@ -151,7 +152,7 @@ export class UndoRunner implements StepRunner {
     const filled = [...new Set(steps.flatMap((record) => record.step.type === "move" || record.state === "done" ? record.filled ?? [] : []))], unrepaired = [...new Set(steps.flatMap((record, index) => (record.step.type === "move" || record.state === "done" ? record.unrepaired ?? [] : []).map((path) => nowAt(path, index))))].filter((path) => texts.get(path) !== true);
     const empty = [...new Set(steps.flatMap((record, index) => (record.empty ?? []).map((path) => nowAt(path, index))))].filter((path) => texts.get(path) !== true);
     const guidance = [...(missing ? [permissionMessage(missing, true)] : unannounced ? [unannouncedGuidance(steps.some((record) => record.state === "done"))]
-      : changedNote ? [noteChangedGuidance(steps.some((record) => record.state === "done"))] : away ? [stopped.step.type === "move" ? MOVED_AWAY : stopped.step.type === "trash" ? GONE : GIVEN_THEN_GONE] : []), ...(changed.length ? [CHANGED] : []), ...(filled.length ? [FILLED] : []), ...(empty.length ? [LEFT_EMPTY] : []), ...(unrepaired.length ? [LEFT_BEHIND] : []), ...(run.kind === "moves" && (unrepaired.length || empty.length) ? [UNDO_GIVES_BACK] : [])];
+      : changedNote ? [noteChangedGuidance(steps.some((record) => record.state === "done"))] : away ? [stopped.step.type === "move" ? MOVED_AWAY : stopped.step.type === "trash" ? GONE : GIVEN_THEN_GONE] : []), ...(run.kind === "undo" && state === "in_progress" && steps.every((record) => record.state === "done") ? [NOT_REVIEWED] : []), ...(changed.length ? [CHANGED] : []), ...(filled.length ? [FILLED] : []), ...(empty.length ? [LEFT_EMPTY] : []), ...(unrepaired.length ? [LEFT_BEHIND] : []), ...(run.kind === "moves" && (unrepaired.length || empty.length) ? [UNDO_GIVES_BACK] : [])];
     return {
       contractVersion: UNDO_CONTRACT_VERSION, planRef: RUN_PREFIXES[run.kind] + run.runId, state, ...(run.changeRef ? { changeRef: run.changeRef } : {}),
       steps: steps.map(({ step, state: stepState, reasonCode, setting, blockingPath, planRef }, index) => ({ index, action: step.type,
@@ -188,10 +189,11 @@ export class UndoRunner implements StepRunner {
       if (!record.planRef || !["running", "uncertain"].includes(record.state) || executing) continue;
       try {
         const receipt = await this.engine.operationStatus(record.planRef);
-        if (receipt.outcome === "committed") record.state = "done";
+        if (receipt.outcome === "committed") Object.assign(record, { state: "done", stopped: true });
       } catch { /* Obsidian is closed: the stored state stands. */ }
     }
-    return this.viewOf({ ...run, steps: JSON.stringify(steps), state: steps.every((record) => record.state === "done") ? "done" : run.state });
+    const made = run.state !== "done" && steps.every((record) => record.state === "done");
+    return this.viewOf({ ...run, steps: JSON.stringify(steps), state: !made ? run.state : this.owesReview(run, steps) ? "in_progress" : "done" });
   }
 
   async run(runId: string, key: string, budgetMs: number): Promise<RunView> {
@@ -219,7 +221,7 @@ export class UndoRunner implements StepRunner {
       }, delay).unref();
     };
     renewLater(LEASE_MS / 4);
-    let steps: StepRecord[] = [];
+    let steps: StepRecord[] = [], reviewed = false;
     const execution: Execution = { save: () => save("in_progress") };
     const save = (state: RunState) => {
       if (!this.store().saveRun(runId, this.owner, JSON.stringify(steps), state, LEASE_MS)) throw new TakenOver();
@@ -250,10 +252,11 @@ export class UndoRunner implements StepRunner {
         save(state);
         return this.viewOf(this.require(runId));
       }
-      if (this.afterStop(run, steps)) try { await this.review(steps); } catch (error) {
+      if (this.owesReview(run, steps)) try { await this.review(steps); } catch (error) {
         if (!isUnavailable(error)) throw error;
         return this.viewOf({ ...run, steps: JSON.stringify(steps), state: "in_progress" });
       }
+      reviewed = true;
       state = "done";
       save(state);
       // Nothing is left of a cut: a note found empty later was emptied by someone.
@@ -273,7 +276,7 @@ export class UndoRunner implements StepRunner {
         Object.assign(record, index === execution.sent ? { state: "uncertain", reasonCode: "undo_step_uncertain" } : { state: "pending" });
       const next = steps.find((record) => record.state === "pending"), reason = reasonOf(error);
       if (next && reason && isPublicReasonCode(reason)) next.reasonCode = reason;
-      const state = steps.every((record) => record.state === "done") ? "done"
+      const state = steps.every((record) => record.state === "done") ? reviewed || !this.owesReview(run, steps) ? "done" : "in_progress"
         : stored && !steps.some((record) => record.state === "uncertain") ? "stopped" : "uncertain";
       const view = this.viewOf({ ...run, steps: JSON.stringify(steps), state });
       return stored || state === "done" ? view : { ...view, nextAction: "none" };
@@ -718,6 +721,10 @@ export class UndoRunner implements StepRunner {
       const change = record.step.type === "restore_text" ? this.store().getChange(record.step.operationId) : undefined;
       return stoppedAt(record) || (change?.kind === "move" && !wentToItsEnd(change));
     });
+  }
+  /** Until these notes are read again, a run whose steps are all done is not finished. */
+  private owesReview(run: Pick<StoredRun, "changeRef">, steps: readonly StepRecord[]): boolean {
+    return steps.some(({ step }) => step.type === "restore_text") && this.afterStop(run, steps);
   }
   /** After a stop, no step is believed: each note is read again, and named for what it says and for where its links lead. */
   private async review(steps: readonly StepRecord[]): Promise<void> {
