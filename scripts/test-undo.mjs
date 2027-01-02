@@ -963,6 +963,30 @@ sections["whole-lists"] = async () => {
   await t.end();
 };
 
+// An undo cut halfway, then a new conversation that only knows the move: told that it is not finished, and how to finish it.
+sections["undo-unfinished"] = async () => {
+  const t = await setup("undo-unfinished");
+  t.reset({ "Hub.md": "hub\n", ...Object.fromEntries([...Array(30).keys()].map((i) => [`N${i}.md`, `---\n# gardé\nlié:   "[[Hub]]" # aussi\n---\n${i}\n`])) }, ["D"]);
+  const before = t.vault.bytes(), moved = await t.server.write("obsidian_note_move", { sourcePath: "Hub.md", destinationPath: "D/Autre.md" }), preview = await t.plan(moved.planRef);
+  let writes = 0;
+  t.vault.before = (route) => { if (route === "/notes/cas" && ++writes === 9) t.vault.allow.edit = false; };
+  assert.equal((await t.apply(preview)).state, "stopped");
+  t.vault.before = undefined; t.vault.allow.edit = true;
+  const listed = (await t.server.call("obsidian_undo_status", {})).changes.find((change) => change.kind === "undo");
+  assert.deepEqual([listed.changeRef, listed.unfinished], [preview.planRef, true]);
+  const refused = await t.refused(moved.planRef, "undo_already_undone");
+  assert.match(refused.message, /not finished.*obsidian_undo_apply.*planRef/u);
+  assert.equal(refused.details.planRef, preview.planRef);
+  assert.equal((await t.server.call("obsidian_undo_apply", { planRef: refused.details.planRef, idempotencyKey: "nouvelle conversation" })).state, "done");
+  assert.deepEqual(t.vault.bytes(), before);
+  assert.match((await t.refused(moved.planRef, "undo_already_undone")).message, /already undone/u);
+  // A plan nobody has started still belongs to its key.
+  t.reset({ "Hub.md": "hub\n" }, ["D"]);
+  const other = await t.server.write("obsidian_note_move", { sourcePath: "Hub.md", destinationPath: "D/Autre.md" }), fresh = await t.plan(other.planRef);
+  assert.equal((await t.server.call("obsidian_undo_apply", { planRef: fresh.planRef, idempotencyKey: "autre" })).error.details.reasonCode, "undo_key_mismatch");
+  await t.end();
+};
+
 // A move cut halfway, taken back, then made again: no link may come back broken. A note the cut left empty gets its text back.
 sections["move-halfway-redo"] = async () => {
   const t = await setup("move-halfway-redo"), texts = { "Hub.md": "hub [[Hub]]\n", "Attend.md": "[[Autre]]\n", ...Object.fromEntries([...Array(8).keys()].map((i) => [`N${i}.md`, i % 2 ? `${i} [[Hub]]\n` : `---\n# gardé\nlié:   "[[Hub]]"\n---\n${i} [[Hub|x]]\n`])) };

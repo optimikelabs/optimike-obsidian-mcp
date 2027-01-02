@@ -153,7 +153,9 @@ export class UndoRunner implements StepRunner {
 
   async run(runId: string, key: string, budgetMs: number): Promise<RunView> {
     let run = this.require(runId);
-    if (run.keyDigest !== UndoRunner.keyDigest(run.kind, key)) this.keyMismatch();
+    // An undo that has begun may be finished by another conversation, which was given its reference and not its key.
+    const begun = run.kind === "undo" && wroteBefore(JSON.parse(run.steps) as StepRecord[]);
+    if (!begun && run.keyDigest !== UndoRunner.keyDigest(run.kind, key)) this.keyMismatch();
     if (run.state === "done") return this.viewOf(run);
     if (run.state === "planned" && this.now() - run.createdAt > RUN_PLAN_LIFETIME_MS) return refuse("undo_plan_unavailable");
     // One executor: across processes by the lease, inside this process by the set.

@@ -27,7 +27,7 @@ export type UndoWarning = { code: "content_changed_since_move" | "incoming_links
 export type ChangeView = {
   changeRef: string | null; kind: string; tool: string; paths: string[]; noteCount: number; at: string; thisConnection: boolean;
   undo: { state: "kept" | "unavailable"; reasonCode?: string }; undoneBy: string | null; undoOf: string | null;
-  /** A batch of moves with notes left to move. */
+  /** A batch of moves with notes left to move, or an undo that was started and has steps left. */
   unfinished?: true;
 };
 
@@ -50,7 +50,11 @@ export class UndoService {
   }
   assertNotUndone(changeRef: string): void {
     const undone = this.undoneBy(changeRef);
-    if (undone) refuse("undo_already_undone", { redoRef: UNDO_PREFIX + undone.runId });
+    if (!undone) return;
+    const planRef = UNDO_PREFIX + undone.runId;
+    if (undone.state === "done") refuse("undo_already_undone", { redoRef: planRef });
+    refuse("undo_already_undone", { redoRef: planRef, planRef },
+      "The undo of this change was started and is not finished. To finish it, call obsidian_undo_apply with this planRef and any idempotencyKey: the steps done are not repeated. To bring the change back instead, undo redoRef.");
   }
   isUndone(changeRef: string): boolean { return this.undoneBy(changeRef) !== undefined; }
   private wrote(run: StoredRun): boolean {
@@ -82,7 +86,7 @@ export class UndoService {
         paths: paths.slice(0, 20), noteCount: run ? unique(members.map((item) => item.path)).length : change.kind === "other" ? paths.length : 1,
         at: new Date(change.at).toISOString(), thisConnection,
         undo: reasonCode ? { state: "unavailable", reasonCode } : { state: "kept" },
-        undoneBy: undone ? UNDO_PREFIX + undone.runId : null, undoOf: run?.changeRef ?? null, ...(run?.kind === "moves" && run.state !== "done" && !undone ? { unfinished: true as const } : {}) });
+        undoneBy: undone ? UNDO_PREFIX + undone.runId : null, undoOf: run?.changeRef ?? null, ...(run && run.state !== "done" && !undone ? { unfinished: true as const } : {}) });
     }
     // An undo left alone is not proposed: "undo that", said again, would bring the mistake back.
     const mine = views.filter((view) => view.thisConnection && view.undoneBy === null);

@@ -49,7 +49,7 @@ A refused preview writes nothing.
 | `undo_note_too_large` | The deleted note was over 2 MiB: its text was not kept. |
 | `undo_not_recorded` | The tool is not covered, or the change predates this feature. |
 | `undo_origin_uncertain` | It is not known whether the change was written. Read its own status first. A move that Obsidian was making when it closed can be undone if the note is at its new path, unchanged; a note that this stop left empty gets its text back. |
-| `undo_already_undone` | Already undone, wholly or in part. `redoRef` brings it back. |
+| `undo_already_undone` | Already undone, wholly or in part. `redoRef` brings it back. When `planRef` is given too, that undo was started and is not finished: `obsidian_undo_apply` with this `planRef` and any `idempotencyKey` finishes it, also from another conversation. The list marks it `unfinished`. |
 | `undo_requires_obsidian` | Obsidian does not answer. The list still works. |
 | `undo_bridge_update_required` | Giving a deleted note back needs a newer Atomic Write Bridge. |
 
