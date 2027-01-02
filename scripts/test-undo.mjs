@@ -821,6 +821,21 @@ sections.waiting = async () => {
   assert.deepEqual((await t.undo(typed.planRef)).linksRepairedOnly, ["C.md"]);
   assert.match(t.vault.notes.get("C.md"), /\[\[a\]\]\r\nfin écrite$/u);
 
+  // Two notes take the name one note waits for: Obsidian writes its link in full. The link led nowhere before: its exact text comes back.
+  for (const [link, full] of [["[[NB]]", "[[D/NB]]"], ["[[nb#Titre|t]]", "[[D/NB#Titre|t]]"]]) {
+    const before = start(link, { "b.md": "b\n", "E/x.md": "x\n" });
+    const both = await t.server.write("obsidian_note_move", { moves: [{ sourcePath: "a.md", destinationPath: "D/NB.md" }, { sourcePath: "b.md", destinationPath: "E/NB.md" }] });
+    // What the real Obsidian writes during the second move.
+    t.vault.set("C.md", citing(full));
+    const after = t.vault.bytes();
+    let ref = both.planRef;
+    for (const wanted of [before, after, before]) {
+      const view = await t.undo(ref);
+      assert.deepEqual([view.state, view.linksRepairedOnly, t.vault.bytes()], ["done", [], wanted], `${link}: ${JSON.stringify(view)}`);
+      ref = view.planRef;
+    }
+  }
+
   // None of these refuses the move: too many of them, one that cannot be read, no answer about them, a Bridge that cannot tell.
   const many = Object.fromEntries([...Array(17).keys()].map((i) => [`W${i}.md`, "[[N]]\n"]));
   start("[[N]]", many);

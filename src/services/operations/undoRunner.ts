@@ -688,8 +688,8 @@ export class UndoRunner implements StepRunner {
 
   /**
    * The kept text may replace the current one only if every difference is a link, and that link is one a move of this run explains: it
-   * leads where the kept one leads, or both mean the moved note, the current one as it was before this run (`before`) or as Obsidian
-   * repaired it, or Obsidian only wrote it in full because another note took its name (`cut`: maybe after the move that is undone, which was not finished). Obsidian also writes a whole header again to repair
+   * leads where the kept one leads, or both mean the moved note (the kept one also when it led nowhere until that note took the name it
+   * asks for), the current one as it was before this run (`before`) or as Obsidian repaired it, or Obsidian only wrote it in full because another note took its name (`cut`: maybe after the move that is undone, which was not finished). Obsidian also writes a whole header again to repair
    * a link there (`formsOf`): comments, spacing and CRLF lost that way come back.
    */
   private async onlyLinksDiffer(kept: string, now: string, source: string, dateKeys: readonly string[], steps: readonly StepRecord[], before: readonly string[], cut = false): Promise<boolean> {
@@ -709,7 +709,7 @@ export class UndoRunner implements StepRunner {
       // The very path of another note: someone chose that note after the move, Obsidian never writes it for the moved one.
       const chosen = (move: MoveStep) => !!there && there !== move.from && there.toLowerCase() === `${link.replace(/\.md$/iu, "")}.md`.toLowerCase();
       return (!!there && there === leads(wanted)) || (former !== source && /^\.\.?\//u.test(link) && !!leads(place(link)) && leads(place(link)) === leads(wanted)) ||
-        moves.some((move) => (leadsTo(wanted, move.to) || (had.includes(wanted) && asksFor(wanted, move.from, former))) && (leadsTo(link, move.to) || (had.includes(link) && asksFor(link, move.from, former) && !chosen(move)))) ||
+        moves.some((move) => (leadsTo(wanted, move.to) || ((had.includes(wanted) || leads(wanted) === null) && asksFor(wanted, move.from, former))) && (leadsTo(link, move.to) || (had.includes(link) && asksFor(link, move.from, former) && !chosen(move)))) ||
         (!!there && (cut || had.includes(wanted)) && asksFor(wanted, there, source));
     });
   }
