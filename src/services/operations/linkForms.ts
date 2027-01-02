@@ -30,8 +30,8 @@ export const countLinks = (text: string): number => split(text).targets.filter((
 /** Both texts are the same note, written in since: every line of words it had is still there, links apart. One line may come from a model. */
 export function stillSays(kept: string, now: string): boolean {
   const lines = (text: string) => split(text).rest.join("\0").split(/\r?\n/u).map((line) => line.trim());
-  const words = lines(kept).filter((line) => /[\p{L}\p{N}]/u.test(line)), there = lines(now);
-  return words.length > 0 && words.every((line) => there.some((other) => other.startsWith(line)));
+  const words = lines(kept).filter((line) => /[\p{L}\p{N}]/u.test(line)), find = firstLine(lines(now));
+  return words.length > 0 && words.every((line) => find(line, 0) !== undefined);
 }
 
 /** The header. One that is never closed is ordinary text, for Obsidian too. */
@@ -71,16 +71,43 @@ export function linkSpellingPairs(kept: string, now: string): LinkPair[] | undef
 
 /** Every link of the lines both texts have, for a note someone wrote in since: a line counts while it is there, maybe longer. `index`: in `now`. */
 export function lineLinkPairs(kept: string, now: string): LinkPair[] {
-  const lines = (text: string) => text.split(/\r?\n/u).map(split), there = lines(now);
-  let from = 0;
-  return lines(kept).flatMap(({ rest, targets }) => {
-    const same = (whole: boolean) => there.findIndex((line, at) => at >= from && rest.every((part, index) => part === line.rest[index] || (!whole && index === rest.length - 1 && line.rest[index]?.startsWith(part))) && (!whole || line.rest.length === rest.length));
-    const at = targets.length ? [same(true), same(false)].find((found) => found >= 0) : undefined;
+  // Without its links, a line is one text: no part of it holds a line end.
+  const lines = (text: string) => text.split(/\r?\n/u).map((line) => { const { rest, targets } = split(line); return { words: rest.join("\n"), targets }; });
+  let count = 0, from = 0;
+  const there = lines(now).filter(({ targets }) => targets.length).map((line) => { const first = count; count += line.targets.length; return { ...line, first }; });
+  const find = firstLine(there.map(({ words }) => words));
+  return lines(kept).flatMap(({ words, targets }) => {
+    const at = targets.length ? find(words, from) : undefined;
     if (at === undefined) return [];
     from = at + 1;
-    const first = there.slice(0, at).reduce((count, line) => count + line.targets.length, 0);
-    return targets.map((target, index) => ({ index: first + index, kept: target, now: there[at].targets[index] }));
+    return targets.map((target, index) => ({ index: there[at].first + index, kept: target, now: there[at].targets[index] }));
   });
+}
+/**
+ * Finds the first line from `from` on that is this one, otherwise the first that begins like it. `from` never goes back. A long list may have
+ * every line changed: the lines are sorted, and a tree holds the first one of each range, so none is looked at twice.
+ */
+function firstLine(lines: readonly string[]): (words: string, from: number) => number | undefined {
+  const size = lines.length, order = lines.map((_, at) => at).sort((a, b) => lines[a] < lines[b] ? -1 : lines[a] > lines[b] ? 1 : a - b);
+  const tree = [...new Array<number>(size).fill(Infinity), ...order], place = new Array<number>(size);
+  order.forEach((at, rank) => { place[at] = rank; });
+  for (let node = size - 1; node > 0; node--) tree[node] = Math.min(tree[2 * node], tree[2 * node + 1]);
+  const rank = (low: number, before: (line: string) => boolean) => { let high = size; while (low < high) { const middle = (low + high) >> 1; if (before(lines[order[middle]])) low = middle + 1; else high = middle; } return low; };
+  const first = (start: number, end: number) => {
+    let found = Infinity;
+    for (let low = start + size, high = end + size; low < high; low >>= 1, high >>= 1) {
+      if (low & 1) found = Math.min(found, tree[low++]);
+      if (high & 1) found = Math.min(found, tree[--high]);
+    }
+    return found;
+  };
+  let gone = 0;
+  return (words, from) => {
+    for (; gone < from; gone++) for (let node = place[gone] + size; node > 0; node >>= 1) tree[node] = node >= size ? Infinity : Math.min(tree[2 * node], tree[2 * node + 1]);
+    const start = rank(0, (line) => line < words), same = first(start, rank(start, (line) => line === words));
+    const found = same < Infinity ? same : first(start, rank(start, (line) => line.startsWith(words)));
+    return found < Infinity ? found : undefined;
+  };
 }
 
 /** The same text, with these links written otherwise. */

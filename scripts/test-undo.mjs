@@ -1249,6 +1249,34 @@ sections["shared-name"] = async () => {
     const view = await finish(await t.plan(planRef));
     assert.deepEqual([view.state, view.linksRepairedOnly, view.linksNotRepaired, t.vault.bytes()], ["done", ["N1.md", "N3.md"], ["N4.md", "N5.md"], { ...before, "N1.md": `${before["N1.md"]}phrase\n`, "N3.md": `${before["N3.md"]}phrase [[Z/Loin/Hub]]\n`, "N4.md": "4 [[Z/Loin/Hub]] et [[Z/Loin/Hub|lui]]\n", "N5.md": "5 [[Z/Loin/Hub]]\n" }], `same name elsewhere ${group}: ${JSON.stringify(view)}`);
   }
+  // Which links of two versions go together: the quick search finds what the plain one finds, on drawn texts, and a very long list does not hold the server.
+  const { lineLinkPairs, stillSays } = await import("../dist/services/operations/linkForms.js");
+  const plain = (kept, now) => {
+    const lines = (text) => text.split(/\r?\n/u).map((line) => { const parts = line.split(/(\[\[)([^\]|]*)/u); return { rest: parts.filter((_, at) => at % 3 !== 2), targets: parts.filter((_, at) => at % 3 === 2) }; }), there = lines(now);
+    let from = 0;
+    return lines(kept).flatMap(({ rest, targets }) => {
+      const begins = (line) => rest.every((part, at) => at === rest.length - 1 ? line.rest[at]?.startsWith(part) : line.rest[at] === part), next = (test) => there.findIndex((line, at) => at >= from && test(line));
+      const same = targets.length ? next((line) => begins(line) && line.rest.join("\n") === rest.join("\n")) : -1, at = same < 0 && targets.length ? next(begins) : same;
+      if (at < 0) return [];
+      from = at + 1;
+      const first = there.slice(0, at).flatMap((line) => line.targets).length;
+      return targets.map((target, index) => ({ index: first + index, kept: target, now: there[at].targets[index] }));
+    });
+  };
+  let seed = 7;
+  const draw = (count) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % count; }, one = () => ["", "- ", "a", "b"][draw(4)] + ["", "[[A]]", "[[B|b]]", "[[A]] et [[C]]"][draw(4)] + ["", " a", " b"][draw(3)];
+  let found = 0;
+  for (let turn = 0; turn < 3000; turn++) {
+    const before = Array.from({ length: 1 + draw(10) }, one), after = before.flatMap((line) => [[], [line, line], [`${line} [[D]]`], [`${line} suite`], [line.replace("[[A", "[[D/A")], [one(), line], [`x${line}`], [line]][draw(8)]);
+    const [kept, now] = [before.join(draw(2) ? "\n" : "\r\n"), after.join(draw(2) ? "\n" : "\r\n")], pairs = lineLinkPairs(kept, now);
+    found += pairs.length;
+    assert.deepEqual(pairs, plain(kept, now), JSON.stringify([kept, now]));
+  }
+  assert.ok(found > 5_000, `${found} links compared`);
+  const list = (word) => Array.from({ length: 20_000 }, (_, at) => `- [[Note]] ${word} ${at}`).join("\n"), since = performance.now();
+  assert.deepEqual([lineLinkPairs(list("avant"), list("après")).length, lineLinkPairs(list("avant"), list("avant")).length], [0, 20_000]);
+  assert.deepEqual([stillSays(list("avant"), list("après")), stillSays(list("avant"), `${list("avant")} et la suite`)], [false, true]);
+  assert.ok(performance.now() - since < 10_000, "about 0.2 s, and more than a minute when each line looks at all the others");
   // Someone pointed one of two links to the other note of the same name after the move, and changed nothing else: their choice stays, and the note is named.
   for (const group of [false, true]) {
     const mine = { "C1.md": "voir [[Hub]] et [[Hub|lui]]\n", "C2.md": "voir [[Hub]] et [[Hub|lui]]\n" };

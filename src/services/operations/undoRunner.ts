@@ -562,7 +562,7 @@ export class UndoRunner implements StepRunner {
     if (links.length === 0) return { text, doubt: false };
     const full = step.to.replace(/\.md$/iu, ""), name = full.slice(full.lastIndexOf("/") + 1);
     const asked = [...new Set([name, full, ...links.map(linkPath).flatMap((link) => [link, place(link) ?? link])])];
-    const answers = await this.engine.resolveLinks(source, asked), leads = (link: string) => answers?.[asked.indexOf(link)];
+    const answers = await this.engine.resolveLinks(source, asked), leads = answersOf(asked, answers);
     if (!answers) return { text, doubt: true };
     const old = new Set(linkTargets(kept).map(linkPath)), paths = new Map<string, string>();
     let doubt = false;
@@ -683,10 +683,11 @@ export class UndoRunner implements StepRunner {
   private async untouchedLinks(kept: string, now: string, first: string | undefined, dateKeys: readonly string[]): Promise<string> {
     const known = first === undefined ? [] : (await this.formsOf(kept, [first])).flatMap((form) => lineLinkPairs(form, first));
     if (first === undefined || !known.length || known.some((pair) => pair.kept !== pair.now)) return now;
+    const untouched = new Set(known.map(({ index }) => index));
     for (const form of await this.formsOf(first, [now])) {
       const pairs = linkSpellingPairs(withoutDates(form, dateKeys), withoutDates(now, dateKeys));
-      const ours = pairs?.filter((pair) => known.some(({ index, kept: link }) => index === pair.index && link === pair.kept) && endsLike(pair.kept, linkPath(pair.now)));
-      if (pairs && ours?.length) return withCurrentDates(withLinks(first, pairs.filter((pair) => !ours.includes(pair))), now, dateKeys);
+      const theirs = pairs?.filter((pair) => !untouched.has(pair.index) || !endsLike(pair.kept, linkPath(pair.now)));
+      if (pairs && theirs && theirs.length < pairs.length) return withCurrentDates(withLinks(first, theirs), now, dateKeys);
     }
     return now;
   }
@@ -745,7 +746,7 @@ export class UndoRunner implements StepRunner {
   private async linksAstray(kept: string, now: string, source: string): Promise<boolean> {
     const pairs = (await this.formsOf(kept, [now])).flatMap((form) => lineLinkPairs(form, now)).filter((pair) => pair.kept !== pair.now).map((pair) => [linkPath(pair.kept), linkPath(pair.now)]);
     const asked = [...new Set(pairs.flat())], answers = asked.length ? await this.engine.resolveLinks(source, asked).catch((error) => { if (isUnavailable(error)) throw error; return undefined; }) : undefined;
-    const leads = (link: string) => answers?.[asked.indexOf(link)];
+    const leads = answersOf(asked, answers);
     return pairs.some(([before, after]) => before !== after && (!leads(before) || leads(before) !== leads(after)));
   }
   private async reformats(path: string, text: string): Promise<{ reformatted?: true }> {
@@ -768,7 +769,7 @@ export class UndoRunner implements StepRunner {
     const earlier = before.map((text) => linkTargets(withoutDates(text, dateKeys)).map(linkPath)).filter((links) => links.length === linkTargets(current).length);
     const asked = [...new Set(pairs.flatMap((pair) => [linkPath(pair.kept), linkPath(pair.now), ...(former === source ? [] : [place(linkPath(pair.now))])]))];
     // Obsidian answers for itself. Without it, only a spelled-out path is certain.
-    const answers = await this.engine.resolveLinks(source, asked).catch(() => undefined), leads = (link: string) => answers?.[asked.indexOf(link)];
+    const answers = await this.engine.resolveLinks(source, asked).catch(() => undefined), leads = answersOf(asked, answers);
     // The moved note may be away for now: a link that leads nowhere and asks for its place means it.
     const leadsTo = (link: string, note: string) => answers ? leads(link) === note || (leads(link) === null && asksFor(link, note, source)) : spellsPath(link, note, source);
     // Obsidian writes in full a link that waited for a name only when a second note takes that name, and it writes the first one that took it
@@ -792,6 +793,11 @@ export class UndoRunner implements StepRunner {
   }
 }
 
+/** Where each of these links leads, as Obsidian answered. */
+const answersOf = (asked: readonly string[], answers: readonly (string | null)[] | undefined) => {
+  const known = new Map(asked.map((link, index) => [link, answers?.[index]]));
+  return (link: string) => known.get(link);
+};
 /** The note as it is now is one of the forms the seal allows. */
 export const sameSeal = (now: string | undefined, seal: string) => now !== undefined && seal.split(" ").includes(now.split(" ")[0]);
 
