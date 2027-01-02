@@ -290,8 +290,7 @@ export class HeadlessBaseSelectionService {
       if (!passesFileFilter) continue;
       const read = (ref: string) => {
         const key = keys.get(ref);
-        return key === undefined ? fileValues.get(ref) :
-          Object.hasOwn(frontmatter, key) ? frontmatter[key] : undefined;
+        return key === undefined ? fileValues.get(ref) : readNativeProperty(key);
       };
       const row = { file, props: {}, viewValues, read, sortValues: [] };
       if (viewLimit === undefined) addRequestRow(row);

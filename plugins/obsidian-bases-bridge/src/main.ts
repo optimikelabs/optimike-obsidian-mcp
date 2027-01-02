@@ -1623,6 +1623,7 @@ export default class BasesBridgePlugin extends Plugin {
    */
   private buildRowProps(
     file: TFile,
+    read: (ref: string) => unknown,
     schema: BaseSchemaResponse,
     viewColumns: readonly string[],
     formulaValues?: Record<string, string | null>,
@@ -1643,21 +1644,22 @@ export default class BasesBridgePlugin extends Plugin {
         if (formulaValues) props[p.key] = formulaValues[p.key.slice("formula.".length)] ?? null;
         continue;
       }
-      props[p.key] = this.getValueForRef(file, p.key, schema) ?? cells[p.key];
+      props[p.key] = read(p.key) ?? cells[p.key];
     }
     return props;
+  }
+
+  /** A note property as its column shows it, whatever the case of its name; any other reference as `getValueForRef`. */
+  private getShownValue(file: TFile, ref: string, schema: BaseSchemaResponse, formulaValues?: Record<string, string | null>): any {
+    return /^\s*(?:file|formula)\./u.test(ref) ? this.getValueForRef(file, ref, schema, formulaValues) : noteColumnValue(this.getFrontmatter(file), ref.trim());
   }
 
   private sortRows(
     rows: QueryCandidateRow[],
     specs: Array<{ prop: string; dir: "asc" | "desc" }>,
-    schema: BaseSchemaResponse,
+    valueOf: (row: QueryCandidateRow, prop: string) => unknown,
   ): void {
     if (specs.length === 0) return;
-    const valueOf = (row: QueryCandidateRow, prop: string) =>
-      prop.startsWith("formula.")
-        ? row.values?.[prop.slice("formula.".length)]
-        : this.getValueForRef(row.file, prop, schema);
     rows.sort((a, b) => {
       for (const { prop, dir } of specs) {
         const av = valueOf(a, prop);
@@ -1746,6 +1748,9 @@ export default class BasesBridgePlugin extends Plugin {
 
     const source = supportedFilterSnapshot ? "fallback" : "engine";
     let candidates: QueryCandidateRow[] = [];
+    // The supported-filter snapshot serves governed rows, which it reads by exact name.
+    const read = (row: QueryCandidateRow, ref: string) => source === "engine"
+      ? this.getShownValue(row.file, ref, schema, row.values) : this.getValueForRef(row.file, ref, schema, row.values);
     let hiddenSort: boolean | undefined;
     let readCells: ((indexes: number[], columns: string[]) => RowCells[]) | undefined;
     let groups: { order: string; list: Array<{ key: string | null; paths: string[] }> } | undefined;
@@ -1794,7 +1799,7 @@ export default class BasesBridgePlugin extends Plugin {
           const prop = str.startsWith("-") ? str.slice(1) : str;
           if (prop) orderSpecs.push({ prop, dir });
         }
-        this.sortRows(candidates, orderSpecs, schema);
+        this.sortRows(candidates, orderSpecs, read);
       }
       // A view limit hides rows in Obsidian; the Bridge's order may differ
       // from Obsidian's sort, so say when it decided which rows were kept.
@@ -1868,7 +1873,7 @@ export default class BasesBridgePlugin extends Plugin {
         addWarnings(["Filtre sur formule non évalué par le Bridge."]);
       }
       candidates = candidates.filter((row) => requestFilter.matches({
-        read: (key) => this.getValueForRef(row.file, key, schema, row.values),
+        read: (key) => read(row, key),
         evaluateLiveCall: (statement) =>
           this.evaluateFilterCall(row.file, statement, schema, row.values) ?? false,
       }, skipFormulas));
@@ -1878,8 +1883,7 @@ export default class BasesBridgePlugin extends Plugin {
       addWarnings(["Tri sur formule non évalué par le Bridge."]);
     }
     const asked = skipFormulas ? sortSpecs.filter((s) => !s.prop.startsWith("formula.")) : sortSpecs;
-    const followed = asked.filter(({ prop }) => candidates.length === 0 || candidates.some((row) =>
-      (this.getValueForRef(row.file, prop, schema, row.values) ?? null) !== null));
+    const followed = asked.filter(({ prop }) => candidates.length === 0 || candidates.some((row) => (read(row, prop) ?? null) !== null));
     const ignored = [...new Set(asked.filter((spec) => !followed.includes(spec)).map(({ prop }) => prop))];
     if (ignored.length > 0) {
       addWarnings([`\`sort\` changes nothing for ${ignored.join(", ")}: none of these rows has a value it can sort by.${
@@ -1887,7 +1891,7 @@ export default class BasesBridgePlugin extends Plugin {
     }
     if (groups && followed.length > 0) addWarnings(["These rows follow the requested sort, not the groups of the view."]);
     else if (groups) candidates.sort((a, b) => a.group! - b.group!);
-    this.sortRows(candidates, followed, schema);
+    this.sortRows(candidates, followed, read);
 
     const total = candidates.length;
     const start = (page - 1) * limit;
@@ -1906,7 +1910,7 @@ export default class BasesBridgePlugin extends Plugin {
     const rows: BaseQueryRow[] = pageRows
       .map(({ file, values, group }, place) => ({
         file: { path: file.path, name: file.basename },
-        props: this.buildRowProps(file, schema, viewColumns, evaluate ? values : undefined, cells?.[place].values),
+        props: this.buildRowProps(file, (ref) => read(pageRows[place], ref), schema, viewColumns, evaluate ? values : undefined, cells?.[place].values),
         computed: evaluate && values ? { ...values } : undefined,
         ...(isCut(cells?.[place]) ? { truncated: cells![place].truncated } : {}),
         ...(groups ? { group: groups.list[group!].key } : {}),

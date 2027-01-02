@@ -66,6 +66,7 @@ async function queryRoute({
   removedAfterSelection,
   values = {},
   resolvedLinks = {},
+  frontmatter,
   exported,
 } = {}) {
   const { Bridge, TFile } = await loadBridge(exported);
@@ -125,7 +126,7 @@ async function queryRoute({
     metadataCache: {
       resolvedLinks,
       getFileCache: (file) => ({
-        frontmatter: {
+        frontmatter: frontmatter?.[file.path] ?? {
           status: file.basename === "b" ? "closed" : "open",
           priority: file.basename === "c" ? 1 : 2,
         },
@@ -284,12 +285,27 @@ test("a sort on a shown column the screen does not know is skipped, as on screen
   assert.equal((await ask("never", { order: ["never"], sort: [{ property: "never", direction: "ASC" }, { property: "rank", direction: "DESC" }] }))[0], "Basile Abel Milo", "the next sort then decides");
 });
 
+test("sort and filter of a request read a property as its column shows it, whatever the case of its name", async () => {
+  const frontmatter = { "a.md": { prio: 3 }, "b.md": { prio: 1 }, "c.md": { prio: 5 }, "d.md": { Prio: 2 }, "e.md": { prio: 4, Prio: 0 } };
+  for (const properties of [undefined, { "note.Prio": {} }, { prio: {} }]) {
+    const column = properties?.prio ? "prio" : "note.Prio";
+    const query = await queryRoute({ notes: Object.keys(frontmatter), frontmatter, baseText: JSON.stringify({ properties, views: [{ type: "table", name: "V", order: ["file.name", "note.Prio"] }] }) });
+    const ask = async (request) => { const { rows, warnings } = (await query({ evaluate: false, ...request })).payload;
+      assert.deepEqual(plain(warnings), []);
+      return rows.map(({ file, props }) => `${file.name}${props[column]}`).join(" "); };
+    const shown = properties?.prio ? ["b1 d2 a3 e4 c5", "a3 c5 e4"] : ["e0 b1 d2 a3 c5", "a3 c5"];
+    assert.equal(await ask({ sort: [{ prop: column, dir: "asc" }] }), shown[0]);
+    assert.equal(await ask({ filter: { [column]: { gte: 3 } } }), shown[1]);
+    assert.equal(await ask({ filter: { and: [`${column} == 2`] } }), "d2");
+  }
+});
+
 test("a requested sort that changes nothing is announced, and a grouped view keeps its groups", async () => {
   const ask = async (view, ...props) => plain((await (await queryRoute({ ...STATES, baseText: JSON.stringify({ views: [{ type: "table", name: "V", order: ["file.name"], ...view }] }) }))({ sort: props.map((prop) => ({ prop, dir: "desc" })), evaluate: false })).payload);
   const files = " File columns it sorts by: file.name, file.path, file.folder, file.ext, file.size, file.ctime, file.mtime.";
   const nothing = (names) => `\`sort\` changes nothing for ${names}: none of these rows has a value it can sort by.`;
   for (const prop of ["file.backlinks", "file.tags", "file.links", "file.basename"]) assert.deepEqual((await ask({}, prop)).warnings, [nothing(prop) + files], prop);
-  for (const prop of ["never", "Status", "formula.gone"]) assert.deepEqual((await ask({}, prop)).warnings, [nothing(prop)], prop);
+  for (const prop of ["never", "formula.gone"]) assert.deepEqual((await ask({}, prop)).warnings, [nothing(prop)], prop);
   assert.deepEqual((await ask({}, "never", "file.tags", "file.name")).warnings, [nothing("never, file.tags") + files]);
   assert.deepEqual((await ask({}, "status", "file.size")).warnings, []);
   const grouped = { groupBy: { property: "state", direction: "ASC" } };

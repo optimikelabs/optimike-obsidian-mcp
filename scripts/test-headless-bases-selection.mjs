@@ -629,6 +629,18 @@ test("without Obsidian too, what a view shows and the rows lack is said", async 
     ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the view is limited to 1, and these rows may not be the ones Obsidian shows."]);
 });
 
+test("without Obsidian too, a request reads a property as its column shows it", async t => {
+  const root = await vault(t, {
+    "Views.base": `filters: 'file.inFolder("Data")'\nviews:\n  - type: table\n    name: V\n    order: [file.name, note.Prio]\n`,
+    "Data/a.md": "---\nprio: 3\n---\n", "Data/b.md": "---\nprio: 1\n---\n", "Data/c.md": "---\nPrio: 2\n---\n",
+  });
+  const read = async request => (await new HeadlessBaseSelectionService(root).queryBase("Views.base", { view: "V", evaluate: false, ...request })).rows.map(({ file, props }) => file.name + props["note.Prio"]);
+  for (const prop of ["note.Prio", "prio"]) {
+    assert.deepEqual(await read({ sort: [{ prop, dir: "asc" }] }), ["b1", "c2", "a3"]);
+    assert.deepEqual(await read({ filter: { [prop]: { gte: 2 } }, sort: [{ prop, dir: "desc" }] }), ["a3", "c2"]);
+  }
+});
+
 test("without Obsidian, the other files a view shows are announced, never those of an ignored folder", async t => {
   const root = await vault(t, {
     "Views.base": `filters: 'file.inFolder("Data")'\nviews:\n  - type: table\n    name: All\n  - type: table\n    name: Short\n    limit: 1\n  - type: table\n    name: Notes\n    filters: 'file.ext == "md"'\n  - type: table\n    name: Open\n    filters: 'status == "open"'\n`,
