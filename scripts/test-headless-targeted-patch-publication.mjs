@@ -434,7 +434,7 @@ try {
     });
   });
 
-  /** A note of Dated/ with these properties, planned while no date is due (it was just saved), applied once one is. */
+  /** A note of Dated/ with these properties, planned while no date is due (it was just saved), applied once one is; or refused at the plan. */
   const datedLater = async (id, cases, judge) => {
     const clock = controlledClock(id);
     await using(await newRoot(id), { families: "note-replace," + PATCHES, ...clock.env }, async instance => {
@@ -446,6 +446,13 @@ try {
         await freshReceipt();
         const p = await call(instance, tool + "_plan", { path: relative, idempotencyKey: key,
           ...(tool === "obsidian_text_patch" ? { operations: [bodyOperation] } : { nextContent: editBody(before) }) });
+        const [, refusedAtPlan] = more;
+        if (refusedAtPlan) {
+          assert.deepEqual([reasonOf(p), p.error?.details?.mutationMayHaveApplied], [refusedAtPlan, false], `${label} ${tool} ${JSON.stringify(p)}`);
+          sameBytes(await note(relative), before, label);
+          assert.equal(exchangesAt(relative), 0);
+          continue;
+        }
         assert.ok(p.planRef, `${label} ${tool} ${JSON.stringify(p)}`);
         await clock.set(60_000);
         await judge({ label: `${label} ${tool}`, relative, before, saved, more,
@@ -457,11 +464,11 @@ try {
 
   // The date lines cannot be edited around these properties: a refusal with a final answer, never an unknown outcome to
   // retry for ever.
-  await check("P14 a note that cannot be dated when its patch or replacement applies is refused without effect, once", id => datedLater(id, [
+  await check("P14 a note that cannot be dated is refused without effect, once: when its patch or replacement applies, or at the plan for a date under a quoted name", id => datedLater(id, [
     ["tag", withDates("Tagged: !!str 1")], ["twins", withDates("Key: 1\nkey: 2")], ["merge", withDates("base: &b {a: 1}\nother:\n  <<: *b")],
     ["flow", withDates("list: [1,\n2]")],
-    // The date itself under a quoted key: it could be written, but not proven to be the only line changed.
-    ["quoted-date", saved => `created_at: 2026-01-01T00:00:00\n"updated_at": ${saved}`, "headless_markdown_seal_seal"],
+    // The date itself under a quoted key: it could be written, but not proven to be the only line changed. Known at the plan, before any date is due.
+    ["quoted-date", saved => `created_at: 2026-01-01T00:00:00\n"updated_at": ${saved}`, undefined, "headless_date_key_unsupported"],
   ], async ({ label, relative, before, more: [reason = "headless_markdown_seal_dates"], act }) => {
     for (const role of ["apply", "apply", "status", "recover"]) {
       const answer = await act(role);
