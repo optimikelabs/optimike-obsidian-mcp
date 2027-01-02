@@ -63,7 +63,12 @@ export const isUnavailable = (error: unknown): boolean => error instanceof McpEr
 /** Asks the Bridge, when it offers it, how Obsidian resolves links written in a note. */
 export async function resolveLinksThroughBridge(rest: ObsidianRestApiService, status: unknown, source: string,
   links: readonly string[]): Promise<Array<string | null> | undefined> {
-  if ((status as { noteLinks?: { resolve?: unknown } } | null)?.noteLinks?.resolve !== true || links.length > 200) return undefined;
+  if ((status as { noteLinks?: { resolve?: unknown } } | null)?.noteLinks?.resolve !== true) return undefined;
+  // One request holds two hundred links.
+  if (links.length > 200) {
+    const first = await resolveLinksThroughBridge(rest, status, source, links.slice(0, 200)), others = first && await resolveLinksThroughBridge(rest, status, source, links.slice(200));
+    return others && [...first, ...others];
+  }
   const answer = await rest.resolveNoteLinks({ contractVersion: 1, path: source, links: [...links] },
     requestContextService.createRequestContext({ operation: "ResolveNoteLinks" })) as { path?: unknown; targets?: unknown };
   return answer?.path === source && Array.isArray(answer.targets) && answer.targets.length === links.length &&

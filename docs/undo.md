@@ -16,7 +16,7 @@ The preview lists in `affectedPaths` every note the undo moves or writes, and ev
 
 A preview stays valid for 24 hours. Every step goes through the same governed operations as an ordinary write, with the same checks and the same receipts.
 
-An undo is a change too. To bring the change back (redo), undo the undo: pass its reference as `changeRef` (the `planRef` of the undo, `redoRef` in a refusal, or the `changeRef` of the change of kind `undo` in the list). When Obsidian had closed in the middle of the move you bring back, the links it repairs this time stay: these notes are named in `linksRepairedOnly`, and the preview says `links_repaired_not_exact`.
+An undo is a change too. To bring the change back (redo), undo the undo: pass its reference as `changeRef` (the `planRef` of the undo, `redoRef` in a refusal, or the `changeRef` of the change of kind `undo` in the list). Each note says again exactly what it said before the undo. When Obsidian had closed in the middle of the move you bring back, this includes the links it had not repaired then; only a note it had left empty is not emptied again.
 
 An undo that was itself undone cannot be called again, even if it was left unfinished: nothing is written, and the refusal (`undo_already_undone`) gives the `changeRef` to preview a new undo.
 
@@ -65,11 +65,11 @@ Dates kept up to date by a supported date plugin do not count as a change. When 
 
 **An empty note gets its text back.** When Obsidian closes while it writes, it can leave a note empty; the person may also have emptied it. Nothing on the disk tells one from the other, and an empty note holds nothing to lose, so the undo puts the kept text back. It always says so: `empty_notes_get_text_back` names these notes in the preview when they are already empty, and `emptyNotesFilled` names them in the final answer. Only a move, an undo or a batch during which Obsidian closed does this. A note that the AI emptied itself through this server stays empty, and `linksRepairedOnly` names it.
 
-An undo interrupted by a crash can wait up to 30 seconds before it resumes. It resumes only when nothing from the first attempt can still reach the vault. When Obsidian closed during the rename itself, the same call finishes what Obsidian had left: each link to the old path, in the notes as they are now. A link that cannot be finished is not announced as repaired: `linksNotRepaired` names the note, to correct by hand. While that cannot be proven, the step stays `uncertain`, and nothing is announced as done: call again once Obsidian answers.
+An undo interrupted by a crash can wait up to 30 seconds before it resumes. It resumes only when nothing from the first attempt can still reach the vault. When Obsidian closed during the rename itself, the same call gives each note its kept text back, whatever Obsidian had repaired or not. No link is guessed. In a note that someone changed meanwhile, or that came to cite the moved note later, only a link that leads nowhere and can mean no other note is repaired; when a name is shared, nothing is written and `linksNotRepaired` names the note, to check. While the stop cannot be told apart from a write still on its way, the step stays `uncertain`, and nothing is announced as done: call again once Obsidian answers.
 
 **Someone touched a note between the stop and the next call.** What they did stays, and the undo goes on to its end. `changedSince` names each note changed, renamed or deleted meanwhile: it is left as it is now, and may not have its earlier text. Two notes stop the undo instead, with `undo_note_missing` and `nextAction: ask_person`, because only the person knows where they went:
 
-- the note that has to move. Once it is at the path of its step again, call `obsidian_undo_apply` again with the same arguments;
+- the note that has to move. This is also the answer when the note found at its new path no longer holds every line it had: it may be another one. Once the note is at the path of its step again, call `obsidian_undo_apply` again with the same arguments;
 - the note to put in the trash. A deletion is announced as done only when the Bridge confirms it: look in the vault and in the trash, nothing more is left to do.
 
 When the note that has to move was changed since the preview, the step is refused with `undo_note_changed` and `nextAction: plan`: preview again, or, if some steps are done, undo this undo first.
