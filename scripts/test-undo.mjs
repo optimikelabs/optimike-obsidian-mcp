@@ -1193,6 +1193,21 @@ sections["touched-after-cut"] = async () => {
     assert.equal((await finish(plan)).state, "done");
     assert.deepEqual(t.vault.bytes(), before);
   }
+  // The first try of a batch had begun to repair links when the note was taken away, then put back: the undo knows the texts from before that try.
+  for (const closes of [false, true]) {
+    t.reset({ "Hub.md": "hub\n", "Base.md": "[[Hub]]\n", ...citing(6) }, ["D"]);
+    const before = t.vault.bytes(), key = randomUUID(), { planRef } = await t.server.call("obsidian_note_move_plan", { moves: [MOVED, { sourcePath: "Base.md", destinationPath: "D/Base.md" }], idempotencyKey: key });
+    const again = () => t.server.call("obsidian_note_move_apply", { planRef, idempotencyKey: key });
+    cutRename(t.vault, ["N3.md"], [], () => touches.renamed("D/Autre.md"));
+    await again();
+    assert.equal((await again()).steps[0].reasonCode, "move_note_missing");
+    if (closes) t.vault.restart();
+    t.vault.notes.set("Hub.md", t.vault.notes.get("Ailleurs.md")); t.vault.notes.delete("Ailleurs.md");
+    assert.equal((await again()).state, "done");
+    const view = await t.undo(planRef);
+    assert.equal(view.state, "done", JSON.stringify(view));
+    assert.deepEqual(t.vault.bytes(), before);
+  }
   // A note given back, then written in; then the same, renamed.
   for (const closes of [false, true]) for (const label of ["written in", "renamed"]) {
     t.reset({ "A.md": "texte\n" });

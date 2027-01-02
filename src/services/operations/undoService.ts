@@ -277,7 +277,10 @@ export class UndoService {
     // A note the group had already moved has its first text under its first name.
     const movedHere = (path: string, change: StoredChange) => moves.some((move) => move.newPath === path && move.seq < change.seq);
     for (const change of changes) if (change.kind === "move")
-      for (const image of this.store.imagePaths(change.operationId)) if (!texts.has(image.path) && !movedHere(image.path, change)) texts.set(image.path, { type: "restore_text", path: image.path, operationId: change.operationId });
+      for (const operationId of [...this.runner.earlierAttempts(change), change.operationId]) for (const image of this.store.imagePaths(operationId)) {
+        if (this.recorder.isDenied(image.path)) refuse("undo_not_recorded");
+        if (!texts.has(image.path) && !movedHere(image.path, change)) texts.set(image.path, { type: "restore_text", path: image.path, operationId });
+      }
 
     for (const [index, change] of moves.entries()) {
       this.granted(status, "move", change);
