@@ -187,6 +187,12 @@ export class UndoService {
       // Written or not, someone wrote after it: the text of the note is theirs.
       if (now && (kept === undefined || undated(now.content) !== undated(kept))) refuse("undo_note_changed", this.laterChanges([change.path!], change.seq));
     }
+    // Obsidian closed in the middle of this move: the note left its path and is at the new one, as it was. What was kept gives the rest back.
+    if (change.kind === "move" && outcome === "outcome_unknown" && !await this.engine.read(change.path!)) {
+      const now = await this.engine.read(change.newPath!), kept = this.store.imageText(change.operationId, change.path!);
+      const said = (text: string) => maskedLinksSha256(withoutDates(text, change.dateKeys));
+      if (now && kept !== undefined && said(now.content) === said(kept)) return true;
+    }
     return refuse("undo_origin_uncertain", { statusTool: `${change.tool}_status`, planRef: change.changeRef! });
   }
 

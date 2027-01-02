@@ -48,7 +48,7 @@ Un aperçu refusé n’écrit rien.
 | `undo_text_expired` | L’ancien texte a été effacé (âge ou taille). |
 | `undo_note_too_large` | La note supprimée dépassait 2 Mio : son texte n’a pas été gardé. |
 | `undo_not_recorded` | L’outil n’est pas couvert, ou le changement date d’avant cette fonction. |
-| `undo_origin_uncertain` | On ne sait pas si le changement a été écrit. Lire d’abord son propre état. |
+| `undo_origin_uncertain` | On ne sait pas si le changement a été écrit. Lire d’abord son propre état. Un déplacement qu’Obsidian faisait quand il s’est fermé s’annule si la note est à son nouveau chemin, inchangée. |
 | `undo_already_undone` | Déjà annulé, en tout ou en partie. `redoRef` permet de le rétablir. |
 | `undo_requires_obsidian` | Obsidian ne répond pas. La liste marche quand même. |
 | `undo_bridge_update_required` | Rendre une note supprimée demande un Atomic Write Bridge plus récent. |

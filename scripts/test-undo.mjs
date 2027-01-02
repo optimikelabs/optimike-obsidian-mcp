@@ -922,6 +922,28 @@ sections.crowded = async () => {
   await t.end();
 };
 
+// Obsidian closed while it was repairing the links of a move: some notes follow, others not, and nobody answers for it any more.
+sections["move-halfway"] = async () => {
+  const t = await setup("move-halfway");
+  const notes = { "Hub.md": "hub [[Hub]]\n", ...Object.fromEntries([...Array(8).keys()].map((i) => [`N${i}.md`, `${i} [[Hub]] et [[Hub|lui]]\r\n`])) };
+  for (const [label, touch, undone] of [["left as it was", () => {}, true], ["written since", () => t.vault.set("D/Autre.md", `${t.vault.notes.get("D/Autre.md")}une phrase\n`), false],
+    ["another note came back at the old path", () => t.vault.set("Hub.md", "nouvelle\n"), false]]) {
+    t.reset(notes, ["D"]);
+    const before = t.vault.bytes();
+    t.vault.after = () => { t.vault.after = undefined; for (const i of [3, 4, 5, 6, 7]) t.vault.notes.set(`N${i}.md`, notes[`N${i}.md`]); return "drop"; };
+    const moved = await t.server.write("obsidian_note_move", { sourcePath: "Hub.md", destinationPath: "D/Autre.md" });
+    t.vault.restart();
+    assert.equal((await t.server.call("obsidian_note_move_status", { planRef: moved.planRef })).outcome, "outcome_unknown", label);
+    touch();
+    if (!undone) { await t.refused(moved.planRef, "undo_origin_uncertain"); continue; }
+    assert.deepEqual([t.vault.notes.has("Hub.md"), t.vault.notes.get("N0.md"), t.vault.notes.get("N7.md")], [false, "0 [[Autre]] et [[Autre|lui]]\r\n", notes["N7.md"]]);
+    const back = await t.undo(moved.planRef);
+    assert.deepEqual([back.exactNotes, back.linksRepairedOnly], [9, []]);
+    assert.deepEqual(t.vault.bytes(), before, "to the byte, repaired or not");
+  }
+  await t.end();
+};
+
 // --- 6. Undo, redo, undo again: the same bytes each time ---------------------------------------------------------------
 sections.redo = async () => {
   const t = await setup("redo");

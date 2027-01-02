@@ -48,7 +48,7 @@ A refused preview writes nothing.
 | `undo_text_expired` | The previous text was erased (age or size limit). |
 | `undo_note_too_large` | The deleted note was over 2 MiB: its text was not kept. |
 | `undo_not_recorded` | The tool is not covered, or the change predates this feature. |
-| `undo_origin_uncertain` | It is not known whether the change was written. Read its own status first. |
+| `undo_origin_uncertain` | It is not known whether the change was written. Read its own status first. A move that Obsidian was making when it closed can be undone if the note is at its new path, unchanged. |
 | `undo_already_undone` | Already undone, wholly or in part. `redoRef` brings it back. |
 | `undo_requires_obsidian` | Obsidian does not answer. The list still works. |
 | `undo_bridge_update_required` | Giving a deleted note back needs a newer Atomic Write Bridge. |
