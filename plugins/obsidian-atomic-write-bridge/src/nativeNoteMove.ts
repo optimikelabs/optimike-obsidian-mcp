@@ -12,6 +12,12 @@ import {
 
 export class NativeMoveBeforeEffectConflict extends Error {}
 
+/** A file or the links changed while they were read: reading again a little later may give a stable answer. */
+export class NativeMoveUnsettled extends Error { constructor() { super("metadata_snapshot_unavailable"); } }
+/** After a move, a date plugin writes each rewritten note again: about five seconds for two hundred of them. */
+const SETTLE_WAIT_MS = 10_000;
+const SETTLE_POLL_MS = 200;
+
 /** A refusal caused by one precise file that cites the note. The file is named, nothing else is. */
 export class NativeMoveBlockedByFile extends Error {
   constructor(readonly reason: "note_being_edited" | "citing_file_unsupported", readonly path: string) { super(reason); }
@@ -64,7 +70,9 @@ export interface NativeMoveHost {
   attracted(sourcePath: string, destinationPath: string): string[];
   /** Must revalidate the source/destination/preference immediately before renameFile,
    * then admit the effect fence token in the same tick that starts the first effect. */
-  rename(plan: NativeMovePreflight, fence?: NativeMoveApply["fence"]): Promise<{ afterSha256: string; barrier: NativeMoveClock }>;
+  rename(plan: NativeMovePreflight, fence?: NativeMoveApply["fence"]): Promise<{ afterSha256: string; barrier: NativeMoveClock;
+    /** Whether the destination still holds the file that was moved, whatever was written in it since. */
+    sameFile?: () => boolean }>;
 }
 
 type Entry = {
@@ -73,6 +81,7 @@ type Entry = {
   observation: NativeMoveObservation;
   plan?: NativeMovePreflight;
   barrier?: NativeMoveClock;
+  sameFile?: () => boolean;
   dispatchedAt?: number;
   lastMatch?: { digest: string; at: number; resolved: number };
   bytes: number;
@@ -107,6 +116,13 @@ export class NativeNoteMoveService {
   }
 
   async preflight(source: string, destination: string): Promise<NativeMovePreflight> {
+    for (const until = Date.now() + SETTLE_WAIT_MS; ;) {
+      try { return await this.observe(source, destination); }
+      catch (error) { if (!(error instanceof NativeMoveUnsettled) || Date.now() >= until) throw error; }
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
+    }
+  }
+  private async observe(source: string, destination: string): Promise<NativeMovePreflight> {
     const paths = nativeMovePaths(source, destination);
     if (!this.host.enabled()) throw new Error("native_moves_disabled");
     const updateLinks = this.host.preference();
@@ -173,6 +189,7 @@ export class NativeNoteMoveService {
       const result = await this.host.rename(plan, request.fence);
       if (!/^[a-f0-9]{64}$/u.test(result.afterSha256)) throw new Error("invalid_native_move_result");
       entry.barrier = result.barrier;
+      entry.sameFile = result.sameFile;
       entry.observation = {
         ...observation, outcome: "committed", reason: "native_rename_returned",
         afterSha256: result.afterSha256,
@@ -220,7 +237,8 @@ export class NativeNoteMoveService {
         notes.push(await this.host.note(path));
       }
       const target = notes.find((note) => note.path === entry.request.destinationPath)!;
-      if (target.sha256 !== entry.observation.afterSha256) throw new Error("destination_content_drift");
+      // A date plugin, or the person, may have written in it since: the links are what is checked here.
+      if (target.sha256 !== entry.observation.afterSha256 && !entry.sameFile?.()) throw new Error("destination_content_drift");
       const digest = nativeGraphDigest(notes);
       const afterClock = this.host.clock();
       if (afterClock.epoch !== clock.epoch || afterClock.resolved !== clock.resolved) {

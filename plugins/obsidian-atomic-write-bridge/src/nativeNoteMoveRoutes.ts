@@ -13,7 +13,7 @@ import {
   type NativeSemanticNote, type NativeMoveApply,
 } from "../../../src/services/nativeNoteMoveContract.js";
 import {
-  NativeNoteMoveService, NativeMoveBeforeEffectConflict, NativeMoveBlockedByFile, linkCoverageRefusal, nativeMoveRefusal, type NativeMoveHost,
+  NativeNoteMoveService, NativeMoveBeforeEffectConflict, NativeMoveBlockedByFile, NativeMoveUnsettled, linkCoverageRefusal, nativeMoveRefusal, type NativeMoveHost,
 } from "./nativeNoteMove.js";
 import { parseEffectFenceToken, type EffectFenceToken } from "./effectFence.js";
 
@@ -140,9 +140,8 @@ export function createNativeNoteMoveRoutes(
     const beforeResolved = resolved;
     const content = await app.vault.read(entry);
     if (isCanvasPath(logical) && Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES) throw new NativeMoveBlockedByFile("citing_file_unsupported", logical);
-    if (Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES || entry.path !== logical || entry.stat.mtime !== beforeMtime) {
-      throw new Error("metadata_snapshot_unavailable");
-    }
+    if (Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES) throw new Error("metadata_snapshot_unavailable");
+    if (entry.path !== logical || entry.stat.mtime !== beforeMtime) throw new NativeMoveUnsettled();
     const metadata = app.metadataCache;
     const cache = metadata.getFileCache(entry);
     if (!cache) throw new Error("metadata_snapshot_unavailable");
@@ -161,7 +160,7 @@ export function createNativeNoteMoveRoutes(
         return value ? { status: "valid", type: value.type } : { status: "invalid" };
       },
     });
-    if (resolved !== beforeResolved) throw new Error("metadata_snapshot_unavailable");
+    if (resolved !== beforeResolved) throw new NativeMoveUnsettled();
     const refusal = linkCoverageRefusal(links.coverage);
     if (refusal) throw isCanvasPath(logical) && refusal === "move_reference_limit" ? new NativeMoveBlockedByFile("citing_file_unsupported", logical) : new Error(refusal);
     if (isCanvasPath(logical)) {
@@ -261,7 +260,8 @@ export function createNativeNoteMoveRoutes(
         throw new Error("native_move_result_unproven");
       }
       physical(plan.destinationPath);
-      return { afterSha256: sha256(await app.vault.read(source)), barrier };
+      return { afterSha256: sha256(await app.vault.read(source)), barrier,
+        sameFile: () => app.vault.getAbstractFileByPath(plan.destinationPath) === source };
     },
   };
   const service = new NativeNoteMoveService(host);

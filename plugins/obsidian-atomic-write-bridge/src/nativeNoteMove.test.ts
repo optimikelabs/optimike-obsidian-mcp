@@ -6,7 +6,7 @@ import {
   type NativeMoveApply, type NativeSemanticNote,
 } from "../../../src/services/nativeNoteMoveContract.js";
 import {
-  NativeNoteMoveService, NativeMoveBeforeEffectConflict, NativeMoveBlockedByFile, linkCoverageRefusal, nativeMoveRefusal, type NativeMoveHost,
+  NativeNoteMoveService, NativeMoveBeforeEffectConflict, NativeMoveBlockedByFile, NativeMoveUnsettled, linkCoverageRefusal, nativeMoveRefusal, type NativeMoveHost,
 } from "./nativeNoteMove.js";
 import { canvasReferences } from "./canvasReferences.js";
 import { projectNoteLinks } from "./noteLinks.js";
@@ -143,6 +143,28 @@ test("M3 oversized link coverage is refused with its limit, never sealed partial
   assert.equal(nativeMoveRefusal(new Error("Old/Source.md")).error.reasonCode, "native_move_failed");
   assert.equal(JSON.stringify(nativeMoveRefusal(refused)).includes("Source"), false);
   assert.equal(f.writes(), 0);
+});
+
+test("the links are checked even when something was written in the moved note since", async () => {
+  for (const [same, verdict] of [[true, "verified"], [false, "indeterminate"]] as const) {
+    const f = fixture(), rename = f.host.rename;
+    f.host.rename = async (...args) => ({ ...await rename(...args), sameFile: () => same });
+    const p = await f.plan(); await f.service.apply(p); f.resolve();
+    f.notes.get("New/Destination.md")!.sha256 = digest("dated"); f.tick(6000);
+    await f.service.status(p.operationId, p.preconditionDigest); f.tick();
+    assert.equal((await f.service.status(p.operationId, p.preconditionDigest)).graphPostflight, verdict);
+  }
+});
+
+test("a plan waits for a vault that is still being written, not for a note that is not there", async () => {
+  const f = fixture(), note = f.host.note;
+  let left = 2;
+  f.host.note = async (path) => { if (left-- > 0) throw new NativeMoveUnsettled(); return note(path); };
+  assert.equal((await f.plan()).sourcePath, "Old/Source.md");
+  f.host.note = async () => { left++; throw new Error("metadata_snapshot_unavailable"); };
+  left = 0;
+  await assert.rejects(f.plan(), /metadata_snapshot_unavailable/u);
+  assert.equal(left, 1, "asked once");
 });
 
 test("M3 missing preference never assumes ON", async () => {
