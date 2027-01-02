@@ -1652,9 +1652,10 @@ export class ObsidianNoteReplaceOperationAdapter
     if (!settlementPolicy(status, this.options.modifiedTimeProtectedKeys ?? [])?.integrations.length) return [];
     return this.rewrittenForms(content, status.backend.bindingFingerprint);
   }
-  /** What Obsidian leaves of this text when it writes the header again; empty when it changes nothing. */
+  /** What Obsidian leaves of this text when it writes the header again; empty when it changes nothing, or cannot read the header. */
   async rewrittenForms(content: string, bindingFingerprint?: string): Promise<string[]> {
-    const rewrite = await this.pluginRewrite(content, bindingFingerprint ?? StatusSchema.parse(await this.backend.status()).backend.bindingFingerprint);
+    const rewrite = await this.pluginRewrite(content, bindingFingerprint ?? StatusSchema.parse(await this.backend.status()).backend.bindingFingerprint)
+      .catch((error) => { if (error instanceof McpError && error.code === BaseErrorCode.VALIDATION_ERROR) return undefined; throw error; });
     return rewrite ? pluginWrittenForms(content, rewrite.yaml) : [];
   }
 

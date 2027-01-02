@@ -850,6 +850,18 @@ sections.waiting = async () => {
     assert.deepEqual([view.state, view.linksRepairedOnly, t.vault.notes.get("C.md").match(/\[\[[^\]]*\]\]/gu)], ["done", ["C.md"], [back, back]], `${chosen}: ${JSON.stringify(view)}`);
   }
 
+  // A header that is never closed is ordinary text: nothing refuses the undo, and it never stops halfway. With a date plugin the note is not written, and named.
+  for (const dates of [undefined, { modified: "modifié", created: "créé" }]) for (const [link, moves] of [["[[a]]", [["a.md", "D/NB.md"]]], ["[[NB]]", [["a.md", "D/NB.md"]]], ["[[NB]]", [["a.md", "D/NB.md"], ["b.md", "E/NB.md"]]]]) {
+    start(link, { "b.md": "b\n", "E/x.md": "x\n", "C.md": `---\nprojet:   "${link}" # ici\njamais fermé\n${link}\n` });
+    const before = t.vault.notes.get("C.md"), steps = moves.map(([sourcePath, destinationPath]) => ({ sourcePath, destinationPath }));
+    const made = await t.server.write("obsidian_note_move", steps.length > 1 ? { moves: steps } : steps[0]);
+    t.vault.dates = dates;
+    const view = await t.undo(made.planRef), exact = t.vault.notes.get("C.md") === before, label = `${link}, ${moves.length}, ${dates ? "dates" : "no date plugin"}: ${JSON.stringify(view)}`;
+    assert.equal(exact, !dates || link === "[[a]]", label);
+    assert.deepEqual(view.linksRepairedOnly, exact ? [] : ["C.md"], label);
+    t.vault.dates = undefined;
+  }
+
   // None of these refuses the move: too many of them, one that cannot be read, no answer about them, a Bridge that cannot tell.
   const many = Object.fromEntries([...Array(17).keys()].map((i) => [`W${i}.md`, "[[N]]\n"]));
   start("[[N]]", many);

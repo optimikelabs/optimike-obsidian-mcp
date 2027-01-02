@@ -302,6 +302,8 @@ export class UndoRunner implements StepRunner {
       const end = await this.launch(runId, index, steps, prepared.operation, execution);
       if (end.state === "done" && prepared.exact !== undefined) end.exact = prepared.exact;
       if (end.state === "done") Object.assign(end, prepared.unrepaired ? { unrepaired: prepared.unrepaired } : {}, prepared.changed ? { changed: true } : {});
+      // With a date plugin, a note whose header cannot be read is not written. Obsidian already repaired its links: this never stops the undo halfway.
+      if (end.state === "refused" && UNREADABLE_HEADER.has(end.reasonCode ?? "") && record.step.type === "restore_text" && !prepared.fills && this.store().getChange(record.step.operationId)?.kind === "move") return { state: "done", exact: false };
       if (end.over && retry < CONFLICT_RETRIES) {
         record.attempt += 1;
         record.interrupted = true;
@@ -732,6 +734,7 @@ export const sameSeal = (now: string | undefined, seal: string) => now !== undef
 const wentToItsEnd = (change: StoredChange) => change.outcome === "committed";
 /** The change a governed operation recorded before its effect. */
 const operationOf = (planRef: string) => planRef.slice(planRef.lastIndexOf(":") + 1);
+const UNREADABLE_HEADER = new Set(["frontmatter_envelope_invalid", "invalid_frontmatter"]);
 /** What a stop of Obsidian or of the machine leaves of a file it was writing. */
 export const isBlank = (text: string) => /^\0*$/u.test(text);
 

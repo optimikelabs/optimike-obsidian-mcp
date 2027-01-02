@@ -34,8 +34,10 @@ export function stillSays(kept: string, now: string): boolean {
   return words.length > 0 && words.every((line) => there.some((other) => other.startsWith(line)));
 }
 
+/** The header. One that is never closed is ordinary text, for Obsidian too. */
+const headerOf = (text: string) => { try { return frontmatterEnvelope(text); } catch { return undefined; } };
 /** The links of the header, as they are written. */
-export const headerLinks = (text: string): string[] => { const header = frontmatterEnvelope(text); return header ? split(text.slice(0, header.end)).targets : []; };
+export const headerLinks = (text: string): string[] => { const header = headerOf(text); return header ? split(text.slice(0, header.end)).targets : []; };
 /** The link targets of the text, as they are written. */
 export const linkTargets = (text: string): string[] => split(text).targets;
 
@@ -44,7 +46,7 @@ export const linkTargets = (text: string): string[] => split(text).targets;
  * without the extension. `undefined` when a header could no longer be read: a quote in the new name, inside quotes.
  */
 export function respellLinks(text: string, paths: ReadonlyMap<string, string>): string | undefined {
-  const header = frontmatterEnvelope(text);
+  const header = headerOf(text);
   if (header && split(text.slice(0, header.end)).targets.some((target) => /['"]/u.test(paths.get(target) ?? ""))) return undefined;
   const { rest, targets } = split(text);
   return rest.reduce((all, part, index) => {
