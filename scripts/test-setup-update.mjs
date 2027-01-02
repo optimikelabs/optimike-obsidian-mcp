@@ -172,16 +172,18 @@ test("consent, update with other plugins, broken versions, rollback and removal"
     fs.writeFileSync(switches, before);
   });
 
+  // Not a port the installer chooses: another test file, run at the same time, may have its own server there.
+  const usePort = (backendPort) => fs.writeFileSync(path.join(env.LOCALAPPDATA, NAME, "install", "install.json"), JSON.stringify({ ...state(), backendPort }));
   await t.test("an old server held by an open application stops the update before any plugin changes, and blames no version", async (t) => {
     const install = path.join(env.LOCALAPPDATA, NAME, "install");
     const [requested, leave, hook] = ["asked", "leave", "hook.mjs"].map((name) => path.join(home, name));
     // The signal, as Unix delivers it: the port closes, the process stays.
     fs.writeFileSync(hook, `import fs from "node:fs"; const kill = process.kill.bind(process);
       process.kill = (pid, signal) => signal === "SIGTERM" ? (fs.writeFileSync(${JSON.stringify(requested)}, ""), true) : kill(pid, signal);`);
-    const held = spawn(process.execPath, ["-e", `const fs = require("fs"), server = require("http").createServer((_, response) => response.end('{"endpoint":"/mcp","transport":"streamable-http"}')).listen(${state().backendPort}, "127.0.0.1", () => console.log("up"));
+    const held = spawn(process.execPath, ["-e", `const fs = require("fs"), server = require("http").createServer((_, response) => response.end('{"endpoint":"/mcp","transport":"streamable-http"}')).listen(0, "127.0.0.1", () => console.log(server.address().port));
       setInterval(() => { if (fs.existsSync(${JSON.stringify(requested)})) server.close(); if (fs.existsSync(${JSON.stringify(leave)})) process.exit(); }, 50)`, path.join(install, "server.mjs")], { stdio: ["ignore", "pipe", "inherit"] });
     t.after(() => held.kill());
-    await new Promise((resolve) => held.stdout.once("data", resolve));
+    usePort(Number(await new Promise((resolve) => held.stdout.once("data", resolve))));
     fs.writeFileSync(path.join(install, "backend.json"), JSON.stringify({ pid: held.pid }));
     const [before, reloads] = [state(), app.reloads];
     env.NODE_OPTIONS = `--import=${pathToFileURL(hook).href}`;
@@ -199,9 +201,9 @@ test("consent, update with other plugins, broken versions, rollback and removal"
   const asked = app.asked;
   await t.test("an update replaces server and plugins, asks nothing, and leaves a port taken by another program", async (t) => {
     const other = net.createServer((socket) => socket.destroy());
-    const { backendPort } = state();
-    await new Promise((resolve) => other.listen(backendPort, "127.0.0.1", resolve));
+    const backendPort = await listen(other);
     t.after(() => other.close());
+    usePort(backendPort);
     const outcome = await run(publish("1.1.0"), "update");
     expect(outcome, "UPDATED", 0);
     assert.deepEqual([state().current.version, state().previous.version, pluginVersion(), app.running[WRITE]], ["1.1.0", "1.0.0", "1.1.0", "1.1.0"]);
