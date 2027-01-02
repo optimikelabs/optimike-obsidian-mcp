@@ -31,6 +31,13 @@ export const ENGINE_SAMPLE_ROWS = 100;
 export const ENGINE_VALUE_CHUNK_ROWS = 100;
 /** Most rows a request filter or sort on `formula.*` computes; past it, it is not evaluated. */
 export const ENGINE_MAX_FORMULA_FILTER_ROWS = 1000;
+/**
+ * Obsidian compares each new group with all those already made. On 9,000 notes, 9,000 groups took 2.5 s, during
+ * which it does not answer; 2,000 take about 0.1 s. Past it, the rows come without their groups.
+ */
+export const ENGINE_MAX_GROUPS = 2000;
+/** `file.backlinks` reads the links of the whole vault for each note: past this number, no group or hidden sort on it. */
+export const ENGINE_MAX_BACKLINK_ROWS = 1000;
 const PARSED_MARKER = "PARSED";
 const CANARY_OK_PREFIX = "oobb-canary:";
 // A known-good formula (string concatenation over a row field) and a formula
@@ -513,6 +520,10 @@ async function withViewResult(Result, viewName, beforeSort, call) {
   return { rows, result: same ? result : undefined };
 }
 
+/** True when reading this property of that many rows makes Obsidian search backlinks for too long. */
+const tooManyBacklinks = (property, rows, formulas) => rows > ENGINE_MAX_BACKLINK_ROWS &&
+  (/^file\.backlinks$/iu.test(property) || (property.startsWith("formula.") && Object.values(formulas).some((text) => /backlinks/iu.test(text))));
+
 /**
  * The handler sorts only by the columns of a view; its screen also sorts by a property no column shows. Adds to what
  * this view may sort by the properties its screen knows: the file ones, the formulas, and those a note of the view
@@ -522,12 +533,13 @@ async function withViewResult(Result, viewName, beforeSort, call) {
 function followHiddenSort(app, result, entries, formulas) {
   const hidden = result.config.getSort().map(({ property }) => property).filter((property) => !result.allProperties.includes(property));
   if (hidden.length === 0) return undefined;
+  if (hidden.some((property) => tooManyBacklinks(property, entries.length, formulas))) return false;
   const fileProperties = entries[0]?.constructor.FILE_PROPERTIES ?? [];
   if (entries.length > 0 && fileProperties.length === 0) return false;
   const known = (property) => {
     const dot = property.indexOf("."), name = property.slice(dot + 1);
     if (property.startsWith("file.")) return fileProperties.includes(property);
-    if (property.startsWith("formula.")) return formulas.includes(name);
+    if (property.startsWith("formula.")) return Object.hasOwn(formulas, name);
     return app.metadataTypeManager.getPropertyInfo(name).name === name &&
       entries.some((entry) => entry.getPropertyKeys().some((key) => key.toLowerCase() === name.toLowerCase()));
   };
@@ -536,10 +548,11 @@ function followHiddenSort(app, result, entries, formulas) {
 }
 
 /** The groups of a view as its screen shows them, each with its rows in order; undefined when Obsidian does not give them. */
-function screenGroups(result, type) {
+function screenGroups(result, type, formulas) {
   const { groupBy, groupOrder } = result?.config ?? {};
-  if (!groupBy) return undefined;
+  if (!groupBy || tooManyBacklinks(groupBy.property, result.data.length, formulas)) return undefined;
   try {
+    if (new Set(result.data.map((entry) => String(entry.getValue(groupBy.property)))).size > ENGINE_MAX_GROUPS) return undefined;
     const groups = result.groupedData.map((group) => ({
       key: group.hasKey() ? group.key.toString() : null,
       paths: group.entries.map((entry) => entry.file.path),
@@ -614,6 +627,7 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
   return runExclusive(async () => {
     try {
       const { engine, doc, names } = prepareQuery(deps, path, text);
+      const formulas = declaredFormulas(doc);
       const views = Array.isArray(doc.views) ? doc.views : [];
       const baseView =
         Number.isInteger(viewIndex) && viewIndex >= 0 ? (views[viewIndex] ?? null) : null;
@@ -621,7 +635,7 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
       let hiddenSort;
       const beforeSort = (view, entries) => {
         try {
-          hiddenSort = followHiddenSort(deps.app, view, entries, names);
+          hiddenSort = followHiddenSort(deps.app, view, entries, formulas);
         } catch {
           hiddenSort = false;
         }
@@ -633,7 +647,7 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
         formulas: names,
         paths: rows.map((row) => String(row.path ?? "")),
         cell: (index, column) => (result ? cellText(result.data[index], column) : undefined),
-        groups: screenGroups(result, baseView?.type),
+        groups: screenGroups(result, baseView?.type, formulas),
         hiddenSort: result ? hiddenSort : undefined,
       };
     } catch (error) {

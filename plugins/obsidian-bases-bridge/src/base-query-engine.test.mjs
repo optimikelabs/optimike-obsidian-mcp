@@ -264,6 +264,23 @@ test("a view sorted by a property it does not show keeps the order and the rows 
   assert.equal(BasesQueryResult.prototype.applySort.name, "applySort", "the class of Obsidian is given back");
 });
 
+test("a view that would block Obsidian for seconds keeps its plain list", async () => {
+  const many = (count, property) => { const notes = Array.from({ length: count }, (_, index) => `Notes/m${index}.md`);
+    return { notes, values: Object.fromEntries(notes.map((name, index) => [name, { [property]: property === "note.state" ? `s${index}` : "x" }])) }; };
+  const ask = async (data, view, formulas = {}) => (await (await queryRoute({ ...data, table: { "file.backlinks.length": () => "1" },
+    baseText: JSON.stringify({ formulas, views: [{ type: "table", name: "V", order: ["file.name"], ...view }] }) }))({ evaluate: false })).payload;
+  const groupBy = (property) => ({ groupBy: { property, direction: "ASC" } }), sort = (property) => ({ sort: [{ property, direction: "ASC" }] });
+  assert.equal((await ask(many(2000, "note.state"), groupBy("state"))).groups.total, 2000);
+  assert.ok(!("groups" in await ask(many(2001, "note.state"), groupBy("state"))), "each new group is compared with all the others");
+  const count = { count: "file.backlinks.length" };
+  for (const [size, given] of [[1000, true], [1001, false]]) {
+    for (const property of ["file.backlinks", "formula.count"]) {
+      assert.equal("groups" in await ask(many(size, "note.other"), groupBy(property), count), given, `${property} ${size}`);
+      assert.equal("viewSort" in await ask(many(size, "note.other"), sort(property), count), given, `${property} ${size}`);
+    }
+  }
+});
+
 test("nothing changes for a view without groups, nor when Obsidian does not give its groups", async () => {
   const views = [{ type: "table", name: "Flat", order: ["file.name"], sort: [{ property: "file.name", direction: "DESC" }] }];
   const answers = [];

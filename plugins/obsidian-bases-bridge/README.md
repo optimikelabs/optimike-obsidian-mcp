@@ -197,7 +197,9 @@ groupe sur les pages précédentes). Au-delà de 50 groupes, `list` ne contient 
 ceux de la page, avec leur `position`. Un `sort` de la requête ordonne toutes les
 lignes sans suivre les groupes, et `warnings` le dit. Les groupes viennent de la
 classe publique `BasesQueryResult` d’Obsidian ; s’ils manquent, `groups` est
-absent et l’ordre reste celui de la liste.
+absent et l’ordre reste celui de la liste. C’est aussi le cas au-delà de 2 000
+groupes, et au-delà de 1 000 notes pour un groupe ou un tri caché qui lit
+`file.backlinks` : Obsidian ne répondrait plus pendant plusieurs secondes.
 
 Le Bridge 1.3.5 rend aussi les colonnes `file.*` que la vue affiche au-delà du
 nom, du chemin, du dossier, de l’extension, de la taille et des dates :
