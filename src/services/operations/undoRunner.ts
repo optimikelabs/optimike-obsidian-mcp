@@ -6,7 +6,7 @@ import { runTrace } from "./changeTrace.js";
 import { operationDigest } from "./contract.js";
 import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
 import { diskFullRefusal } from "./diskFull.js";
-import { asksFor, headerLinks, lineLinkPairs, linkPath, linkSpellingPairs, linkTargets, maskedLinksSha256, respellLinks, spellsPath, stillSays } from "./linkForms.js";
+import { asksFor, endsLike, headerLinks, lineLinkPairs, linkPath, linkSpellingPairs, linkTargets, maskedLinksSha256, respellLinks, spellsPath, stillSays, withLinks } from "./linkForms.js";
 import {
   RUN_PREFIXES, UNDO_CONTRACT_VERSION, type RunKind, type RunState, type RunView, type Step, type StepRunner, type StepState,
 } from "./undoContract.js";
@@ -649,7 +649,7 @@ export class UndoRunner implements StepRunner {
       if (!unchangedSince(now.content, change)) return landed ? { state: "done", exact: false, changed: true } : { state: "refused", reasonCode: "undo_note_changed" };
     } else if (isBlank(kept) || !await this.givesBack(kept, said, step.path, change, steps, before)) {
       // Someone wrote in it: their text stays. Only what a stop left behind is finished.
-      let text = said, doubt = false;
+      let text = !fills && change.kind === "move" && !wentToItsEnd(change) && !steps.some(stoppedAt) ? await this.untouchedLinks(kept, said, before.at(-1)?.text, change.dateKeys) : said, doubt = false;
       if (fills || steps.some((record) => record.cut)) for (const { step: move } of steps) if (move.type === "move") {
         const end = await this.mended(text, step.path === move.to ? move.from : step.path, move, steps, before[0]?.text);
         text = end.text; doubt ||= end.doubt;
@@ -664,13 +664,28 @@ export class UndoRunner implements StepRunner {
   /** Nobody wrote in the note, as far as the texts tell: its kept text may come back. */
   private async givesBack(kept: string, now: string, path: string, change: StoredChange, steps: readonly StepRecord[], before: readonly { text: string; seq: number }[]): Promise<boolean> {
     const texts = before.map(({ text }) => text), first = before.at(-1), dateKeys = change.dateKeys;
-    if (await this.onlyLinksDiffer(kept, now, path, dateKeys, steps, texts, !wentToItsEnd(change))) return true;
+    if (await this.onlyLinksDiffer(kept, now, path, dateKeys, steps, texts)) return true;
     if (!first || !await this.onlyLinksDiffer(first.text, now, path, dateKeys, steps, texts)) return false;
     // Before this run it was still what our last write left there, with the same words: nobody changed a link or the header in between.
     const ours = [...this.store().changes()].find((last) => last.seq < first.seq && last.kind === "edit" && last.path === this.formerPath(path, steps) && last.outcome === "committed");
     if (!ours || !unchangedSince(first.text, ours)) return false;
     const [wanted, had] = await Promise.all([kept, first.text].map(async (text) => [text, ...await this.rewrittenForms(text)].map((form) => this.masked(form, dateKeys))));
     return wanted.some((form) => had.includes(form));
+  }
+  /**
+   * The move that is undone stopped before it repaired this note, and someone wrote in it since without touching its links: just before
+   * this run they were spelled as in the kept text. Those that the moves of this run made Obsidian write in full, for another note of the
+   * same name, are spelled again as that person left them. Any other link stays as it is now.
+   */
+  private async untouchedLinks(kept: string, now: string, first: string | undefined, dateKeys: readonly string[]): Promise<string> {
+    const known = first === undefined ? [] : (await this.formsOf(kept, [first])).flatMap((form) => lineLinkPairs(form, first));
+    if (first === undefined || !known.length || known.some((pair) => pair.kept !== pair.now)) return now;
+    for (const form of await this.formsOf(first, [now])) {
+      const pairs = linkSpellingPairs(withoutDates(form, dateKeys), withoutDates(now, dateKeys));
+      const ours = pairs?.filter((pair) => known.some(({ index, kept: link }) => index === pair.index && link === pair.kept) && endsLike(pair.kept, linkPath(pair.now)));
+      if (pairs && ours?.length) return withCurrentDates(withLinks(first, pairs.filter((pair) => !ours.includes(pair))), now, dateKeys);
+    }
+    return now;
   }
   /** Where the note was before the moves of this run. */
   private formerPath(path: string, steps: readonly StepRecord[]): string {
@@ -699,9 +714,9 @@ export class UndoRunner implements StepRunner {
   private afterStop({ changeRef }: Pick<StoredRun, "changeRef">, steps: readonly StepRecord[]): boolean {
     const origin = changeRef ? this.store().getRun(operationOf(changeRef)) : undefined;
     if (origin && this.afterStop(origin, JSON.parse(origin.steps) as StepRecord[])) return true;
-    return [...steps, ...changeRef ? this.store().runsOfChange(changeRef).flatMap((run) => JSON.parse(run.steps) as StepRecord[]) : []].some(({ step, stopped, interrupted, cut, earlier }) => {
-      const change = step.type === "restore_text" ? this.store().getChange(step.operationId) : undefined;
-      return stopped || interrupted || cut || earlier?.length || (change?.kind === "move" && !wentToItsEnd(change));
+    return [...steps, ...changeRef ? this.store().runsOfChange(changeRef).flatMap((run) => JSON.parse(run.steps) as StepRecord[]) : []].some((record) => {
+      const change = record.step.type === "restore_text" ? this.store().getChange(record.step.operationId) : undefined;
+      return stoppedAt(record) || (change?.kind === "move" && !wentToItsEnd(change));
     });
   }
   /** After a stop, no step is believed: each note is read again, and named for what it says and for where its links lead. */
@@ -721,7 +736,7 @@ export class UndoRunner implements StepRunner {
   }
   /** A link of the kept text leads, or may lead, elsewhere now. Lines that someone added or changed are theirs. */
   private async linksAstray(kept: string, now: string, source: string): Promise<boolean> {
-    const pairs = (await this.formsOf(kept, [now])).flatMap((form) => lineLinkPairs(form, now)).map((pair) => [linkPath(pair.kept), linkPath(pair.now)]);
+    const pairs = (await this.formsOf(kept, [now])).flatMap((form) => lineLinkPairs(form, now)).filter((pair) => pair.kept !== pair.now).map((pair) => [linkPath(pair.kept), linkPath(pair.now)]);
     const asked = [...new Set(pairs.flat())], answers = asked.length ? await this.engine.resolveLinks(source, asked).catch((error) => { if (isUnavailable(error)) throw error; return undefined; }) : undefined;
     const leads = (link: string) => answers?.[asked.indexOf(link)];
     return pairs.some(([before, after]) => before !== after && (!leads(before) || leads(before) !== leads(after)));
@@ -733,10 +748,11 @@ export class UndoRunner implements StepRunner {
   /**
    * The kept text may replace the current one only if every difference is a link, and that link is one a move of this run explains: it
    * leads where the kept one leads, or both mean the moved note (the kept one also when it led nowhere until that note took the name it
-   * asks for), the current one as it was before this run (`before`) or as Obsidian repaired it, or Obsidian only wrote it in full because another note took its name (`cut`: maybe after the move that is undone, which was not finished). Obsidian also writes a whole header again to repair
-   * a link there (`formsOf`): comments, spacing and CRLF lost that way come back.
+   * asks for), the current one as it was before this run (`before`) or as Obsidian repaired it, or Obsidian only wrote it in full during
+   * this run because another note took its name: a link already written so before may have been chosen by someone. Obsidian also writes a
+   * whole header again to repair a link there (`formsOf`): comments, spacing and CRLF lost that way come back.
    */
-  private async onlyLinksDiffer(kept: string, now: string, source: string, dateKeys: readonly string[], steps: readonly StepRecord[], before: readonly string[], cut = false): Promise<boolean> {
+  private async onlyLinksDiffer(kept: string, now: string, source: string, dateKeys: readonly string[], steps: readonly StepRecord[], before: readonly string[]): Promise<boolean> {
     const current = withoutDates(now, dateKeys), moves = steps.flatMap(({ step }) => step.type === "move" ? [step] : []);
     let pairs: ReturnType<typeof linkSpellingPairs>;
     for (const form of await this.formsOf(kept, [now, ...before])) if ((pairs = linkSpellingPairs(withoutDates(form, dateKeys), current))) break;
@@ -757,7 +773,7 @@ export class UndoRunner implements StepRunner {
       const chosen = (move: MoveStep) => !!there && there !== move.from && there.toLowerCase() === `${link.replace(/\.md$/iu, "")}.md`.toLowerCase();
       return (!!there && there === leads(wanted)) || (former !== source && /^\.\.?\//u.test(link) && !!leads(place(link)) && leads(place(link)) === leads(wanted)) ||
         moves.some((move, at) => (leadsTo(wanted, move.to) || ((had.includes(wanted) || waited(wanted, at)) && asksFor(wanted, move.from, former))) && (leadsTo(link, move.to) || (had.includes(link) && asksFor(link, move.from, former) && !chosen(move)))) ||
-        (!!there && (cut || had.includes(wanted)) && asksFor(wanted, there, source));
+        (!!there && had.includes(wanted) && asksFor(wanted, there, source));
     });
   }
   /** A kept header that is not valid YAML is never written again by Obsidian. */
@@ -772,6 +788,8 @@ export class UndoRunner implements StepRunner {
 /** The note as it is now is one of the forms the seal allows. */
 export const sameSeal = (now: string | undefined, seal: string) => now !== undefined && seal.split(" ").includes(now.split(" ")[0]);
 
+/** Obsidian or the server stopped while this step was made. */
+const stoppedAt = ({ stopped, interrupted, cut, earlier }: StepRecord) => !!(stopped || interrupted || cut || earlier?.length);
 /** Obsidian said that this move was finished. Without that, it may have been closed while it repaired the links. */
 const wentToItsEnd = (change: StoredChange) => change.outcome === "committed";
 /** The change a governed operation recorded before its effect. */

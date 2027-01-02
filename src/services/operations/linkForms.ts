@@ -69,8 +69,8 @@ export function linkSpellingPairs(kept: string, now: string): LinkPair[] | undef
   return a.targets.flatMap((target, index) => target === b.targets[index] ? [] : [{ index, kept: target, now: b.targets[index] }]);
 }
 
-/** The same, line by line, for a note someone wrote in since: a line counts while it is there, maybe longer. */
-export function lineLinkPairs(kept: string, now: string): Omit<LinkPair, "index">[] {
+/** Every link of the lines both texts have, for a note someone wrote in since: a line counts while it is there, maybe longer. `index`: in `now`. */
+export function lineLinkPairs(kept: string, now: string): LinkPair[] {
   const lines = (text: string) => text.split(/\r?\n/u).map(split), there = lines(now);
   let from = 0;
   return lines(kept).flatMap(({ rest, targets }) => {
@@ -78,8 +78,16 @@ export function lineLinkPairs(kept: string, now: string): Omit<LinkPair, "index"
     const at = targets.length ? [same(true), same(false)].find((found) => found >= 0) : undefined;
     if (at === undefined) return [];
     from = at + 1;
-    return targets.flatMap((target, index) => target === there[at].targets[index] ? [] : [{ kept: target, now: there[at].targets[index] }]);
+    const first = there.slice(0, at).reduce((count, line) => count + line.targets.length, 0);
+    return targets.map((target, index) => ({ index: first + index, kept: target, now: there[at].targets[index] }));
   });
+}
+
+/** The same text, with these links written otherwise. */
+export function withLinks(text: string, links: readonly Pick<LinkPair, "index" | "now">[]): string {
+  const { rest, targets } = split(text);
+  for (const { index, now } of links) targets[index] = now;
+  return rest.map((part, index) => index % 2 === 0 ? part + (targets[index / 2] ?? "") : part).join("");
 }
 
 /** The link path as Obsidian resolves it: no brackets, no URL encoding, no table escape, accents composed. */

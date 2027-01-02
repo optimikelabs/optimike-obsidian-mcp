@@ -1236,6 +1236,19 @@ sections["shared-name"] = async () => {
   t.vault.notes.set("N1.md", `${t.vault.notes.get("N1.md")}phrase\n`);
   const checked = await t.undo(batch);
   assert.deepEqual([checked.linksNotRepaired, checked.linksRepairedOnly, t.vault.notes.get("N1.md"), t.vault.notes.get("N2.md")], [["N1.md"], [], "1 [[Hub]] et [[Hub]]\nphrase\n", both["N2.md"]], JSON.stringify(checked));
+  // The move stopped before it repaired N1, N3, N4 and N5, then someone wrote in them. The undo makes Obsidian write their links in full, for the other note of that name: they come
+  // back as that person left them. A link typed since keeps leading where it led, and a link to that other note, chosen since, is never taken back.
+  for (const group of [false, true]) {
+    const twin = { "Hub.md": "hub\n", "B.md": "b\n", "Z/Loin/Hub.md": "autre\n", "N1.md": "1 [[Hub]] et [[Hub|lui]]\n", "N2.md": "2 [[Hub]]\n", "N3.md": '---\n# gardé\nlié:   "[[Hub]]"\n---\n3 [[Hub]]\n', "N4.md": "4 [[Hub]] et [[Hub|lui]]\n", "N5.md": "5 [[Hub]]\n" };
+    t.reset(twin, ["D"]);
+    const before = t.vault.bytes(), move = { ...(group ? { moves: [to, { sourcePath: "B.md", destinationPath: "D/B2.md" }] } : to), idempotencyKey: randomUUID() }, { planRef } = await t.server.call("obsidian_note_move_plan", move);
+    cutRename(t.vault, ["N1.md", "N3.md", "N4.md", "N5.md"], [], () => { t.vault.closed = true; });
+    await t.server.call("obsidian_note_move_apply", { planRef, idempotencyKey: move.idempotencyKey }); t.vault.closed = false;
+    for (const [note, text] of [["N1.md", "phrase\n"], ["N3.md", "phrase [[Hub]]\n"]]) t.vault.set(note, `${t.vault.notes.get(note)}${text}`);
+    t.vault.set("N4.md", "4 [[Z/Loin/Hub]] et [[Hub|lui]]\n"); t.vault.set("N5.md", "5 [[Z/Loin/Hub]]\n");
+    const view = await finish(await t.plan(planRef));
+    assert.deepEqual([view.state, view.linksRepairedOnly, view.linksNotRepaired, t.vault.bytes()], ["done", ["N1.md", "N3.md"], ["N4.md", "N5.md"], { ...before, "N1.md": `${before["N1.md"]}phrase\n`, "N3.md": `${before["N3.md"]}phrase [[Z/Loin/Hub]]\n`, "N4.md": "4 [[Z/Loin/Hub]] et [[Z/Loin/Hub|lui]]\n", "N5.md": "5 [[Z/Loin/Hub]]\n" }], `same name elsewhere ${group}: ${JSON.stringify(view)}`);
+  }
   // Someone pointed one of two links to the other note of the same name after the move, and changed nothing else: their choice stays, and the note is named.
   for (const group of [false, true]) {
     const mine = { "C1.md": "voir [[Hub]] et [[Hub|lui]]\n", "C2.md": "voir [[Hub]] et [[Hub|lui]]\n" };
