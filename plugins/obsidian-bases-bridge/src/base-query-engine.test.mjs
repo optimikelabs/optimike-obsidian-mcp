@@ -4,14 +4,15 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { fakeBaseQueryHandler } from "./bases-engine-fixture.mjs";
+import { BasesQueryResult, fakeBaseQueryHandler } from "./bases-engine-fixture.mjs";
 
 // Runs the real query route of the Bridge plugin against a synthetic vault and
 // a synthetic `base:query` handler (the Obsidian Desktop boundary).
-let bridgeModulePromise;
+const bridgeModules = {};
 
-function loadBridge() {
-  bridgeModulePromise ??= (async () => {
+/** `exported`: what this Obsidian gives a plugin beside the usual classes. */
+function loadBridge(exported = { BasesQueryResult }) {
+  return bridgeModules[Object.keys(exported).join()] ??= (async () => {
     const bundle = await build({
       entryPoints: [fileURLToPath(new URL("./main.ts", import.meta.url))],
       bundle: true,
@@ -33,6 +34,7 @@ function loadBridge() {
       Setting: class {},
       TFile,
       apiVersion: "1.15.1",
+      ...exported,
       parseYaml: JSON.parse,
       stringifyYaml: (value) => JSON.stringify(value),
     };
@@ -43,7 +45,6 @@ function loadBridge() {
     );
     return { Bridge: loaded.exports.default, TFile };
   })();
-  return bridgeModulePromise;
 }
 
 const BASE_PATH = "Bases/Work.base";
@@ -63,8 +64,10 @@ async function queryRoute({
   notes = NOTES,
   table = TABLE,
   removedAfterSelection,
+  values = {},
+  exported,
 } = {}) {
-  const { Bridge, TFile } = await loadBridge();
+  const { Bridge, TFile } = await loadBridge(exported);
   const files = new Map();
   const add = (path) => {
     const file = new TFile();
@@ -86,7 +89,7 @@ async function queryRoute({
     on: () => ({}),
   });
   const calls = [];
-  const rows = notes.map((path) => ({ path, name: path.split("/").pop() }));
+  const rows = notes.map((path) => ({ path, name: path.split("/").pop(), values: values[path] }));
   const nativeQuery = fakeBaseQueryHandler(vault, { rows, table, calls });
   const handler = async (params) => {
     const result = await nativeQuery(params);
@@ -171,6 +174,66 @@ test("the columns of the requested view are in props, under the names of the Bas
   assert.deepEqual(await propsOf(plain, { evaluate: true }), { "file.name": "a", status: "open", "note.priority": 2, shout: "a.md!" }, "a formula keeps its own name and rules");
   assert.deepEqual(await propsOf({ ...plain, properties: { "note.status": { displayName: "State" }, priority: {} } }, {}),
     { "file.name": "a", "note.status": "open", priority: 2 }, "what was returned stays, and nothing is repeated under another name");
+});
+
+/** Six notes out of order: two groups of two, one of one, and a note without the property. */
+const STATE = { "Notes/a.md": "open", "Notes/b.md": "closed", "Notes/c.md": "open", "Notes/d.md": "closed", "Notes/e.md": undefined, "Notes/f.md": "paused" };
+const STATES = { notes: Object.keys(STATE), values: Object.fromEntries(Object.entries(STATE).map(([name, state], index) => [name, { ...(state && { "note.state": state }), "note.rank": index }])) };
+const grouped = (view) => queryRoute({ ...STATES, baseText: JSON.stringify({ views: [{ type: "table", name: "Grouped", order: ["file.name"], groupBy: { property: "state", direction: "DESC" }, ...view }] }) });
+const shape = ({ rows }) => rows.map(({ file, group }) => `${file.name}:${group}`).join(" ");
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+test("a grouped view comes back in the order of its groups, each row with its group", async () => {
+  const { payload } = await (await grouped())({});
+  assert.equal(shape(payload), "f:paused a:open c:open b:closed d:closed e:null");
+  assert.deepEqual(plain(payload.groups), { property: "state", order: "DESC", total: 4,
+    list: [{ key: "paused", rows: 1 }, { key: "open", rows: 2 }, { key: "closed", rows: 2 }, { key: null, rows: 1 }] });
+  assert.deepEqual(payload.warnings, []);
+  assert.equal(shape((await (await grouped({ groupBy: { property: "note.state", direction: "ASC" } }))({})).payload), "b:closed d:closed a:open c:open f:paused e:null");
+  // A board shows the notes without a value first.
+  assert.equal(shape((await (await grouped({ type: "kanban" }))({})).payload), "e:null f:paused a:open c:open b:closed d:closed");
+});
+
+test("the limit of the view and the page each cut a group, and the answer says where", async () => {
+  // As on screen, the limit keeps the first rows of the sort, then the groups are made.
+  const limited = (await (await grouped({ limit: 3 }))({})).payload;
+  assert.equal(shape(limited), "a:open c:open b:closed");
+  assert.deepEqual(plain(limited.groups.list), [{ key: "open", rows: 2 }, { key: "closed", rows: 1 }]);
+  const query = await grouped();
+  const page = async (number) => (await query({ limit: 2, page: number })).payload;
+  assert.equal(shape(await page(2)), "c:open b:closed");
+  assert.deepEqual(plain((await page(2)).groups.list), [{ key: "paused", rows: 1, before: 1 }, { key: "open", rows: 2, before: 1 }, { key: "closed", rows: 2 }, { key: null, rows: 1 }]);
+  assert.deepEqual(plain((await page(3)).groups.list[2]), { key: "closed", rows: 2, before: 1 });
+});
+
+test("a request filter narrows the groups; a request sort replaces their arrangement and says so", async () => {
+  const query = await grouped();
+  const { payload } = await query({ filter: { "file.name": { in: ["a", "b", "d"] } } });
+  assert.equal(shape(payload), "a:open b:closed d:closed");
+  assert.deepEqual(plain(payload.groups.list), [{ key: "open", rows: 1 }, { key: "closed", rows: 2 }]);
+  const sorted = (await query({ sort: [{ prop: "file.name", dir: "asc" }] })).payload;
+  assert.equal(shape(sorted), "a:open b:closed c:open d:closed e:null f:paused");
+  assert.deepEqual(sorted.warnings, ["These rows follow the requested sort, not the groups of the view."]);
+  assert.equal(sorted.groups.total, 4);
+});
+
+test("past 50 groups, the answer describes those of the page and gives their position", async () => {
+  const notes = Array.from({ length: 60 }, (_, index) => `Notes/n${String(index).padStart(2, "0")}.md`);
+  const values = Object.fromEntries(notes.map((name) => [name, { "note.state": name.slice(-5, -3) }]));
+  const query = await queryRoute({ notes, values, baseText: JSON.stringify({ views: [{ type: "table", name: "V", order: [], groupBy: { property: "state", direction: "ASC" } }] }) });
+  const { groups } = (await query({ limit: 2, page: 2 })).payload;
+  assert.deepEqual(plain(groups), { property: "state", order: "ASC", total: 60, list: [{ key: "02", rows: 1, position: 3 }, { key: "03", rows: 1, position: 4 }] });
+});
+
+test("nothing changes for a view without groups, nor when Obsidian does not give its groups", async () => {
+  const views = [{ type: "table", name: "Flat", order: ["file.name"], sort: [{ property: "file.name", direction: "DESC" }] }];
+  const answers = [];
+  for (const exported of [undefined, {}]) answers.push(JSON.stringify((await (await queryRoute({ ...STATES, exported, baseText: JSON.stringify({ views }) }))({})).payload));
+  assert.equal(answers[0], answers[1]);
+  assert.doesNotMatch(answers[0], /group/u);
+  const { payload } = await (await queryRoute({ ...STATES, exported: {}, baseText: JSON.stringify({ views: [{ ...views[0], groupBy: { property: "state", direction: "DESC" } }] }) }))({});
+  assert.equal(shape(payload), "a:undefined b:undefined c:undefined d:undefined e:undefined f:undefined");
+  assert.ok(!("groups" in payload) && !("group" in payload.rows[0]));
 });
 
 test("a request property table narrows the rows selected by either source", async () => {

@@ -482,6 +482,52 @@ async function canaryOnlyHolds(engine, path, stringifyYaml) {
   );
 }
 
+/**
+ * Runs `call` and returns with its answer the object Obsidian built for the view `viewName`. The handler answers in
+ * text, but makes its rows with the public class `BasesQueryResult`, the one Obsidian's own views show: their groups
+ * are on that object. Every other view goes through untouched, and the class is restored even when `call` throws.
+ * Without the class, or the step where it sorts its rows, the answer comes alone.
+ */
+async function withViewResult(Result, viewName, call) {
+  const prototype = Result?.prototype;
+  const applySort = prototype?.applySort;
+  if (typeof applySort !== "function") return { rows: await call() };
+  let result;
+  const observer = function (...args) {
+    if (this.config?.name === viewName) result ??= this;
+    return applySort.apply(this, args);
+  };
+  prototype.applySort = observer;
+  let rows;
+  try {
+    rows = await call();
+  } finally {
+    if (prototype.applySort === observer) prototype.applySort = applySort;
+  }
+  // The object is the one behind the answer only when it holds the same rows, in the same order.
+  const same = Array.isArray(result?.data) && result.data.length === rows.length &&
+    rows.every((row, index) => row.path === result.data[index]?.file?.path);
+  return { rows, result: same ? result : undefined };
+}
+
+/** The groups of a view as its screen shows them, each with its rows in order; undefined when Obsidian does not give them. */
+function screenGroups(result, type) {
+  const { groupBy, groupOrder } = result?.config ?? {};
+  if (!groupBy) return undefined;
+  try {
+    const groups = result.groupedData.map((group) => ({
+      key: group.hasKey() ? group.key.toString() : null,
+      paths: group.entries.map((entry) => entry.file.path),
+    }));
+    if (groups.reduce((sum, group) => sum + group.paths.length, 0) !== result.data.length) return undefined;
+    // A board puts the notes without a value first, unless its columns were arranged by hand.
+    if (type === "kanban" && !groupOrder) groups.sort((a, b) => Number(b.key === null) - Number(a.key === null));
+    return { order: groupOrder ? "manual" : String(groupBy.direction), list: groups };
+  } catch {
+    return undefined;
+  }
+}
+
 function engineFailure(error) {
   return {
     available: false,
@@ -512,8 +558,9 @@ function prepareQuery(deps, path, text) {
  * selected. `viewIndex` is the index of the view in `views`; a negative or
  * missing index means no view (global filters only, no limit).
  *
- * Returns { available: true, formulas: string[], paths: string[] } or
- * { available: false, reason }.
+ * Returns { available: true, formulas: string[], paths: string[], groups? } or
+ * { available: false, reason }. `groups` is there when the view has groups and
+ * Obsidian gives them: { order, list: [{ key: string | null, paths }] }.
  */
 export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
   return runExclusive(async () => {
@@ -523,8 +570,14 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
       const baseView =
         Number.isInteger(viewIndex) && viewIndex >= 0 ? (views[viewIndex] ?? null) : null;
       const probe = buildProbeCandidate(doc, [], { parseProbes: false, baseView });
-      const rows = await runVerifiedProbe(engine, path, deps.stringifyYaml, probe);
-      return { available: true, formulas: names, paths: rows.map((row) => String(row.path ?? "")) };
+      const { rows, result } = await withViewResult(deps.BasesQueryResult, probe.viewName, () =>
+        runVerifiedProbe(engine, path, deps.stringifyYaml, probe));
+      return {
+        available: true,
+        formulas: names,
+        paths: rows.map((row) => String(row.path ?? "")),
+        groups: screenGroups(result, baseView?.type),
+      };
     } catch (error) {
       return engineFailure(error);
     }

@@ -187,6 +187,16 @@ Le Bridge 1.3.3 applique le tri enregistré dans la vue avant sa limite, quand
 la colonne triée est affichée dans la vue. Le Bridge 1.3.2 ignorait ce tri sans
 avertissement : une vue limitée pouvait renvoyer d’autres lignes.
 
+Le Bridge 1.3.5 rend une vue groupée dans l’ordre de l’écran. Chaque ligne porte
+`group`, le titre de son groupe en texte (`null` sans valeur). `groups` donne
+`property`, `order` (`ASC`, `DESC` ou `manual`), `total` et `list` : les groupes
+dans l’ordre, avec `key`, `rows` (sur toutes les pages) et `before` (lignes du
+groupe sur les pages précédentes). Au-delà de 50 groupes, `list` ne contient que
+ceux de la page, avec leur `position`. Un `sort` de la requête ordonne toutes les
+lignes sans suivre les groupes, et `warnings` le dit. Les groupes viennent de la
+classe publique `BasesQueryResult` d’Obsidian ; s’ils manquent, `groups` est
+absent et l’ordre reste celui de la liste.
+
 - `evaluate: true` renvoie les valeurs de formule des lignes de la page dans
   `computed` et dans les clés de formule de `props`, sous la forme texte que
   rend le moteur (`null` si vide).

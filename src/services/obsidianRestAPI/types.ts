@@ -508,6 +508,8 @@ export interface BaseQueryRow {
   };
   props: Record<string, unknown>;
   computed?: Record<string, unknown>;
+  /** The title of its group in a grouped view; null for a note without a value. */
+  group?: string | null;
 }
 
 /**
@@ -520,6 +522,13 @@ export interface BaseQueryResponse extends Partial<UpstreamSyncEvidence> {
   total: number;
   page: number;
   rows: BaseQueryRow[];
+  /** The groups of the view in the order of the screen: given by a Bases Bridge from 1.3.5, absent otherwise. */
+  groups?: {
+    property: string;
+    order: string;
+    total: number;
+    list: Array<{ key: string | null; rows: number; before?: number; position?: number }>;
+  };
   evaluate?: boolean;
   source?: "engine" | "fallback" | "local-fallback" | "filesystem-selection" | "filesystem-declared";
   freshness?: "local-disk";

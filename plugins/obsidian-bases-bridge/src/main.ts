@@ -4,6 +4,7 @@ import { describeRestRoutes } from "../../shared/restOpenApi";
 import { settingsText } from "../../shared/settingsLanguage";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  BasesQueryResult,
   Plugin,
   PluginSettingTab,
   Setting,
@@ -646,9 +647,12 @@ type BaseQueryRow = {
   file: { path: string; name: string };
   props: Record<string, any>;
   computed?: Record<string, string | null>;
+  /** The title of its group in a grouped view; null for a note without a value. */
+  group?: string | null;
 };
 type QueryCandidateRow = {
   file: TFile;
+  group?: number;
   values?: Record<string, string | null>;
 };
 
@@ -674,8 +678,36 @@ type BaseQueryResponse = {
   rows: BaseQueryRow[];
   evaluate?: boolean;
   source?: "engine" | "fallback";
+  groups?: BaseQueryGroups;
   warnings?: string[];
 };
+/** The groups of a view, in the order of the screen. `total` counts them over every page. */
+type BaseQueryGroups = {
+  property: string;
+  order: string;
+  total: number;
+  /** `rows`: over every page; `before`: on earlier pages, when there are some; `position`: when the list is not complete. */
+  list: Array<{ key: string | null; rows: number; before?: number; position?: number }>;
+};
+/** Past it, an answer describes only the groups of its page. */
+const MAX_LISTED_GROUPS = 50;
+
+function describeGroups(keys: Array<string | null>, rows: QueryCandidateRow[], start: number, end: number): Pick<BaseQueryGroups, "total" | "list"> {
+  const counts = keys.map((key) => ({ key, rows: 0, before: 0, shown: false }));
+  rows.forEach(({ group }, index) => {
+    const count = counts[group!];
+    count.rows++;
+    if (index < start) count.before++;
+    else if (index < end) count.shown = true;
+  });
+  const filled = counts.filter((count) => count.rows > 0).map((count, index) => ({ ...count, position: index + 1 }));
+  const complete = filled.length <= MAX_LISTED_GROUPS;
+  return {
+    total: filled.length,
+    list: filled.filter(({ shown }) => complete || shown).map(({ key, rows: total, before, position }) => ({
+      key, rows: total, ...(before ? { before } : {}), ...(complete ? {} : { position }) })),
+  };
+}
 type BaseUpsertOperation = {
   file: string;
   set?: Record<string, any>;
@@ -1703,7 +1735,8 @@ export default class BasesBridgePlugin extends Plugin {
 
     const source = supportedFilterSnapshot ? "fallback" : "engine";
     let candidates: QueryCandidateRow[] = [];
-    const engineDeps = { app: this.app, parseYaml, stringifyYaml, obsidianVersion: apiVersion };
+    let groups: { order: string; list: Array<{ key: string | null; paths: string[] }> } | undefined;
+    const engineDeps = { app: this.app, parseYaml, stringifyYaml, obsidianVersion: apiVersion, BasesQueryResult };
     if (!supportedFilterSnapshot) {
       const engine = await selectBaseViewRowsWithEngine(engineDeps, {
         path: config.id,
@@ -1714,13 +1747,15 @@ export default class BasesBridgePlugin extends Plugin {
         sendJson(res, 503, atomicError("base_query_selection_unavailable"));
         return;
       }
+      groups = engine.groups;
+      const groupOf = new Map(groups?.list.flatMap(({ paths }, index) => paths.map((rowPath) => [rowPath, index] as const)));
       for (const rowPath of engine.paths) {
         const file = this.app.vault.getAbstractFileByPath(rowPath);
         if (!(file instanceof TFile)) {
           sendJson(res, 503, atomicError("base_query_row_disappeared"));
           return;
         }
-        candidates.push({ file });
+        candidates.push({ file, group: groupOf.get(rowPath) });
       }
     } else {
       // Bridge supported-filter snapshot: global and view filters only.
@@ -1766,6 +1801,8 @@ export default class BasesBridgePlugin extends Plugin {
         sortSpecs.push({ prop, dir });
       }
     }
+    if (groups && sortSpecs.length > 0) addWarnings(["These rows follow the requested sort, not the groups of the view."]);
+    else if (groups) candidates.sort((a, b) => a.group! - b.group!);
 
     // Value computation can fail after native selection has succeeded. Keep
     // the selection's provenance and report the unavailable columns separately.
@@ -1841,10 +1878,11 @@ export default class BasesBridgePlugin extends Plugin {
       schema.properties.filter((property) => !isFormula(property)).map(({ key }) => key),
       schema.properties.filter(isFormula).map(({ key }) => key));
     const rows: BaseQueryRow[] = pageRows
-      .map(({ file, values }) => ({
+      .map(({ file, values, group }) => ({
         file: { path: file.path, name: file.basename },
         props: this.buildRowProps(file, schema, viewColumns, evaluate ? values : undefined),
         computed: evaluate && values ? { ...values } : undefined,
+        ...(groups ? { group: groups.list[group!].key } : {}),
       }));
 
     const warnings = Array.from(warningsSet).sort((a, b) => a.localeCompare(b));
@@ -1859,6 +1897,11 @@ export default class BasesBridgePlugin extends Plugin {
       // Proof comes from the same bytes parsed into config.json and, for the
       // engine, handed to it: not a reread.
       baseSnapshot: config.snapshot,
+      ...(groups ? { groups: {
+        property: String((rawViews[viewIndex] as { groupBy: { property: unknown } }).groupBy.property),
+        order: groups.order,
+        ...describeGroups(groups.list.map(({ key }) => key), candidates, start, start + limit),
+      } } : {}),
       warnings,
     };
     res.json(response);

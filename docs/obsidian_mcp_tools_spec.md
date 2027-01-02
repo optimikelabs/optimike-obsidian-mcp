@@ -397,9 +397,18 @@ for counting, timestamp fallbacks and hash limits.
   A column already returned under another name is not repeated. The saved sort
   is followed when the view shows the sorted column; otherwise `warnings` says
   which sort was not applied, and whether the view limit then keeps other rows
-  than Obsidian. Rows come back as one
-  list: `warnings` says when the view is grouped, and names the
+  than Obsidian. `warnings` also names the
   columns Obsidian shows that are not returned, such as `file.tags`.
+  A grouped view comes back in the order of the screen (Bases Bridge 1.3.5):
+  each row has its `group`, the text of its title or `null` without a value,
+  and `groups` holds `property`, `order` (`ASC`, `DESC` or `manual`), `total` and
+  `list`, the groups in order as `{ key, rows, before? }`. `rows` counts the
+  whole answer, `before` the rows of that group on earlier pages. Past 50
+  groups, `list` holds only those of the page, each with its `position`.
+  The view limit applies before grouping, as on screen. A request `filter`
+  narrows the groups; a request `sort` orders all the rows and `warnings` says
+  that they leave the groups. An older Bridge and the headless modes return one
+  ungrouped list and say so in `warnings`.
 - The optional `bases_query.filter` is a JSON object. A property table such as
   `{"status":"open","priority":{"gte":2}}` requires all its conditions.
   Values can be scalars, non-empty scalar arrays (any match), or operator objects with

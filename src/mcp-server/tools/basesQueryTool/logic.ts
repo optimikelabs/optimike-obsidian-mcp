@@ -81,12 +81,12 @@ export type BasesQueryInput = z.infer<typeof BasesQueryDispatchSchema>;
 
 /** The Bridge does not say what it leaves out of a view: read from the same version of the Base. Never fails the query. */
 async function bridgeViewGaps(obsidianService: ObsidianRestApiService, params: BasesQueryInput,
-  { rows, baseSnapshot }: BaseQueryResponse, context: RequestContext): Promise<string[]> {
+  { rows, baseSnapshot, groups }: BaseQueryResponse, context: RequestContext): Promise<string[]> {
   try {
     const { yaml, json } = await obsidianService.getBaseConfig(params.base_id, context);
     if (baseSnapshot && baseSnapshot.sha256 !== createHash("sha256").update(yaml, "utf8").digest("hex")) return [VIEW_GAPS_UNKNOWN];
     const view = queriedView(json, params.view), columns = missingFileColumns(view, rows);
-    return [...baseViewGaps(view, rows, !!params.sort?.length), ...(columns ? [columns] : [])];
+    return [...baseViewGaps(view, rows, { ordered: !!params.sort?.length, grouped: groups !== undefined }), ...(columns ? [columns] : [])];
   } catch {
     return [VIEW_GAPS_UNKNOWN];
   }

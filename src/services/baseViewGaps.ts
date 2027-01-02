@@ -48,10 +48,13 @@ function hiddenSort({ sort, order, limit }: View, ordered: boolean): string | un
     limited ? `the view is limited to ${limit}, and these rows may not be the ones Obsidian shows.` : "the .base file names it, and `sort` takes it."}`;
 }
 
-/** `ordered`: the request gave its own sort, which replaces the order of the view but not the rows its limit keeps. */
-export function baseViewGaps(view: View | undefined, rows: Rows, ordered: boolean): string[] {
+/**
+ * `ordered`: the request gave its own sort, which replaces the order of the view but not the rows its limit keeps.
+ * `grouped`: the answer carries the groups.
+ */
+export function baseViewGaps(view: View | undefined, rows: Rows, { ordered, grouped }: { ordered: boolean; grouped: boolean }): string[] {
   if (!view || !rows.length) return [];
-  return [missingGroups(view, rows), hiddenSort(view, ordered)].filter((gap): gap is string => gap !== undefined);
+  return [grouped ? undefined : missingGroups(view, rows), hiddenSort(view, ordered)].filter((gap): gap is string => gap !== undefined);
 }
 
 export const VIEW_GAPS_UNKNOWN = "The settings of this view could not be read, so what Obsidian shows and these rows lack is not known.";

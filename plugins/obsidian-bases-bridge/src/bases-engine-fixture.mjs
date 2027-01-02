@@ -38,7 +38,55 @@ function matches(filter, row) {
   throw new Error("fixture does not support this filter shape");
 }
 
-/** Returns the handler; `calls` records every invocation. */
+/** A value as Obsidian holds it: text on demand, and an empty one for a property the note lacks. */
+class Value {
+  constructor(data) { this.data = data; }
+  toString() { return this.data === null ? "null" : String(this.data); }
+}
+const NULL = new Value(null);
+const asValue = (data) => data === undefined || data === null ? NULL : new Value(data);
+
+/** The public class whose `data` and `groupedData` Obsidian's own views show. */
+export class BasesQueryResult {
+  constructor(app, config, allProperties, entries) {
+    Object.assign(this, { app, config, allProperties });
+    this.applySort(entries);
+    this.applyLimit(entries);
+    this.data = entries;
+  }
+  /** Like Obsidian, a sort on a property missing from `allProperties` is skipped. */
+  applySort(entries) {
+    const sort = this.config.sort.filter(({ property }) => this.allProperties.includes(property));
+    entries.sort((a, b) => {
+      for (const { property, direction } of sort) {
+        const [x, y] = [a.getValue(property), b.getValue(property)];
+        if (x === y) continue;
+        if (x === NULL) return 1;
+        if (y === NULL) return -1;
+        const order = typeof x.data === "number" ? x.data - y.data : x.toString().localeCompare(y.toString());
+        if (order) return direction === "ASC" ? order : -order;
+      }
+      return 0;
+    });
+  }
+  applyLimit(entries) { if (this.config.limit > 0) entries.splice(this.config.limit); }
+  get groupedData() {
+    const { groupBy } = this.config, groups = [];
+    for (const entry of this.data) {
+      const key = entry.getValue(groupBy.property);
+      let group = groups.find((item) => item.key.data === key.data);
+      if (!group) groups.push(group = { key, entries: [], hasKey: () => key !== NULL });
+      group.entries.push(entry);
+    }
+    const way = groupBy.direction === "DESC" ? -1 : 1;
+    return groups.sort((a, b) => a.hasKey() && b.hasKey() ? a.key.toString().localeCompare(b.key.toString()) * way : a.hasKey() ? -1 : 1);
+  }
+}
+
+const propertyId = (name) => /^(?:file|note|formula)\./u.test(name) ? name : `note.${name}`;
+const withId = (item) => ({ ...item, property: propertyId(item.property) });
+
+/** Returns the handler; `calls` records every invocation. `values` of a row: what the engine holds, by property. */
 export function fakeBaseQueryHandler(vault, { rows, table = {}, handlerError, rejectBase, calls = [] }) {
   return async ({ path, view, format }) => {
     calls.push({ path, view, format });
@@ -50,16 +98,18 @@ export function fakeBaseQueryHandler(vault, { rows, table = {}, handlerError, re
     const rejection = rejectBase?.(base);
     if (rejection) throw rejection;
     const config = base.views.find((candidate) => candidate.name === view);
-    let selected = rows.filter((row) => matches(base.filters, row) && matches(config.filters, row));
-    if (config.limit) selected = selected.slice(0, config.limit);
+    const entries = rows.filter((row) => matches(base.filters, row) && matches(config.filters, row)).map((row) => ({
+      row,
+      file: { path: row.path },
+      getPropertyKeys: () => Object.keys(row.values ?? {}).filter((name) => name.startsWith("note.")).map((name) => name.slice("note.".length)),
+      getValue: (id) => id.startsWith("formula.") ? asValue(evaluateExpression(base.formulas[id.slice("formula.".length)], row, table)) : asValue(row.values?.[id]),
+    }));
+    const order = config.order.map(propertyId);
+    const result = new BasesQueryResult({}, { ...config, sort: (config.sort ?? []).map(withId), groupBy: config.groupBy && withId(config.groupBy) }, order, entries);
     return JSON.stringify(
-      selected.map((row) => {
-        const out = { path: row.path };
-        for (const propertyId of config.order) {
-          const display = base.properties?.[propertyId]?.displayName ?? propertyId;
-          const value = evaluateExpression(base.formulas[propertyId.slice("formula.".length)], row, table);
-          out[display] = value === "" ? null : value;
-        }
+      result.data.map((entry) => {
+        const out = { path: entry.file.path };
+        for (const id of order) out[base.properties?.[id]?.displayName ?? id] = entry.getValue(id).data || null;
         return out;
       }),
     );

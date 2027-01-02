@@ -79,6 +79,9 @@ const LEAKING_BASES = [
     "1 //\n+file.backlinks/2/", '/[/\n]/.matches("a") || file.backlinks.length > 0'].map((f) => ({ formulas: { f } })),
   ...["name", "displayName"].map((name) => ({ formulas: { [name]: "file.backlinks" } })),
   { filters: { and: ["file.backlinks.length > 0"] } }, { summaries: { f: "file.backlinks" } }, { views: [null, { type: "table", name: "Table", limit: 2 }] },
+  // What a view shows beside its rows: the title of a group, a column of links, the note a hidden sort puts first.
+  ...[...["file.backlinks", "file.links", "krypte"].map((property) => ({ order: ["file.name"], groupBy: { property, direction: "ASC" } })), { order: ["file.name", "file.backlinks", "file.links", "file.tags"] },
+    { order: ["file.name"], sort: [{ property: "file.backlinks", direction: "DESC" }], limit: 1 }].map((view) => ({ views: [{ type: "table", name: "Table", ...view }] })),
 ].map((base) => ({ views: [{ type: "table", name: "Table" }], ...base }));
 /** The two routes on which Obsidian, or its bridge, runs the filters, formulas and sorts of a Base. */
 const assertNoBaseComputed = (obsidian) =>

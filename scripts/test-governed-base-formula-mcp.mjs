@@ -83,7 +83,7 @@ async function body(req) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 }
 
-let configAnswer = "same";
+let configAnswer = "same", bridgeAdds = {};
 const viewRow = (name, props) => ({ file: { path: `Notes/${name}.md`, name }, props });
 const viewsBase = [
   { type: "table", name: "Plain", order: ["file.name", "note.status"] },
@@ -225,13 +225,14 @@ const server = http.createServer((req, res) => {
         bases: [fixturePath, "Canary/Missing.base"].map((path) => ({ id: path, name: path, path })),
       });
     }
-    // Shaped like Bases Bridge 1.3.5 on the same Base in Obsidian 1.16.2: `undefined` columns are absent, nothing says so.
+    // Shaped like an older Bases Bridge on the same Base in Obsidian 1.16.2: `undefined` columns are absent, nothing says so.
     const viewsRoute = `/bases/${encodeURIComponent("Canary/Views.base")}`;
     if (req.method === "POST" && url.pathname === `${viewsRoute}/query`) {
       const { view } = await body(req);
       return json(res, 200, {
         source: "engine", total: 2, page: 1, warnings: [], rows: viewRows[view],
         baseSnapshot: { contractVersion: 1, path: "Canary/Views.base", sha256: sha256(viewsYaml), bindingFingerprint: "a".repeat(64) },
+        ...bridgeAdds,
       });
     }
     if (req.method === "GET" && url.pathname === `${viewsRoute}/config` && configAnswer !== "none") {
@@ -367,6 +368,10 @@ try {
   const sort = [{ prop: "note.status", dir: "desc" }];
   assert.deepEqual(await warningsOf("Sort hidden", { sort }), [], "the request gives its own order");
   assert.deepEqual(await warningsOf("Sort hidden, limit", { sort }), viewWarnings["Sort hidden, limit"], "which does not change the rows a limit keeps");
+  // A Bridge that gives the groups is not said to leave them out.
+  bridgeAdds = { groups: { property: "note.status", order: "ASC", total: 2, list: [{ key: "open", rows: 1 }, { key: null, rows: 1 }] } };
+  for (const view of ["Group shown", "Group hidden"]) assert.deepEqual(await warningsOf(view), [], view);
+  bridgeAdds = {};
   for (configAnswer of ["none", "edited"]) {
     assert.deepEqual(await warningsOf("Plain"), ["The settings of this view could not be read, so what Obsidian shows and these rows lack is not known."]);
   }
