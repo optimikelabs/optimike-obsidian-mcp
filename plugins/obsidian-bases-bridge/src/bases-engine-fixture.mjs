@@ -89,6 +89,9 @@ export class BasesQueryResult {
   }
 }
 
+class BasesEntry {}
+BasesEntry.FILE_PROPERTIES = ["file.name", "file.path", "file.size", "file.links"];
+
 const propertyId = (name) => /^(?:file|note|formula)\./u.test(name) ? name : `note.${name}`;
 const withId = (item) => ({ ...item, property: propertyId(item.property) });
 
@@ -104,14 +107,13 @@ export function fakeBaseQueryHandler(vault, { rows, table = {}, handlerError, re
     const rejection = rejectBase?.(base);
     if (rejection) throw rejection;
     const config = base.views.find((candidate) => candidate.name === view);
-    const entries = rows.filter((row) => matches(base.filters, row) && matches(config.filters, row)).map((row) => ({
-      row,
+    const entries = rows.filter((row) => matches(base.filters, row) && matches(config.filters, row)).map((row) => Object.assign(new BasesEntry(), {
       file: { path: row.path },
       getPropertyKeys: () => Object.keys(row.values ?? {}).filter((name) => name.startsWith("note.")).map((name) => name.slice("note.".length)),
       getValue: (id) => id.startsWith("formula.") ? asValue(evaluateExpression(base.formulas[id.slice("formula.".length)], row, table)) : asValue(row.values?.[id]),
     }));
     const order = config.order.map(propertyId);
-    const result = new BasesQueryResult({}, { ...config, sort: (config.sort ?? []).map(withId), groupBy: config.groupBy && withId(config.groupBy) }, order, entries);
+    const result = new BasesQueryResult({}, { ...config, sort: (config.sort ?? []).map(withId), getSort() { return this.sort; }, groupBy: config.groupBy && withId(config.groupBy) }, order, entries);
     return JSON.stringify(
       result.data.map((entry) => {
         const out = { path: entry.file.path };

@@ -529,6 +529,8 @@ export interface BaseQueryResponse extends Partial<UpstreamSyncEvidence> {
     total: number;
     list: Array<{ key: string | null; rows: number; before?: number; position?: number }>;
   };
+  /** From the Bridge to this server only: the rows follow a sort on a property the view does not show. */
+  viewSort?: "applied";
   evaluate?: boolean;
   source?: "engine" | "fallback" | "local-fallback" | "filesystem-selection" | "filesystem-declared";
   freshness?: "local-disk";

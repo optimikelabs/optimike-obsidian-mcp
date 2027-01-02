@@ -228,8 +228,8 @@ export function buildProbeCandidate(
     }
   }
   if (baseView && Array.isArray(baseView.sort)) {
-    // Desktop applies a stored sort only when its property is in the view's
-    // order. Keep exactly those columns alongside the canaries. Give them
+    // The handler applies a stored sort only when its property is in the view's
+    // order; `followHiddenSort` covers the others. Keep exactly those columns alongside the canaries. Give them
     // private JSON labels so a column label cannot replace "path" or a canary.
     const normalizeColumn = (property) => property === "file" ? "file.file" :
       /^(?:file|note|formula)\./u.test(property) ? property : "note." + property;
@@ -488,13 +488,16 @@ async function canaryOnlyHolds(engine, path, stringifyYaml) {
  * are on that object. Every other view goes through untouched, and the class is restored even when `call` throws.
  * Without the class, or the step where it sorts its rows, the answer comes alone.
  */
-async function withViewResult(Result, viewName, call) {
+async function withViewResult(Result, viewName, beforeSort, call) {
   const prototype = Result?.prototype;
   const applySort = prototype?.applySort;
   if (typeof applySort !== "function") return { rows: await call() };
   let result;
   const observer = function (...args) {
-    if (this.config?.name === viewName) result ??= this;
+    if (this.config?.name === viewName && !result) {
+      result = this;
+      beforeSort(this, args[0]);
+    }
     return applySort.apply(this, args);
   };
   prototype.applySort = observer;
@@ -508,6 +511,28 @@ async function withViewResult(Result, viewName, call) {
   const same = Array.isArray(result?.data) && result.data.length === rows.length &&
     rows.every((row, index) => row.path === result.data[index]?.file?.path);
   return { rows, result: same ? result : undefined };
+}
+
+/**
+ * The handler sorts only by the columns of a view; its screen also sorts by a property no column shows. Adds to what
+ * this view may sort by the properties its screen knows: the file ones, the formulas, and those a note of the view
+ * has, under the name Obsidian keeps for them. Any other is skipped on screen too.
+ * Returns true when the view has such a sort and it is now followed, false when Obsidian does not allow it.
+ */
+function followHiddenSort(app, result, entries, formulas) {
+  const hidden = result.config.getSort().map(({ property }) => property).filter((property) => !result.allProperties.includes(property));
+  if (hidden.length === 0) return undefined;
+  const fileProperties = entries[0]?.constructor.FILE_PROPERTIES ?? [];
+  if (entries.length > 0 && fileProperties.length === 0) return false;
+  const known = (property) => {
+    const dot = property.indexOf("."), name = property.slice(dot + 1);
+    if (property.startsWith("file.")) return fileProperties.includes(property);
+    if (property.startsWith("formula.")) return formulas.includes(name);
+    return app.metadataTypeManager.getPropertyInfo(name).name === name &&
+      entries.some((entry) => entry.getPropertyKeys().some((key) => key.toLowerCase() === name.toLowerCase()));
+  };
+  result.allProperties = [...result.allProperties, ...hidden.filter(known)];
+  return true;
 }
 
 /** The groups of a view as its screen shows them, each with its rows in order; undefined when Obsidian does not give them. */
@@ -577,9 +602,11 @@ function prepareQuery(deps, path, text) {
  * selected. `viewIndex` is the index of the view in `views`; a negative or
  * missing index means no view (global filters only, no limit).
  *
- * Returns { available: true, formulas: string[], paths: string[], cell, groups? } or
+ * Returns { available: true, formulas: string[], paths: string[], cell, groups?, hiddenSort? } or
  * { available: false, reason }. `groups` is there when the view has groups and
  * Obsidian gives them: { order, list: [{ key: string | null, paths }] }.
+ * `hiddenSort: true` says that the view sorts by a property it does not show,
+ * and that the rows follow it.
  * `cell(index, column)` reads a `file.*` column of one row, and only then makes
  * Obsidian compute it: `file.backlinks` reads the links of the whole vault.
  */
@@ -591,7 +618,15 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
       const baseView =
         Number.isInteger(viewIndex) && viewIndex >= 0 ? (views[viewIndex] ?? null) : null;
       const probe = buildProbeCandidate(doc, [], { parseProbes: false, baseView });
-      const { rows, result } = await withViewResult(deps.BasesQueryResult, probe.viewName, () =>
+      let hiddenSort;
+      const beforeSort = (view, entries) => {
+        try {
+          hiddenSort = followHiddenSort(deps.app, view, entries, names);
+        } catch {
+          hiddenSort = false;
+        }
+      };
+      const { rows, result } = await withViewResult(deps.BasesQueryResult, probe.viewName, beforeSort, () =>
         runVerifiedProbe(engine, path, deps.stringifyYaml, probe));
       return {
         available: true,
@@ -599,6 +634,7 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
         paths: rows.map((row) => String(row.path ?? "")),
         cell: (index, column) => (result ? cellText(result.data[index], column) : undefined),
         groups: screenGroups(result, baseView?.type),
+        hiddenSort: result ? hiddenSort : undefined,
       };
     } catch (error) {
       return engineFailure(error);

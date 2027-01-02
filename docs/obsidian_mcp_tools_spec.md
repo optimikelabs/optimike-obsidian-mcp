@@ -395,9 +395,9 @@ for counting, timestamp fallbacks and hash limits.
   `props` holds the configured `properties`, then the note and file columns of
   the requested view under the names written in the Base (Bases Bridge 1.3.5).
   A column already returned under another name is not repeated. The saved sort
-  is followed when the view shows the sorted column; otherwise `warnings` says
-  which sort was not applied, and whether the view limit then keeps other rows
-  than Obsidian. The name, path,
+  is followed, also by a property the view does not show (Bases Bridge 1.3.5).
+  With an older Bridge or a headless mode, `warnings` says that such a sort is
+  not applied, and whether the view limit then keeps other rows than Obsidian. The name, path,
   folder, extension, size and dates of a file keep their form; every other
   `file.*` column, such as `file.tags`, `file.links` or `file.backlinks`, holds
   Obsidian's own text, a list as an array of texts (Bases Bridge 1.3.5). It is

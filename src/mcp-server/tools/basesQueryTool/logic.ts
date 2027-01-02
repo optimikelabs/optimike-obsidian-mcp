@@ -81,12 +81,12 @@ export type BasesQueryInput = z.infer<typeof BasesQueryDispatchSchema>;
 
 /** The Bridge does not say what it leaves out of a view: read from the same version of the Base. Never fails the query. */
 async function bridgeViewGaps(obsidianService: ObsidianRestApiService, params: BasesQueryInput,
-  { rows, baseSnapshot, groups }: BaseQueryResponse, context: RequestContext): Promise<string[]> {
+  { rows, baseSnapshot, groups, viewSort }: BaseQueryResponse, context: RequestContext): Promise<string[]> {
   try {
     const { yaml, json } = await obsidianService.getBaseConfig(params.base_id, context);
     if (baseSnapshot && baseSnapshot.sha256 !== createHash("sha256").update(yaml, "utf8").digest("hex")) return [VIEW_GAPS_UNKNOWN];
     const view = queriedView(json, params.view), columns = missingFileColumns(view, rows);
-    return [...baseViewGaps(view, rows, { ordered: !!params.sort?.length, grouped: groups !== undefined }), ...(columns ? [columns] : [])];
+    return [...baseViewGaps(view, rows, { ordered: !!params.sort?.length, grouped: groups !== undefined, sorted: viewSort === "applied" }), ...(columns ? [columns] : [])];
   } catch {
     return [VIEW_GAPS_UNKNOWN];
   }
@@ -121,13 +121,13 @@ export async function processBasesQuery(
   const filter = compileBaseQueryFilter(params.filter, true);
   if (obsidianService) {
     logger.debug("Querying base via REST bridge", context);
-    const { filterVersion, ...result } = await obsidianService.queryBase(params.base_id, payload, context);
+    const { filterVersion, viewSort, ...result } = await obsidianService.queryBase(params.base_id, payload, context);
     if (filter.usesPropertyTable && filterVersion !== BASE_QUERY_FILTER_VERSION) {
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Base query filter protocol unavailable.", {
         reasonCode: "base_query_filter_bridge_upgrade_required",
       });
     }
-    const gaps = result.rows.length ? await bridgeViewGaps(obsidianService, params, result, context) : [];
+    const gaps = result.rows.length ? await bridgeViewGaps(obsidianService, params, { ...result, viewSort }, context) : [];
     return gaps.length ? { ...result, warnings: [...(result.warnings ?? []), ...gaps] } : result;
   }
   // Without Obsidian, only the disk selector answers. The shared cache never

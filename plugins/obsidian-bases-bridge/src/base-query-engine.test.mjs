@@ -128,6 +128,8 @@ async function queryRoute({
         },
       }),
     },
+    // Obsidian knows a property under one name, whatever the case a note uses.
+    metadataTypeManager: { getPropertyInfo: (name) => ({ name: name.toLowerCase() }) },
     cli: { handlers: new Map(engine ? [["base:query", { handler }]] : []) },
     vault,
   };
@@ -236,6 +238,30 @@ test("the file columns a view shows carry Obsidian's values, computed for the ro
   assert.deepEqual(plain((await (await queryRoute({ ...options, baseText: configured }))({ page: 1 })).payload.rows[1].props), { "file.tags": [] }, "a configured column too, when the view shows it");
   const without = (await (await queryRoute({ ...options, exported: {} }))({})).payload;
   assert.deepEqual(plain(without.rows[1].props), { "file.name": "b", "file.size": 1 }, "left out, so that the server says it");
+});
+
+test("a view sorted by a property it does not show keeps the order and the rows of the screen", async () => {
+  const ask = async (view, { exported, ...request } = {}) => (await (await queryRoute({ ...STATES, exported,
+    table: { "rank * -1": (row) => -row.values["note.rank"] },
+    baseText: JSON.stringify({ formulas: { back: "rank * -1" }, views: [{ type: "table", name: "V", order: ["file.name"], ...view }] }) }))(request)).payload;
+  const names = ({ rows }) => rows.map(({ file }) => file.name).join("");
+  const by = (property, direction) => ({ sort: [{ property, direction }] });
+  const sorted = await ask(by("note.rank", "DESC"));
+  assert.deepEqual([names(sorted), sorted.viewSort], ["fedcba", "applied"]);
+  assert.ok(!("rank" in sorted.rows[0].props) && !("note.rank" in sorted.rows[0].props), "it stays a column the view does not show");
+  assert.equal(names(await ask({ ...by("rank", "DESC"), limit: 2 })), "fe", "the limit keeps the rows of the screen");
+  assert.equal(names(await ask(by("formula.back", "ASC"))), "fedcba");
+  assert.equal(names(await ask({ sort: [{ property: "state", direction: "ASC" }, { property: "rank", direction: "DESC" }] })), "dbcafe");
+  const both = await ask({ ...by("rank", "DESC"), groupBy: { property: "state", direction: "ASC" }, limit: 4 });
+  assert.equal(shape(both), "d:closed c:open f:paused e:null");
+  // A name the screen does not know is skipped there too: nothing is missing.
+  for (const property of ["never", "Rank", "file.properties", "formula.gone"]) {
+    const skipped = await ask(by(property, "DESC"));
+    assert.deepEqual([names(skipped), skipped.viewSort], ["abcdef", "applied"], property);
+  }
+  assert.ok(!("viewSort" in await ask(by("file.name", "DESC"))), "a sort on a shown column was already applied");
+  assert.deepEqual([names(await ask(by("note.rank", "DESC"), { exported: {} })), (await ask(by("note.rank", "DESC"), { exported: {} })).viewSort], ["abcdef", undefined]);
+  assert.equal(BasesQueryResult.prototype.applySort.name, "applySort", "the class of Obsidian is given back");
 });
 
 test("nothing changes for a view without groups, nor when Obsidian does not give its groups", async () => {

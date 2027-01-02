@@ -184,7 +184,9 @@ la requête, puis la pagination. `baseSnapshot` décrit les octets exacts de la
 Base fournis au moteur.
 
 Le Bridge 1.3.3 applique le tri enregistré dans la vue avant sa limite, quand
-la colonne triée est affichée dans la vue. Le Bridge 1.3.2 ignorait ce tri sans
+la colonne triée est affichée dans la vue. Le Bridge 1.3.5 suit aussi un tri sur
+une propriété que la vue n’affiche pas, comme l’écran ; il ajoute alors
+`viewSort: "applied"` pour le serveur MCP. Le Bridge 1.3.2 ignorait ce tri sans
 avertissement : une vue limitée pouvait renvoyer d’autres lignes.
 
 Le Bridge 1.3.5 rend une vue groupée dans l’ordre de l’écran. Chaque ligne porte

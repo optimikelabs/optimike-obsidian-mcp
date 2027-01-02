@@ -371,6 +371,10 @@ try {
   // A Bridge that gives the groups is not said to leave them out.
   bridgeAdds = { groups: { property: "note.status", order: "ASC", total: 2, list: [{ key: "open", rows: 1 }, { key: null, rows: 1 }] } };
   for (const view of ["Group shown", "Group hidden"]) assert.deepEqual(await warningsOf(view), [], view);
+  // Nor one that says it applied the sort; what it says for this server goes no further.
+  bridgeAdds = { viewSort: "applied" };
+  for (const view of ["Sort hidden", "Sort hidden, limit"]) assert.deepEqual(await warningsOf(view), [], view);
+  assert.doesNotMatch(JSON.stringify(await client.callTool({ name: "bases_query", arguments: { base_id: "Canary/Views.base", view: "Sort hidden" } })), /viewSort/u);
   bridgeAdds = {};
   for (configAnswer of ["none", "edited"]) {
     assert.deepEqual(await warningsOf("Plain"), ["The settings of this view could not be read, so what Obsidian shows and these rows lack is not known."]);

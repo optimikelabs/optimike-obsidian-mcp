@@ -50,11 +50,11 @@ function hiddenSort({ sort, order, limit }: View, ordered: boolean): string | un
 
 /**
  * `ordered`: the request gave its own sort, which replaces the order of the view but not the rows its limit keeps.
- * `grouped`: the answer carries the groups.
+ * `grouped`: the answer carries the groups. `sorted`: the Bridge followed the sort on a hidden property.
  */
-export function baseViewGaps(view: View | undefined, rows: Rows, { ordered, grouped }: { ordered: boolean; grouped: boolean }): string[] {
+export function baseViewGaps(view: View | undefined, rows: Rows, { ordered, grouped, sorted }: { ordered: boolean; grouped: boolean; sorted: boolean }): string[] {
   if (!view || !rows.length) return [];
-  return [grouped ? undefined : missingGroups(view, rows), hiddenSort(view, ordered)].filter((gap): gap is string => gap !== undefined);
+  return [grouped ? undefined : missingGroups(view, rows), sorted ? undefined : hiddenSort(view, ordered)].filter((gap): gap is string => gap !== undefined);
 }
 
 export const VIEW_GAPS_UNKNOWN = "The settings of this view could not be read, so what Obsidian shows and these rows lack is not known.";

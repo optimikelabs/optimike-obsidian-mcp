@@ -681,6 +681,8 @@ type BaseQueryResponse = {
   evaluate?: boolean;
   source?: "engine" | "fallback";
   groups?: BaseQueryGroups;
+  /** For the MCP server: the view sorts by a property it does not show, and these rows follow it. */
+  viewSort?: "applied";
   warnings?: string[];
 };
 /** The groups of a view, in the order of the screen. `total` counts them over every page. */
@@ -1738,6 +1740,7 @@ export default class BasesBridgePlugin extends Plugin {
 
     const source = supportedFilterSnapshot ? "fallback" : "engine";
     let candidates: QueryCandidateRow[] = [];
+    let hiddenSort: boolean | undefined;
     let groups: { order: string; list: Array<{ key: string | null; paths: string[] }> } | undefined;
     const engineDeps = { app: this.app, parseYaml, stringifyYaml, obsidianVersion: apiVersion, BasesQueryResult };
     if (!supportedFilterSnapshot) {
@@ -1751,6 +1754,7 @@ export default class BasesBridgePlugin extends Plugin {
         return;
       }
       groups = engine.groups;
+      hiddenSort = engine.hiddenSort;
       const shown: unknown = (rawViews[viewIndex] as { order?: unknown } | undefined)?.order;
       const shows = (column: string) => Array.isArray(shown) && shown.includes(column);
       const groupOf = new Map(groups?.list.flatMap(({ paths }, index) => paths.map((rowPath) => [rowPath, index] as const)));
@@ -1907,6 +1911,7 @@ export default class BasesBridgePlugin extends Plugin {
         order: groups.order,
         ...describeGroups(groups.list.map(({ key }) => key), candidates, start, start + limit),
       } } : {}),
+      ...(hiddenSort ? { viewSort: "applied" } : {}),
       warnings,
     };
     res.json(response);
