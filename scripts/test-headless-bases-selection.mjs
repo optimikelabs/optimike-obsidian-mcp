@@ -650,7 +650,7 @@ test("without Obsidian, the other files a view shows are announced, never those 
   const warnings = async view => (await new HeadlessBaseSelectionService(root).queryBase("Views.base", { view, evaluate: false })).warnings;
   const [said] = otherFiles(2);
   assert.deepEqual(await warnings("All"), [said]);
-  assert.deepEqual(await warnings("Short"), [`${said} They can take places in the view limit of 1, so these rows may not be the ones on screen.`]);
+  assert.deepEqual(await warnings("Short"), ["Obsidian can also show files that are not notes in this view (Canvas, images, Bases or others). They are not returned or counted here. They can take places in the view limit of 1, so these rows may not be the ones on screen."]);
   assert.deepEqual(await warnings("Notes"), []);
   assert.deepEqual(await warnings("Open"), []);
 });
