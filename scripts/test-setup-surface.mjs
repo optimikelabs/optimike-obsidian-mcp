@@ -111,8 +111,11 @@ for (const during of [true, false]) test(`a request sent ${during ? "while the i
   t.diagnostic(JSON.stringify(answers.slice(-4)));
   const told = answers.filter(({ said }) => said !== "answered");
   assert.ok(told.length >= (during ? 2 : 1) && answers.at(-1).said !== "answered", "no answer from a removed server");
-  for (const { said, ms } of told) {
-    assert.match(said, /was uninstalled from this computer.*not run.*restart this AI application/u);
+  // A request that reaches the server while it is stopping is refused by the server itself: it was not run either, and the next one says why.
+  const stopping = (answer) => during && answer !== told.at(-1) && answer.said === "MCP error -32015: The service is temporarily unavailable. Retry later.";
+  for (const answer of told) {
+    const { said, ms } = answer;
+    if (!stopping(answer)) assert.match(said, /was uninstalled from this computer.*not run.*restart this AI application/u);
     assert.ok(ms < 5_000, `${ms} ms`);
   }
   assert.equal(await fetch(`http://127.0.0.1:${backendPort}/healthz`).then(() => "a server is back", () => "nothing"), "nothing");
