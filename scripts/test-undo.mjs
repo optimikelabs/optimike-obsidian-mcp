@@ -1152,6 +1152,60 @@ sections["cut-rename"] = async () => {
   assert.deepEqual(t.vault.bytes(), start);
   await t.end();
 };
+// The answer of a write is lost, and someone touches the note before the next call: what they did stays, it is said, and the undo goes on.
+sections["touched-after-cut"] = async () => {
+  const t = await setup("touched-after-cut"), touches = {
+    "written in": (note) => t.vault.notes.set(note, `${t.vault.notes.get(note)}phrase\n`), rewritten: (note) => t.vault.notes.set(note, "tout autre chose\n"),
+    renamed: (note) => { t.vault.notes.set("Ailleurs.md", t.vault.notes.get(note)); t.vault.notes.delete(note); }, deleted: (note) => t.vault.notes.delete(note) };
+  /** The nth write of this route reaches Obsidian, its answer does not come back. `closes`: Obsidian was restarted too. */
+  const lose = (route, nth, closes, act) => { let seen = 0; t.vault.after = (at) => { if (at !== route || ++seen !== nth) return undefined; t.vault.after = undefined; if (closes) t.vault.restart(); act(); return "drop"; }; };
+  const finish = async (plan) => { const first = await t.apply(plan); return first.state === "done" ? first : t.apply(plan); };
+  const header = (i) => `---\n# gardé\nlié:   "[[Hub]]"\n---\n${i}\n`;
+  for (const closes of [false, true]) for (const [label, touch] of Object.entries(touches)) {
+    // One note among those whose text comes back after a move.
+    t.reset({ "Hub.md": "hub\n", ...Object.fromEntries([...Array(6).keys()].map((i) => [`N${i}.md`, header(i)])) }, ["D"]);
+    const before = t.vault.bytes(), plan = await t.plan((await t.server.write("obsidian_note_move", MOVED)).planRef);
+    lose("/notes/cas", 3, closes, () => touch("N2.md"));
+    const left = () => Object.fromEntries(["N2.md", "Ailleurs.md"].map((note) => [note, t.vault.notes.get(note)]));
+    const view = await finish(plan), now = left();
+    assert.deepEqual([view.state, view.changedSince, view.linksRepairedOnly], ["done", ["N2.md"], []], `${label} ${closes}: ${JSON.stringify(view)}`);
+    assert.match(view.guidance, /changed, renamed or deleted by someone/u);
+    assert.deepEqual(now, label === "written in" ? { "N2.md": `${header(2)}phrase\n`, "Ailleurs.md": undefined } : label === "rewritten" ? { "N2.md": "tout autre chose\n", "Ailleurs.md": undefined }
+      : label === "renamed" ? { "N2.md": undefined, "Ailleurs.md": header(2) } : { "N2.md": undefined, "Ailleurs.md": undefined });
+    for (const note of Object.keys(before)) if (note !== "N2.md") assert.equal(t.vault.notes.get(note), before[note], `${label}: ${note}`);
+    // The only step of the undo of an edit.
+    t.reset({ "A.md": "ancien\n" });
+    const edit = await t.plan((await t.server.write("obsidian_text_patch", { path: "A.md", ...patch("ancien", "nouveau") })).planRef);
+    lose("/notes/cas", 1, closes, () => touch("A.md"));
+    const one = await finish(edit);
+    assert.deepEqual([one.state, one.changedSince, one.exactNotes], ["done", ["A.md"], 0], `${label} ${closes}: ${JSON.stringify(one)}`);
+  }
+  // The note that moves is not where the undo left it: a plain refusal, and the way on. Put back, it goes on.
+  for (const closes of [false, true]) {
+    t.reset({ "Hub.md": "hub\n", ...citing(4) }, ["D"]);
+    const before = t.vault.bytes(), plan = await t.plan((await t.server.write("obsidian_note_move", MOVED)).planRef);
+    cutRename(t.vault, ["N3.md"], ["N1.md"], () => touches.renamed("Hub.md"));
+    await t.apply(plan);
+    const view = await t.apply(plan);
+    assert.deepEqual([view.steps[0].reasonCode, view.nextAction], ["undo_note_missing", "ask_person"], JSON.stringify(view));
+    assert.match(view.guidance, /is not where this undo expects it/u);
+    t.vault.notes.set(closes ? "Hub.md" : "D/Autre.md", t.vault.notes.get("Ailleurs.md")); t.vault.notes.delete("Ailleurs.md");
+    assert.equal((await finish(plan)).state, "done");
+    assert.deepEqual(t.vault.bytes(), before);
+  }
+  // A note given back, then written in; then the same, renamed.
+  for (const closes of [false, true]) for (const label of ["written in", "renamed"]) {
+    t.reset({ "A.md": "texte\n" });
+    const plan = await t.plan((await t.server.write("obsidian_note_delete", { path: "A.md", acknowledgeBacklinks: true })).planRef);
+    lose("/note-create/apply", 1, closes, () => touches[label]("A.md"));
+    await t.apply(plan);
+    const view = await t.apply(plan);
+    if (label === "written in") { assert.deepEqual([view.state, view.changedSince, t.vault.notes.get("A.md")], ["done", ["A.md"], "texte\nphrase\n"], `${closes}: ${JSON.stringify(view)}`); continue; }
+    assert.equal(t.vault.notes.get("Ailleurs.md"), "texte\n");
+    if (view.state !== "done") { assert.deepEqual([view.steps[0].reasonCode, view.nextAction], ["undo_note_missing", "ask_person"], JSON.stringify(view)); assert.equal((await t.apply(plan)).state, "done"); }
+  }
+  await t.end();
+};
 // An empty note gets its text back, and it is said before and after. One the AI emptied itself stays empty.
 sections["empty-note"] = async () => {
   const t = await setup("empty-note");
@@ -1613,7 +1667,8 @@ sections.review = async () => {
   t.vault.notes.delete("Neuve.md");
   for (let turn = 0; turn < 3; turn++) {
     view = await t.apply(plan);
-    assert.deepEqual([view.state, view.steps[0].state, view.steps[0].reasonCode], ["uncertain", "uncertain", "undo_step_uncertain"], JSON.stringify(view));
+    assert.deepEqual([view.state, view.steps[0].state, view.steps[0].reasonCode, view.nextAction], ["stopped", "refused", "undo_note_missing", "ask_person"], JSON.stringify(view));
+    assert.match(view.guidance, /look in the trash and ask the person/u);
   }
   assert.deepEqual([t.vault.bytes(), t.vault.trash.length], [{ "Gardée.md": "neuve\n" }, 0]);
 

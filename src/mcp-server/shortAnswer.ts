@@ -4,7 +4,7 @@ const WHOLE = 50;
 const WHOLE_MOVE = 17;
 const SHOWN = 10;
 /** Notes that are not as the person expects: always all of them. */
-const NEVER_CUT: ReadonlySet<string> = new Set(["linksRepairedOnly", "sameNamePaths", "emptyNotesFilled", "linksNotRepaired"]);
+const NEVER_CUT: ReadonlySet<string> = new Set(["linksRepairedOnly", "sameNamePaths", "emptyNotesFilled", "linksNotRepaired", "changedSince"]);
 
 type Answer = Record<string, unknown>;
 type Step = { action?: unknown; state?: unknown; reasonCode?: unknown };

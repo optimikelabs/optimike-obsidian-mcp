@@ -39,8 +39,11 @@ export interface UndoEngine {
   operationStatus(planRef: string): Promise<UndoReceipt>;
   /** Folders a move created for its destination. */
   createdFolders(planRef: string): Promise<string[]>;
-  /** Asked when the vault does not show the effect: true once the Bridge guarantees that no attempt can still produce it. */
-  proveAbsent(planRef: string): Promise<boolean>;
+  /**
+   * Asked when the vault does not show the effect. Any answer means that the Bridge guarantees that no attempt can still
+   * produce one: `none`, there was none; `unknown`, Obsidian was restarted since; `ended`, a request did arrive, and is over.
+   */
+  effectOver(planRef: string): Promise<"none" | "unknown" | "ended" | undefined>;
   /** Read-only checks of Obsidian itself. Throw its refusal. */
   /** `paths`: the note and every file whose links Obsidian would look at or rewrite. `free` stands for `to` while a note of the group holds it. */
   checkMove(from: string, free: string, to: string, names: NamesTaken): Promise<{ paths: string[]; others: string[] }>;

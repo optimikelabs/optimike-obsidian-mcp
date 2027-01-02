@@ -125,12 +125,15 @@ export type RunView = {
   emptyNotesFilled?: string[];
   /** Notes with a link that a cut move left behind, and that could not be written again: it leads nowhere, or to another note. */
   linksNotRepaired?: string[];
+  /** Notes that someone changed, renamed or deleted after this undo had begun: they are left as they are now. */
+  changedSince?: string[];
   /** Notes given back whose header an active date plugin writes again: comments and spelling of the properties go. */
   headersReformatted?: string[];
   /** Where the person finds the setting that stopped this run, or how to go on after a file the preview did not name. */
   guidance?: string;
-  /** `plan`: an undo met a file its preview did not name. Only a new preview can name it. */
-  nextAction: "apply" | "status" | "plan" | "none";
+  /** `plan`: an undo met a file its preview did not name, or a note changed since. Only a new preview can take them in.
+   * `ask_person`: the note of a step is not at its path; only the person knows where it went. */
+  nextAction: "apply" | "status" | "plan" | "ask_person" | "none";
 };
 
 export interface StepRunner {

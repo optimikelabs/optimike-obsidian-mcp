@@ -44,13 +44,19 @@ type StepRecord = {
   reformatted?: boolean;
   /** Obsidian was closed during an earlier attempt of this step: it may have left the note empty. */
   interrupted?: boolean;
+  /** An earlier attempt of this step may have given the text back before its answer was lost: what the note says now may come after it. */
+  landed?: boolean;
+  /** Moves only: earlier attempts that may have begun to repair links before the note was found at its old path again. */
+  earlier?: string[];
+  /** Texts only: someone changed, renamed or deleted the note meanwhile. It is left as it is. */
+  changed?: boolean;
   /** Notes found empty whose kept text was put back, by this step. */
   filled?: string[];
   /** Cut moves only: notes with a link that could not be made to follow. */
   unrepaired?: string[];
 };
-/** `cut`: no receipt says that this move was finished, the note was only found at its new path. */
-type StepEnd = Pick<StepRecord, "state" | "reasonCode" | "setting" | "blockingPath" | "exact" | "reformatted" | "planRef" | "unrepaired"> & { cut?: boolean };
+/** `cut`: no receipt says that this move was finished, the note was only found at its new path. `over`: see `reconcile`. */
+type StepEnd = Pick<StepRecord, "state" | "reasonCode" | "setting" | "blockingPath" | "exact" | "reformatted" | "planRef" | "unrepaired" | "changed"> & { cut?: boolean; over?: boolean };
 type Prepared = { operation: UndoOperation; exact?: boolean; reformatted?: boolean; fills?: boolean; unrepaired?: string[] };
 type MoveStep = Extract<Step, { type: "move" }>;
 class TakenOver extends Error {}
@@ -77,6 +83,13 @@ const UNANNOUNCED = "A file that the preview did not list now has a link to the 
 const unannouncedGuidance = (begun: boolean) => begun
   ? `${UNANNOUNCED} This step changed nothing; the steps marked done stay done. To go on, undo this undo first (obsidian_undo_plan with this planRef as changeRef), then preview the undo of the original change again. Or, if the person removes that link, call obsidian_undo_apply again with the same arguments.`
   : `${UNANNOUNCED} Nothing was changed. Call obsidian_undo_plan again with the same changeRef and a new idempotencyKey: the new preview lists that file.`;
+const CHANGED = "The notes in changedSince were changed, renamed or deleted by someone meanwhile. They are left as they are now, and may not have their earlier text. Tell the person.";
+const noteChangedGuidance = (begun: boolean) => begun
+  ? "The note of the refused step was changed since the preview, and is left as it is. The steps marked done stay done. To go on, undo this undo first (obsidian_undo_plan with this planRef as changeRef), then preview the undo of the original change again."
+  : "The note of the refused step was changed since the preview. Nothing was changed. Call obsidian_undo_plan again with the same changeRef and a new idempotencyKey.";
+const MOVED_AWAY = "The note of the step marked undo_note_missing is not where this undo expects it: someone renamed, moved or deleted it, or it is already back. Nothing more was written. Look where it is and ask the person. Once it is at the path of that step again, call obsidian_undo_apply again with the same arguments.";
+const GONE = "The note to put in the trash is no longer at its path: it went to the trash, or someone renamed or deleted it. This cannot be told apart, so the step is not marked done. Nothing more can be done here: look in the trash and ask the person.";
+const GIVEN_THEN_GONE = "Obsidian was asked to give this note back, and it is not at its path: someone may have renamed it since. Ask the person. Calling obsidian_undo_apply again with the same arguments creates it once more.";
 const FILLED = "The notes in emptyNotesFilled were empty, and their text was put back: Obsidian can leave a note empty when it is closed while it writes. Tell the person, who may have emptied one on purpose.";
 const LEFT_BEHIND = "The notes in linksNotRepaired still have a link that does not follow the note moved here: Obsidian was closed while it repaired them. Tell the person; these links must be corrected by hand.";
 /** An earlier call of this run may have written. */
@@ -122,20 +135,25 @@ export class UndoRunner implements StepRunner {
     const unannounced = run.kind === "undo" && steps.some((record) => record.state === "refused" && record.reasonCode === "move_unannounced_file");
     const texts = new Map<string, boolean>(), reformatted = steps.filter((record) => record.state === "done" && record.reformatted).map(({ step }) => (step as { path: string }).path);
     for (const { step, state: done, exact } of steps) if (done === "done" && "operationId" in step && step.type !== "trash") texts.set(step.path, exact !== false);
+    const stopped = run.kind === "undo" && state !== "done" ? steps.find((record) => ["refused", "uncertain"].includes(record.state)) : undefined;
+    const away = stopped?.reasonCode === "undo_note_missing" && ["move", "trash", "recreate"].includes(stopped.step.type), changedNote = stopped?.state === "refused" && stopped.reasonCode === "undo_note_changed";
+    const changed = steps.filter((record) => record.state === "done" && record.changed).map(({ step }) => (step as { path: string }).path);
     const filled = [...new Set(steps.flatMap((record) => record.filled ?? []))], unrepaired = [...new Set(steps.flatMap((record) => record.unrepaired ?? []))].filter((path) => texts.get(path) !== true);
-    const guidance = [...(missing ? [permissionMessage(missing, true)] : unannounced ? [unannouncedGuidance(steps.some((record) => record.state === "done"))] : []), ...(filled.length ? [FILLED] : []), ...(unrepaired.length ? [LEFT_BEHIND] : [])];
+    const guidance = [...(missing ? [permissionMessage(missing, true)] : unannounced ? [unannouncedGuidance(steps.some((record) => record.state === "done"))]
+      : changedNote ? [noteChangedGuidance(steps.some((record) => record.state === "done"))] : away ? [stopped.step.type === "move" ? MOVED_AWAY : stopped.step.type === "trash" ? GONE : GIVEN_THEN_GONE] : []), ...(changed.length ? [CHANGED] : []), ...(filled.length ? [FILLED] : []), ...(unrepaired.length ? [LEFT_BEHIND] : [])];
     return {
       contractVersion: UNDO_CONTRACT_VERSION, planRef: RUN_PREFIXES[run.kind] + run.runId, state, ...(run.changeRef ? { changeRef: run.changeRef } : {}),
       steps: steps.map(({ step, state: stepState, reasonCode, setting, blockingPath, planRef }, index) => ({ index, action: step.type,
         path: step.type === "move" ? step.from : step.path, ...(step.type === "move" ? { newPath: step.to } : {}), state: stepState,
         ...(reasonCode ? { reasonCode } : {}), ...(missing && setting ? { setting } : {}), ...(blockingPath && !this.denied(blockingPath) ? { blockingPath } : {}), ...(planRef ? { planRef } : {}) })),
       exactNotes: [...texts].filter(([path, exact]) => exact && !reformatted.includes(path)).length,
-      linksRepairedOnly: [...texts].filter(([path, exact]) => !exact && !unrepaired.includes(path)).map(([path]) => path),
+      linksRepairedOnly: [...texts].filter(([path, exact]) => !exact && !unrepaired.includes(path) && !changed.includes(path)).map(([path]) => path),
       ...(filled.length ? { emptyNotesFilled: filled } : {}), ...(unrepaired.length ? { linksNotRepaired: unrepaired } : {}),
+      ...(changed.length ? { changedSince: changed } : {}),
       ...(reformatted.length ? { headersReformatted: reformatted } : {}),
       ...(guidance.length ? { guidance: guidance.join(" ") } : {}),
       // Calling again is always safe: a step is launched again only once its earlier attempt is proven without effect.
-      nextAction: state === "done" ? "none" : unannounced ? "plan" : "apply",
+      nextAction: state === "done" ? "none" : unannounced || changedNote ? "plan" : away ? "ask_person" : "apply",
     };
   }
 
@@ -202,10 +220,14 @@ export class UndoRunner implements StepRunner {
       for (const [index, record] of steps.entries()) {
         if (record.state === "done") continue;
         if (this.now() - started > budgetMs) return this.viewOf({ ...run, steps: JSON.stringify(steps), state: "in_progress" });
-        const { cut, ...end } = await this.withSetting(record.step, await runTrace.run({ runId, index }, () => this.execute(runId, index, steps, execution)));
-        if (end.state === "done" && record.step.type === "move" && cut) {
+        const { cut, over: _over, ...end } = await this.withSetting(record.step, await runTrace.run({ runId, index }, () => this.execute(runId, index, steps, execution)));
+        const unfinished = end.state === "done" && record.step.type === "move" ? [...(record.earlier ?? []), ...(cut ? [end.planRef!] : [])] : [];
+        if (unfinished.length) {
           // Obsidian was closed during this move and will not go on by itself. Until its links follow, the step is not done.
-          const mended = await runTrace.run({ runId, index }, () => this.finishCutMove(runId, index, record, record.step as MoveStep, end.planRef!, started + budgetMs, execution));
+          Object.assign(record, { unrepaired: undefined });
+          let mended: "done" | "later" | StepEnd = "done";
+          for (const planRef of unfinished) if (mended === "done")
+            mended = await runTrace.run({ runId, index }, () => this.finishCutMove(runId, index, record, record.step as MoveStep, planRef, started + budgetMs, execution));
           if (mended === "later") return this.viewOf({ ...run, steps: JSON.stringify(steps), state: "in_progress" });
           if (mended !== "done") Object.assign(end, mended);
           else if (record.unrepaired?.length) end.reasonCode = "move_links_unverified";
@@ -249,7 +271,8 @@ export class UndoRunner implements StepRunner {
     const record = steps[index];
     if (record.planRef && ["running", "uncertain"].includes(record.state)) {
       const known = await this.reconcile(record);
-      if (known !== "absent") return known;
+      if (typeof known === "object") return known;
+      if (known === "over") this.mayHaveLanded(record);
       record.attempt += 1;
       record.interrupted = true;
       delete record.planRef;
@@ -267,6 +290,12 @@ export class UndoRunner implements StepRunner {
       if (end.state === "done" && prepared.exact !== undefined) end.exact = prepared.exact;
       if (end.state === "done" && prepared.unrepaired) end.unrepaired = prepared.unrepaired;
       if (end.state === "done" && prepared.fills) record.filled = [(record.step as { path: string }).path];
+      if (end.over && retry < CONFLICT_RETRIES) {
+        record.attempt += 1;
+        record.interrupted = true;
+        delete record.planRef;
+        continue;
+      }
       // The note moved between the reading and the write (a date plugin, an editor): judge the new text again.
       const passing = ["restore_text", "trash"].includes(record.step.type) ? end.reasonCode === "undo_note_changed"
         : record.step.type === "move" && PASSING_MOVE_REFUSALS.has(end.reasonCode ?? "");
@@ -277,6 +306,13 @@ export class UndoRunner implements StepRunner {
     }
   }
 
+  /** This attempt is over, and nobody knows what it did: the next one judges the note as it is. */
+  private mayHaveLanded(record: StepRecord): void {
+    record.landed = true;
+    if (record.step.type !== "move") return;
+    (record.earlier ??= []).push(record.planRef!);
+    this.store().setOutcome(operationOf(record.planRef!), "not_applied"); // The note is where it was: this attempt is not one more move to undo.
+  }
   /** Names the setting of the Bridge that stopped this step: some operations refuse without saying which one is off. */
   private async withSetting(step: Step, end: StepEnd): Promise<StepEnd> {
     const grant = grantOf(step);
@@ -314,7 +350,8 @@ export class UndoRunner implements StepRunner {
     const ended = this.endOf(receipt, record);
     if (ended) return ended;
     const known = await this.reconcile(record);
-    return known === "absent" ? { state: "refused", reasonCode: "undo_step_refused", planRef: record.planRef } : known;
+    if (known === "over") this.mayHaveLanded(record);
+    return typeof known === "string" ? { state: "refused", reasonCode: "undo_step_refused", planRef: record.planRef, over: known === "over" } : known;
   }
 
   /** A file this move would rewrite although the plan of the run named it nowhere. Notes the run already moved go by their new path. */
@@ -340,13 +377,20 @@ export class UndoRunner implements StepRunner {
     return refusedFor(receipt.refusal?.reasonCode ?? (receipt.outcome === "conflict" ? "undo_note_changed" : undefined), planRef);
   }
 
-  /** What became of an operation whose answer was lost. `absent`: it had no effect and never will. */
-  private async reconcile(record: StepRecord): Promise<StepEnd | "absent"> {
+  /**
+   * What became of an operation whose answer was lost. `absent`: it had no effect and never will. `over`: the vault does not
+   * show its effect, it may have had one, and nothing of it can still arrive. The note as it is now decides then.
+   */
+  private async reconcile(record: StepRecord): Promise<StepEnd | "absent" | "over"> {
     const planRef = record.planRef!;
     const uncertain: StepEnd = { state: "uncertain", reasonCode: "undo_step_uncertain", planRef };
     let receipt: UndoReceipt;
     try { receipt = await this.engine.operationStatus(planRef); }
-    catch { return uncertain; }
+    catch (error) {
+      if (isUnavailable(error) || !["note_not_found", "resource_not_found"].includes(reasonOf(error) ?? "")) return uncertain;
+      // The status reads the note, which is not there any more. What the Bridge knows of the request still counts.
+      receipt = { planRef, phase: "terminal", outcome: "outcome_unknown" };
+    }
     if (receipt.phase === "planned") return "absent";
     const ended = this.endOf(receipt, record);
     if (ended) return ended.state === "refused" ? "absent" : ended;
@@ -355,7 +399,13 @@ export class UndoRunner implements StepRunner {
       const reached = await this.reached(record.step, planRef);
       if (reached === "elsewhere") return { ...uncertain, reasonCode: "undo_note_missing" };
       if (reached) return { state: "done", planRef, cut: true };
-      if (receipt.outcome !== null && await this.engine.proveAbsent(planRef)) return "absent";
+      const ended = receipt.outcome === null ? undefined : await this.engine.effectOver(planRef);
+      if (ended === undefined) return uncertain;
+      // Nobody can tell a note that went to the trash from a note that someone renamed.
+      if (record.step.type === "trash" && (await this.engine.read(record.step.path)) === undefined) return { state: "refused", reasonCode: "undo_note_missing", planRef };
+      // Given back and then changed, or renamed: launched again by itself, this step would undo what the person did.
+      if (["trash", "recreate"].includes(record.step.type) && ended === "ended") return await this.takenOver(record, planRef);
+      return ended === "none" ? "absent" : "over";
     } catch { /* Not provable now. */ }
     return uncertain;
   }
@@ -364,10 +414,7 @@ export class UndoRunner implements StepRunner {
   private async reached(step: Step, planRef: string): Promise<boolean | "elsewhere"> {
     if (step.type === "ensure_folder") return false;
     // An absent note proves nothing: the person may have renamed it. Only the Bridge knows what went to the trash.
-    if (step.type === "trash") {
-      if ((await this.engine.read(step.path)) === undefined) throw new Error("not provable");
-      return false;
-    }
+    if (step.type === "trash") return false;
     if (step.type === "move") {
       const [source, target] = await Promise.all([this.engine.read(step.from), this.engine.read(step.to)]);
       const same = async (note: { content: string } | undefined) => !!note && sameSeal(this.masked(note.content, await this.keys()), step.maskedSha256);
@@ -384,6 +431,13 @@ export class UndoRunner implements StepRunner {
     return forms.some((form) => withoutDates(now.content, keys) === withoutDates(form, keys));
   }
 
+  /** A request that reached Obsidian and is over, for a note created or put in the trash. Said once; the next call launches the step again. */
+  private async takenOver({ step }: StepRecord, planRef: string): Promise<StepEnd> {
+    const now = step.type === "recreate" ? await this.engine.read(step.path) : undefined;
+    const kept = step.type === "recreate" ? this.store().imageText(step.operationId, step.path) : undefined;
+    if (now && kept !== undefined && arrived(kept, now.content)) return { state: "done", exact: false, changed: true, planRef };
+    return { state: "refused", reasonCode: now ? "undo_path_taken" : step.type === "recreate" ? "undo_note_missing" : "undo_step_refused", planRef };
+  }
   private changeKeys(operationId: string): string[] { return this.store().getChange(operationId)?.dateKeys ?? []; }
   private async keys(): Promise<string[]> { return this.engine.dateKeys(await this.engine.status()); }
   private masked(content: string, keys: readonly string[]): string { return maskedLinksSha256(withoutDates(content, keys)); }
@@ -432,7 +486,7 @@ export class UndoRunner implements StepRunner {
    */
   private async finishCutMove(runId: string, index: number, record: StepRecord, step: MoveStep, planRef: string, until: number, execution: Execution): Promise<"done" | "later" | StepEnd> {
     const operation = operationOf(planRef), seq = this.store().getChange(operation)?.seq ?? 0;
-    const images = this.store().imagePaths(operation).map((image) => image.path), unrepaired = new Set<string>();
+    const images = this.store().imagePaths(operation).map((image) => image.path), unrepaired = new Set<string>(record.unrepaired);
     try {
       for (const before of new Set(images.length ? images : [step.from, ...step.affects ?? []])) {
         const path = before === step.from ? step.to : before, kept = this.store().imageText(operation, before);
@@ -466,7 +520,7 @@ export class UndoRunner implements StepRunner {
     }
     record.unrepaired = unrepaired.size ? [...unrepaired] : undefined;
     // Nothing is left of the cut: a note found empty later was emptied by someone.
-    if (!unrepaired.size) try { this.store().setOutcome(operation, "committed"); } catch { /* A full disk: the step is done all the same. */ }
+    if (!unrepaired.size && !record.earlier?.includes(planRef)) try { this.store().setOutcome(operation, "committed"); } catch { /* A full disk: the step is done all the same. */ }
     return "done";
   }
   /** The text once its links to the note that left `from` lead to it again. `undefined`: one of them cannot. */
@@ -523,7 +577,7 @@ export class UndoRunner implements StepRunner {
     return isBlank(now) && !isBlank(kept) && (interrupted || (change.kind === "move" && !wentToItsEnd(change))) && !this.emptiedByAi(path, change.seq);
   }
 
-  private async prepare({ step, interrupted }: StepRecord, steps: readonly StepRecord[]): Promise<Prepared | StepEnd> {
+  private async prepare({ step, interrupted, landed }: StepRecord, steps: readonly StepRecord[]): Promise<Prepared | StepEnd> {
     if (step.type === "ensure_folder") return refuse("undo_step_refused", {}, "Folders are not created here.");
     if (step.type === "move") {
       const now = await this.sealMove(step.from);
@@ -541,14 +595,19 @@ export class UndoRunner implements StepRunner {
     }
     const kept = this.store().imageText(step.operationId, step.path);
     if (kept === undefined) return { state: "refused", reasonCode: "undo_text_expired" };
+    if (step.type === "recreate" && landed) {
+      // Given back before the answer was lost, then written in.
+      const there = await this.engine.read(step.path);
+      if (there && arrived(kept, there.content)) return { state: "done", exact: false, changed: true };
+    }
     if (step.type === "recreate") assertNoTemplateCodeCopied(kept);
     if (step.type === "recreate") return { operation: this.engine.recreate(step.path, kept, change.dateKeys), ...(await this.reformats(step.path, kept)) };
 
     const now = await this.engine.read(step.path);
     // Obsidian repaired this Canvas when the notes moved back. It is not written again: it says whether it is the same.
-    if (isCanvasPath(step.path)) return { state: "done", exact: now?.content === kept };
+    if (isCanvasPath(step.path)) return now ? { state: "done", exact: now.content === kept } : { state: "done", exact: false, changed: true };
     // A citing note moved or deleted since: the move itself is undone, only this text is not given back.
-    if (!now) return change.kind === "move" ? { state: "done", exact: false } : { state: "refused", reasonCode: "undo_note_missing" };
+    if (!now) return change.kind === "move" || landed ? { state: "done", exact: false, changed: true } : { state: "refused", reasonCode: "undo_note_missing" };
     const fills = this.leftEmpty(now.content, kept, step.path, change, interrupted);
     // An empty note holds nothing to lose: its text comes back, and the answer says so. What someone wrote in it since the move comes back too.
     const last = fills ? this.lastText(step.path, change.seq) : undefined;
@@ -561,8 +620,8 @@ export class UndoRunner implements StepRunner {
     else if (change.kind === "move") {
       const cut = !wentToItsEnd(change);
       if (!await this.onlyLinksDiffer(kept, now.content, step.path, change.dateKeys, steps, this.redoesCutMove(change), cut))
-        return { state: "done", exact: false, ...(cut && await this.leftBehind(kept, now.content, step.path, steps) ? { unrepaired: [step.path] } : {}) };
-    } else if (!unchangedSince(now.content, change)) return { state: "refused", reasonCode: "undo_note_changed" };
+        return { state: "done", exact: false, ...(landed ? { changed: true } : {}), ...(cut && await this.leftBehind(kept, now.content, step.path, steps) ? { unrepaired: [step.path] } : {}) };
+    } else if (!unchangedSince(now.content, change)) return landed ? { state: "done", exact: false, changed: true } : { state: "refused", reasonCode: "undo_note_changed" };
     const text = withCurrentDates(kept, now.content, change.dateKeys);
     if (text === now.content) return { state: "done", exact: true };
     return { operation: this.engine.restoreText({ path: step.path, text, expectedSha256: now.sha256 }), exact: true, fills, ...(await this.reformats(step.path, text)) };

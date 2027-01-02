@@ -1413,13 +1413,18 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
         plan: async (idempotencyKey) => create.planRestore({ path, content, dateKeys, idempotencyKey, rewrittenTexts: await this.adapter.pluginForms(content) }),
         apply: (planRef, key) => create.apply(planRef, key),
       }),
-      proveAbsent: async (planRef) => {
+      effectOver: async (planRef) => {
         const closed = await this.closure.closeOperation(planRef, { dryRun: false, reasonCode: "operator_review" });
-        // `unknown`: Obsidian restarted since, so nothing can still arrive; the caller has just read that nothing did.
-        const prior = (closed.evidence as { priorEffect?: unknown } | undefined)?.priorEffect;
-        const proven = ["closed", "already_closed"].includes(closed.result) && (prior === "none" || prior === "unknown");
-        if (proven) this.undoRecorder?.settled(planRef.slice(planRef.lastIndexOf(":") + 1), "not_applied");
-        return proven;
+        const { priorEffect, attempts } = (closed.evidence ?? {}) as { priorEffect?: unknown; attempts?: { verdict: string }[] };
+        if (["closed", "already_closed"].includes(closed.result)) {
+          if (priorEffect !== "none" && priorEffect !== "unknown") return "ended";
+          // `unknown`: Obsidian restarted since, so nothing can still arrive; the caller has just read that nothing did.
+          this.undoRecorder?.settled(planRef.slice(planRef.lastIndexOf(":") + 1), "not_applied");
+          return priorEffect;
+        }
+        // Closing waits for a date plugin after an effect. The note can be judged before: the request itself is over.
+        return closed.reasonCode === "closure_effect_settling" && attempts?.every(({ verdict }) => ["effect_settled", "revoked_before_effect", "epoch_unknown"].includes(verdict))
+          ? "ended" : undefined;
       },
       checkMove: async (from, free, to, names) => {
         assertWriteAllowed({ operation: "obsidian_note_move_plan", action: "plan", target: from, targetType: "filePath", destructive: true });
