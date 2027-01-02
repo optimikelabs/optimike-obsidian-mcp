@@ -7,7 +7,8 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
 const option = (name, other) => { const at = process.argv.indexOf(`--${name}`); return at < 0 ? other : Number(process.argv[at + 1]); };
-const first = option("seed", Date.now() % 1e6), until = Date.now() + option("seconds", 40) * 1000, one = process.argv.includes("--one");
+// Without an option, the same thirty seeds each time: a failure in a delivered suite can always be played again.
+const long = process.argv.includes("--seed") || process.argv.includes("--seconds"), first = option("seed", long ? Date.now() % 1e6 : 1), until = Date.now() + option("seconds", 40) * 1000, one = process.argv.includes("--one");
 const draw = (seed) => () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const MOVE = "/native-note-move/apply", CAS = "/notes/cas", vault = await new UndoVault().listen();
 const journal = `${isolatedStateDirectory}/undo-random.sqlite`, undoFile = journal.replace(".sqlite", "-undo.sqlite");
@@ -190,7 +191,7 @@ async function sequence(seed) {
 let count = 0, failed = 0;
 // Found by chance, then fixed: two stops, and a person who wrote between them.
 if (!one) for (const seed of [766439]) { try { await sequence(seed); } catch { failed++; } count++; }
-for (let seed = first; seed === first || (!one && Date.now() < until); seed++) { try { await sequence(seed); } catch { failed++; if (!process.argv.includes("--go-on")) break; } count++; }
+for (let seed = first; seed === first || (!one && (long ? Date.now() < until : seed < first + 30)); seed++) { try { await sequence(seed); } catch { failed++; if (!process.argv.includes("--go-on")) break; } count++; }
 server.stop(); await vault.close();
 console.log(`${failed ? "FAIL" : "PASS"} undo random: ${count} sequences from seed ${first}, ${failed} failed`);
 process.exit(failed ? 1 : 0);
