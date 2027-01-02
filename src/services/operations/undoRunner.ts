@@ -303,7 +303,11 @@ export class UndoRunner implements StepRunner {
       if (end.state === "done" && prepared.exact !== undefined) end.exact = prepared.exact;
       if (end.state === "done") Object.assign(end, prepared.unrepaired ? { unrepaired: prepared.unrepaired } : {}, prepared.changed ? { changed: true } : {});
       // With a date plugin, a note whose header cannot be read is not written. Obsidian already repaired its links: this never stops the undo halfway.
-      if (end.state === "refused" && UNREADABLE_HEADER.has(end.reasonCode ?? "") && record.step.type === "restore_text" && !prepared.fills && this.store().getChange(record.step.operationId)?.kind === "move") return { state: "done", exact: false };
+      if (end.state === "refused" && UNREADABLE_HEADER.has(end.reasonCode ?? "") && record.step.type === "restore_text" && this.store().getChange(record.step.operationId)?.kind === "move") {
+        // After a stop, nothing says that it did: the note is named as one to check, or as one left empty.
+        record.filled = undefined;
+        return { state: "done", exact: false, ...(prepared.fills ? { empty: [record.step.path] } : steps.some((other) => other.cut) ? { unrepaired: [record.step.path] } : {}) };
+      }
       if (end.over && retry < CONFLICT_RETRIES) {
         record.attempt += 1;
         record.interrupted = true;

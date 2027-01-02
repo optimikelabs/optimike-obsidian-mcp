@@ -1166,6 +1166,15 @@ sections["cut-rename"] = async () => {
     await t.undo(redo.planRef);
     assert.deepEqual(t.vault.bytes(), before, `undone again, ${label}`);
   }
+  // With a date plugin, a header that is never closed is not written again. After a stop, nothing says that the link was repaired: the note is one to check, or one left empty.
+  for (const [old, blank, named, other] of [[["C.md"], [], "linksNotRepaired", "notesLeftEmpty"], [[], ["C.md"], "notesLeftEmpty", "linksNotRepaired"]]) {
+    t.reset({ "Hub.md": "hub\n", "C.md": '---\nprojet: "[[Hub]]" # ici\njamais fermé\n[[Hub]]\n' }, ["D"]);
+    const plan = await t.plan((await t.server.write("obsidian_note_move", MOVED)).planRef);
+    t.vault.dates = { modified: "modifié", created: "créé" };
+    cutRename(t.vault, old, blank);
+    const end = await finish(plan);
+    assert.deepEqual([end.state, end[named], end[other], end.emptyNotesFilled, end.linksRepairedOnly], ["done", ["C.md"], undefined, undefined, []], JSON.stringify(end));
+  }
   // Someone wrote, before the same call, in the note that moved and in one left with its old link: both texts stay, both notes are named.
   t.reset({ "Hub.md": "hub\n", ...citing(8) }, ["D"]);
   const before = t.vault.bytes(), undo = await t.plan((await t.server.write("obsidian_note_move", MOVED)).planRef);
