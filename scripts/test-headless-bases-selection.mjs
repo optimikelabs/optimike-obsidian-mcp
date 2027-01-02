@@ -171,6 +171,8 @@ function projection(row, properties, observation) {
   };
 }
 
+const otherFiles = count => count ? [`Obsidian also shows ${count} file(s) that are not notes in this view (Canvas, images, Bases or others). They are not returned or counted here.`] : [];
+
 test("accepted disk selections agree with the Markdown rows in historical Bases view captures", async t => {
   const captures = [
     [defaultCorpus, await fixture("obsidian-1.15.1")],
@@ -238,7 +240,8 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
       const expectedRows = eligibleSort ? ["Data/Alpha.md"] : markdownRows;
       const { warnings, baseSnapshot, ...resultCore } = JSON.parse(JSON.stringify(result));
       assert.deepEqual(warnings, entry.path.endsWith("/native-sort.base")
-        ? ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the .base file names it, and `sort` takes it."] : [], name);
+        ? ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the .base file names it, and `sort` takes it."]
+        : otherFiles(entry.paths.length - markdownRows.length), name);
       assert.deepEqual(baseSnapshot, {
         contractVersion: 1, path: entry.path,
         sha256: createHash("sha256").update(yaml).digest("hex"),
@@ -578,13 +581,15 @@ test("native exclusions and supported selection options match the captured rows"
 });
 
 test("filesystem row scope matches the native base:query handler", async t => {
+  // What `base:query` leaves out and the screen shows. The server excludes `*.log`: that file is not counted.
+  const others = { "B/markdown-rows.base": 5, "B/attachment-only.base": 2 };
   const capture = await fixture("bases-query-markdown-1.15.1");
   const root = await vault(t, capture.files);
   const service = new HeadlessBaseSelectionService(root);
   for (const { path: base, view, request, expected } of capture.probes) {
     const { evaluate, total, page, rows, warnings } =
       await service.queryBase(base, { view, ...request });
-    assert.deepEqual({ evaluate, total, page, rows, warnings }, expected, base);
+    assert.deepEqual({ evaluate, total, page, rows, warnings }, { ...expected, warnings: otherFiles(others[base]) }, base);
   }
 });
 
@@ -631,7 +636,7 @@ test("without Obsidian, the other files a view shows are announced, never those 
     ".obsidian/app.json": JSON.stringify({ userIgnoreFilters: ["Data/Ignored/"] }),
   });
   const warnings = async view => (await new HeadlessBaseSelectionService(root).queryBase("Views.base", { view, evaluate: false })).warnings;
-  const said = "Obsidian also shows 2 file(s) that are not notes in this view (Canvas, images, Bases or others). They are not returned or counted here.";
+  const [said] = otherFiles(2);
   assert.deepEqual(await warnings("All"), [said]);
   assert.deepEqual(await warnings("Short"), [`${said} They can take places in the view limit of 1, so these rows may not be the ones on screen.`]);
   assert.deepEqual(await warnings("Notes"), []);
