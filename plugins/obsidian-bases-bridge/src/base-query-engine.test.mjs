@@ -284,6 +284,18 @@ test("a sort on a shown column the screen does not know is skipped, as on screen
   assert.equal((await ask("never", { order: ["never"], sort: [{ property: "never", direction: "ASC" }, { property: "rank", direction: "DESC" }] }))[0], "Basile Abel Milo", "the next sort then decides");
 });
 
+test("a requested sort that changes nothing is announced, and a grouped view keeps its groups", async () => {
+  const ask = async (view, ...props) => plain((await (await queryRoute({ ...STATES, baseText: JSON.stringify({ views: [{ type: "table", name: "V", order: ["file.name"], ...view }] }) }))({ sort: props.map((prop) => ({ prop, dir: "desc" })), evaluate: false })).payload);
+  const files = " File columns it sorts by: file.name, file.path, file.folder, file.ext, file.size, file.ctime, file.mtime.";
+  const nothing = (names) => `\`sort\` changes nothing for ${names}: none of these rows has a value to sort by.`;
+  for (const prop of ["file.backlinks", "file.tags", "file.links", "file.basename"]) assert.deepEqual((await ask({}, prop)).warnings, [nothing(prop) + files], prop);
+  for (const prop of ["never", "Status", "formula.gone"]) assert.deepEqual((await ask({}, prop)).warnings, [nothing(prop)], prop);
+  assert.deepEqual((await ask({}, "never", "file.tags", "file.name")).warnings, [nothing("never, file.tags") + files]);
+  assert.deepEqual((await ask({}, "status", "file.size")).warnings, []);
+  const grouped = { groupBy: { property: "state", direction: "ASC" } };
+  assert.deepEqual([shape(await ask(grouped, "never")), (await ask(grouped, "never")).warnings], [shape(await ask(grouped)), [nothing("never")]]);
+});
+
 test("the links of the vault are read once for the backlinks of a page, a group or a sort", async () => {
   const notes = Array.from({ length: 40 }, (_, index) => `Notes/n${String(index).padStart(2, "0")}.md`);
   // Each note links to the first one and to the next.

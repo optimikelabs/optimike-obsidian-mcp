@@ -396,6 +396,10 @@ for counting, timestamp fallbacks and hash limits.
   the requested view under the names written in the Base (Bases Bridge 1.3.5).
   A column already returned under another name is not repeated. The saved sort
   is followed, also by a property the view does not show (Bases Bridge 1.3.5).
+  A `sort` in the request takes note properties, formulas and, of the file
+  columns, `file.name`, `file.path`, `file.folder`, `file.ext`, `file.size`,
+  `file.ctime` and `file.mtime`. When no row has a value for a requested sort,
+  such as another file column or an unknown name, `warnings` names it.
   With an older Bridge or a headless mode, `warnings` says that such a sort is
   not applied, and whether the view limit then keeps other rows than Obsidian. The name, path,
   folder, extension, size and dates of a file keep their form; every other

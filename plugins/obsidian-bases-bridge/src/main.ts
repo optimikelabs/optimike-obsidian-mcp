@@ -1817,8 +1817,6 @@ export default class BasesBridgePlugin extends Plugin {
         sortSpecs.push({ prop, dir });
       }
     }
-    if (groups && sortSpecs.length > 0) addWarnings(["These rows follow the requested sort, not the groups of the view."]);
-    else if (groups) candidates.sort((a, b) => a.group! - b.group!);
 
     // Value computation can fail after native selection has succeeded. Keep
     // the selection's provenance and report the unavailable columns separately.
@@ -1879,11 +1877,17 @@ export default class BasesBridgePlugin extends Plugin {
     if (source === "fallback" && sortSpecs.some((s) => s.prop.startsWith("formula."))) {
       addWarnings(["Tri sur formule non évalué par le Bridge."]);
     }
-    this.sortRows(
-      candidates,
-      skipFormulas ? sortSpecs.filter((s) => !s.prop.startsWith("formula.")) : sortSpecs,
-      schema,
-    );
+    const asked = skipFormulas ? sortSpecs.filter((s) => !s.prop.startsWith("formula.")) : sortSpecs;
+    const followed = asked.filter(({ prop }) => candidates.length === 0 || candidates.some((row) =>
+      (this.getValueForRef(row.file, prop, schema, row.values) ?? null) !== null));
+    const ignored = [...new Set(asked.filter((spec) => !followed.includes(spec)).map(({ prop }) => prop))];
+    if (ignored.length > 0) {
+      addWarnings([`\`sort\` changes nothing for ${ignored.join(", ")}: none of these rows has a value to sort by.${
+        ignored.some((prop) => prop.startsWith("file.")) ? " File columns it sorts by: file.name, file.path, file.folder, file.ext, file.size, file.ctime, file.mtime." : ""}`]);
+    }
+    if (groups && followed.length > 0) addWarnings(["These rows follow the requested sort, not the groups of the view."]);
+    else if (groups) candidates.sort((a, b) => a.group! - b.group!);
+    this.sortRows(candidates, followed, schema);
 
     const total = candidates.length;
     const start = (page - 1) * limit;

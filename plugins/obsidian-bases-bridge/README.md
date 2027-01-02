@@ -194,7 +194,9 @@ Le Bridge 1.3.5 rend une vue groupée dans l’ordre de l’écran. Chaque ligne
 `property`, `order` (`ASC`, `DESC` ou `manual`), `total` et `list` : les groupes
 dans l’ordre, avec `key`, `rows` (sur toutes les pages) et `before` (lignes du
 groupe sur les pages précédentes). Au-delà de 50 groupes, `list` ne contient que
-ceux de la page, avec leur `position`. Un `sort` de la requête ordonne toutes les
+ceux de la page, avec leur `position`. Un `sort` qui ne change rien, faute de valeur dans les
+lignes (`file.tags`, `file.backlinks`, nom inconnu), est nommé dans `warnings`.
+Un `sort` de la requête ordonne toutes les
 lignes sans suivre les groupes, et `warnings` le dit. Les groupes viennent de la
 classe publique `BasesQueryResult` d’Obsidian ; s’ils manquent, `groups` est
 absent et l’ordre reste celui de la liste. C’est aussi le cas au-delà de 2 000

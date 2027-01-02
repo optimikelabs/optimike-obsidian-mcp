@@ -93,6 +93,7 @@ const viewsBase = [
   { type: "table", name: "Sort hidden", order: ["file.name", "rank"],
     sort: [{ property: "note.rank", direction: "ASC" }, { property: "note.status", direction: "DESC" }, { property: "formula.x", direction: "ASC" }] },
   { type: "table", name: "Sort hidden, limit", sort: [{ property: "rank", direction: "DESC" }], limit: 2 },
+  { type: "table", name: "Sort hidden, file", sort: [{ property: "file.backlinks", direction: "DESC" }] },
   { type: "table", name: "File columns", order: ["file", "file.name", "file.size", "file.tags", "file.links", "note.absent"] },
 ];
 const viewsYaml = JSON.stringify({ views: viewsBase });
@@ -103,6 +104,7 @@ const viewRows = {
   "Sort shown": [viewRow("A", { "file.name": "A", rank: 2 })],
   "Sort hidden": [viewRow("A", { "file.name": "A", rank: 2 })],
   "Sort hidden, limit": [viewRow("A", {}), viewRow("B", {})],
+  "Sort hidden, file": [viewRow("A", {})],
   "File columns": [viewRow("A", { "file.name": "A", "file.size": 12 }), viewRow("B", { "file.name": "B", "file.size": 0 })],
 };
 const viewWarnings = {
@@ -112,6 +114,7 @@ const viewWarnings = {
   "Sort shown": [],
   "Sort hidden": ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the .base file names it, and `sort` takes it."],
   "Sort hidden, limit": ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the view is limited to 2, and these rows may not be the ones Obsidian shows."],
+  "Sort hidden, file": ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the .base file names it."],
   "File columns": ["Obsidian shows this view with columns that are not returned here: file.tags, file.links."],
 };
 const server = http.createServer((req, res) => {
@@ -367,6 +370,7 @@ try {
   for (const [view, warnings] of Object.entries(viewWarnings)) assert.deepEqual(await warningsOf(view), warnings, view);
   const sort = [{ prop: "note.status", dir: "desc" }];
   assert.deepEqual(await warningsOf("Sort hidden", { sort }), [], "the request gives its own order");
+  assert.deepEqual(await warningsOf("Sort hidden", { sort: [{ prop: "file.tags", dir: "asc" }] }), viewWarnings["Sort hidden"], "a sort the Bridge cannot do gives none");
   assert.deepEqual(await warningsOf("Sort hidden, limit", { sort }), viewWarnings["Sort hidden, limit"], "which does not change the rows a limit keeps");
   // A Bridge that gives the groups is not said to leave them out.
   bridgeAdds = { groups: { property: "note.status", order: "ASC", total: 2, list: [{ key: "open", rows: 1 }, { key: null, rows: 1 }] } };

@@ -36,16 +36,19 @@ export function missingFileColumns(view: View | undefined, rows: Rows): string |
 
 const qualified = (property: string) => property === "file" ? "file.file" : /^(?:file|note|formula)\./u.test(property) ? property : `note.${property}`;
 
+/** Whether the `sort` of a request can use this property: of the file columns, the Bridge reads these seven only. */
+export const requestSortTakes = (property: string) => !/^file(?:\.|$)/u.test(property) || /^file\.(?:name|path|folder|ext|size|ctime|mtime)$/u.test(property);
+
 /** The screen sorts on a hidden property; `base:query`, which selects the rows, skips it. A limit then keeps other rows. */
 function hiddenSort({ sort, order, limit }: View, ordered: boolean): string | undefined {
   if (!Array.isArray(sort)) return undefined;
   const shown = new Set((Array.isArray(order) ? order : ["file.name"]).filter((name) => typeof name === "string").map(qualified));
-  const hidden = sort.some((item) => record(item) && typeof item.property === "string" && item.property &&
-    (item.direction === "ASC" || item.direction === "DESC") && !shown.has(qualified(item.property)));
+  const hidden = sort.filter((item) => record(item) && typeof item.property === "string" && item.property &&
+    (item.direction === "ASC" || item.direction === "DESC") && !shown.has(qualified(item.property))).map(({ property }) => property as string);
   const limited = typeof limit === "number" && limit > 0;
-  if (!hidden || (ordered && !limited)) return undefined;
+  if (!hidden.length || (ordered && !limited)) return undefined;
   return `Obsidian sorts this view by a property that no column shows. That sort is not applied here: ${
-    limited ? `the view is limited to ${limit}, and these rows may not be the ones Obsidian shows.` : "the .base file names it, and `sort` takes it."}`;
+    limited ? `the view is limited to ${limit}, and these rows may not be the ones Obsidian shows.` : `the .base file names it${hidden.every(requestSortTakes) ? ", and `sort` takes it" : ""}.`}`;
 }
 
 /**
