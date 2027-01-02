@@ -186,7 +186,7 @@ function freshName(taken, base) {
 export function buildProbeCandidate(
   doc,
   formulaNames,
-  { parseProbes = true, baseView = null, limit = undefined, onlyPaths = undefined } = {},
+  { parseProbes = true, baseView = null, limit = undefined, onlyPaths = undefined, errorCanary = true } = {},
 ) {
   const candidate = clonePlain(doc);
   if (candidate.formulas === undefined || candidate.formulas === null) {
@@ -244,9 +244,11 @@ export function buildProbeCandidate(
   const ok = freshName(taken, `${PROBE_PREFIX}canary_ok`);
   candidate.formulas[ok] = CANARY_OK_FORMULA;
   addColumn(ok, "canary_ok", null);
-  const bad = freshName(taken, `${PROBE_PREFIX}canary_bad`);
-  candidate.formulas[bad] = CANARY_BAD_FORMULA;
-  addColumn(bad, "canary_bad", null);
+  if (errorCanary) {
+    const bad = freshName(taken, `${PROBE_PREFIX}canary_bad`);
+    candidate.formulas[bad] = CANARY_BAD_FORMULA;
+    addColumn(bad, "canary_bad", null);
+  }
 
   const viewNames = new Set(
     candidate.views.map((view) => (view && typeof view === "object" ? view.name : undefined)),
@@ -335,14 +337,14 @@ export function classifyFormula(rows, valueKey, parseKey) {
   return { status, rows: total, errorRows, nullRows, samples };
 }
 
-/** True when every row proves a working engine: good canary ok, bad canary error. */
+/** True when every row proves a working engine: good canary ok, bad canary error when the probe has it. */
 export function canaryHolds(rows, okKey, badKey) {
   if (rows.length === 0) return false;
   return rows.every(
     (row) =>
       typeof row[okKey] === "string" &&
       row[okKey].startsWith(CANARY_OK_PREFIX) &&
-      isErrorValue(row[badKey]),
+      (badKey === undefined || isErrorValue(row[badKey])),
   );
 }
 
@@ -458,9 +460,13 @@ function declaredFormulas(doc) {
     : {};
 }
 
+/** Engines already seen to report a formula that fails, for the probes that do not ask it of each row. */
+const provenEngines = new WeakSet();
+
 /**
  * Runs one probe candidate through the engine and proves the engine with the
- * canaries. When the probe selects no row, the canary runs on a canary-only
+ * canaries. A failing formula takes Obsidian longer than all the rest: a probe
+ * without it (`errorCanary: false`) has it run once per engine, on one row. When the probe selects no row, the canary runs on a canary-only
  * Base (no filters, one row) so an empty answer is never unverified.
  */
 async function runVerifiedProbe(engine, path, stringifyYaml, probe) {
@@ -484,6 +490,10 @@ async function runVerifiedProbe(engine, path, stringifyYaml, probe) {
     const okKey = columnKey(probe.columns, "canary_ok", null);
     const badKey = columnKey(probe.columns, "canary_bad", null);
     if (!canaryHolds(rows, okKey, badKey)) throw new EngineUnavailable("canary_failed");
+    if (badKey === undefined && !provenEngines.has(engine.handler)) {
+      if (!(await canaryOnlyHolds(engine, path, stringifyYaml))) throw new EngineUnavailable("canary_failed");
+      provenEngines.add(engine.handler);
+    }
     return rows;
   }
   if (!(await canaryOnlyHolds(engine, path, stringifyYaml))) {
@@ -715,7 +725,7 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
       const views = Array.isArray(doc.views) ? doc.views : [];
       const baseView =
         Number.isInteger(viewIndex) && viewIndex >= 0 ? (views[viewIndex] ?? null) : null;
-      const probe = buildProbeCandidate(doc, [], { parseProbes: false, baseView });
+      const probe = buildProbeCandidate(doc, [], { parseProbes: false, baseView, errorCanary: false });
       let hiddenSort;
       const beforeSort = (view, entries) => {
         try {

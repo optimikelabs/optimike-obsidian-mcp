@@ -290,6 +290,16 @@ test("the links of the vault are read once for the backlinks of a page, a group 
   assert.equal(app.metadataCache.resolvedLinks, resolvedLinks, "given back to Obsidian");
 });
 
+test("the check of the engine costs one row, not every row of the view", async () => {
+  let errors = 0;
+  const table = { get unknownFunctionValue() { errors += 1; return "Error: Unknown function oobbCanaryMissingFunction."; } };
+  const query = await queryRoute({ notes: Array.from({ length: 40 }, (_, index) => `Notes/n${index}.md`), table, baseText: JSON.stringify({ views: [{ type: "table", name: "V", order: ["file.name"] }] }) });
+  for (const expected of [1, 1]) {
+    assert.equal((await query({ evaluate: false })).payload.total, 40);
+    assert.equal(errors, expected, "once for this engine");
+  }
+});
+
 test("a view that would block Obsidian for seconds keeps its plain list", async () => {
   const many = (count, property) => { const notes = Array.from({ length: count }, (_, index) => `Notes/m${index}.md`);
     return { notes, values: Object.fromEntries(notes.map((name, index) => [name, { [property]: property === "note.state" ? `s${index}` : "x" }])) }; };
@@ -405,8 +415,7 @@ test("evaluate returns the engine's rows, view limit and formula values", async 
   assert.deepEqual(payload.warnings, []);
   // The engine evaluated the exact bytes the snapshot proves.
   assert.equal(payload.baseSnapshot.sha256, sha256);
-  // One call selects the rows, one computes the formulas of the page.
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3, "the rows, the check of the engine, the formulas");
 });
 
 test("public queries refuse when the engine cannot select rows", async () => {
@@ -566,7 +575,7 @@ test("formulas are computed for the requested page only", async () => {
   assert.deepEqual(payload.rows.map((row) => row.file.path), MANY.slice(20, 40));
   assert.deepEqual(payload.rows[0].computed, { label: "[[n020.md]]", shout: "n020.md!" });
   assert.deepEqual(counts, { label: 20, shout: 20 }, "only the 20 rows of the page are computed");
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3, "the rows, the check of the engine, the formulas");
 });
 
 test("a request filter on a formula computes every row in chunks of 100", async () => {
@@ -581,8 +590,8 @@ test("a request filter on a formula computes every row in chunks of 100", async 
   assert.equal(payload.source, "engine");
   assert.deepEqual(payload.rows.map((row) => row.file.path), ["Notes/n123.md"]);
   assert.deepEqual(counts, { label: 250, shout: 250 });
-  // One selection call, then three value chunks (100 + 100 + 50 rows).
-  assert.equal(calls.length, 4);
+  // One selection call, the check of the engine, then three value chunks (100 + 100 + 50 rows).
+  assert.equal(calls.length, 5);
 });
 
 test("past 1,000 rows a formula filter is not evaluated, and says so", async () => {
