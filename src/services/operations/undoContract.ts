@@ -123,6 +123,8 @@ export type RunView = {
   linksRepairedOnly: string[];
   /** Notes found empty after Obsidian was closed in the middle of a write: their kept text was put back. */
   emptyNotesFilled?: string[];
+  /** Notes that are empty now although their earlier text is kept here: a stop or the person emptied them, and nothing was written. */
+  notesLeftEmpty?: string[];
   /** Notes with a link that a cut move left behind and that may no longer lead where it did. Nothing was guessed: it stays as it is. */
   linksNotRepaired?: string[];
   /** Notes that someone changed, renamed or deleted after this undo had begun: they are left as they are now. */

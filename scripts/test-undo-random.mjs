@@ -93,12 +93,13 @@ async function sequence(seed) {
       server = start(); }
     if (process.env.TEMPS) console.log(tool, took, Date.now() - began, view.lost ?? view.state ?? view.outcome ?? view.phase ?? view.error?.details?.reasonCode);
     say(tool.replace("obsidian_", ""), args.changeRef?.slice(-6) ?? args.planRef?.slice(-6) ?? args, "→", view.lost ?? view.error?.details?.reasonCode ?? view.state ?? view.outcome ?? view.phase, view.error?.details?.planRef?.slice(-6) ?? "",
-      view.steps?.filter((step) => step.reasonCode).map((step) => `${step.path} ${step.state} ${step.reasonCode}`) ?? "", ...["linksRepairedOnly", "emptyNotesFilled", "linksNotRepaired", "changedSince"].flatMap((list) => view[list]?.length ? [list, view[list]] : []));
+      view.steps?.filter((step) => step.reasonCode).map((step) => `${step.path} ${step.state} ${step.reasonCode}`) ?? "", ...["linksRepairedOnly", "emptyNotesFilled", "notesLeftEmpty", "linksNotRepaired", "changedSince"].flatMap((list) => view[list]?.length ? [list, view[list]] : []));
     return view;
   };
   /** What a `done` promises. */
   const check = (op, view) => {
-    const named = new Set([...view.linksRepairedOnly ?? [], ...view.linksNotRepaired ?? [], ...view.headersReformatted ?? [], ...view.emptyNotesFilled ?? [], ...view.changedSince ?? []]);
+    const named = new Set([...view.linksRepairedOnly ?? [], ...view.linksNotRepaired ?? [], ...view.headersReformatted ?? [], ...view.emptyNotesFilled ?? [], ...view.notesLeftEmpty ?? [], ...view.changedSince ?? []]), leftEmpty = (note) => vault.notes.get(note) === "" && !!view.notesLeftEmpty?.includes(note);
+    for (const note of view.notesLeftEmpty ?? []) assert.equal(vault.notes.get(note), "", `${note} is named as empty`);
     for (const note of view.emptyNotesFilled ?? []) emptied.delete(idOf(note));
     spot();
     // An empty note no longer says who it is: it is followed from path to path.
@@ -107,7 +108,7 @@ async function sequence(seed) {
     const dead = new Set((op.of ?? op).wrong?.map((line) => line.split(" ")[0]));
     const broken = wrong().filter((line) => !view.linksNotRepaired?.some((path) => [path, path.replace(/N(\d)/u, "X$1")].includes(/ (.*?): /u.exec(line)[1])) && !dead.has(line.split(" ")[0]));
     assert.deepEqual(broken, [], "a link no longer leads where it led");
-    for (const [note, text] of vault.notes) if (text === "") assert.ok(emptied.has(home.get(note)) || op.of?.before[note] === "", `${note} is empty and nobody emptied it`);
+    for (const [note, text] of vault.notes) if (text === "") assert.ok(leftEmpty(note) || emptied.has(home.get(note)) || op.of?.before[note] === "", `${note} is empty and nobody emptied it`);
     for (const { id, words } of typed) if (id !== "emptied") assert.ok([...vault.notes.values()].some((text) => text.includes(words)), `lost: ${words}`);
     if (op.kind !== "undo") return;
     // Every note nobody touched since says again, to the byte, what it said before the change that is undone. Being named excuses nothing.
@@ -117,12 +118,15 @@ async function sequence(seed) {
     assert.deepEqual(kept(vault.notes.keys()), kept(Object.keys(wanted)), "every note is back at its path");
     const differ = Object.keys(wanted).filter((note) => vault.notes.get(note) !== wanted[note]);
     // Left empty by a stop, then filled: it is not emptied again, and it is said.
-    assert.deepEqual(differ.filter((note) => !touched(whose(note)) && !(wanted[note] === "" && named.has(note))), [], "to the byte");
+    assert.deepEqual(differ.filter((note) => !touched(whose(note)) && !(wanted[note] === "" && named.has(note)) && !leftEmpty(note)), [], "to the byte");
+    // Empty while its kept text is not: said as such, whoever emptied it. Emptied after its text was back: nothing to say.
+    for (const { action, path } of view.steps) if (action === "restore_text" && vault.notes.get(path) === "" && wanted[path] && !op.early?.has(path)) assert.ok(leftEmpty(path), `${path} is empty and is not named as empty`);
     assert.deepEqual(differ.filter((note) => !named.has(note) && !touched(whose(note))), [], "a note differs and is not named");
   };
   const tool = (op) => op.kind === "undo" ? "obsidian_undo_apply" : "obsidian_note_move_apply";
   const run = async (op, key = op.key, cut = true) => {
     const view = await call(tool(op), { planRef: op.ref, idempotencyKey: key }, cut);
+    op.early = new Set(op.given);
     op.begun = true; op.state = view.state === "done" || view.outcome === "committed" ? "done" : op.kind === "move" && ["conflict", "rejected"].includes(view.outcome) ? "refused" : "open";
     // Renamed or deleted once its text was back: nothing to say.
     for (const step of view.steps ?? []) if (step.action === "restore_text" && step.state === "done" && vault.notes.has(step.path)) (op.given ??= new Set()).add(step.path);

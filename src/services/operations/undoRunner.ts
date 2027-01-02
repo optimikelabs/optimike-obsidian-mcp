@@ -54,11 +54,13 @@ type StepRecord = {
   cut?: boolean;
   /** Notes found empty whose kept text was put back, by this step. */
   filled?: string[];
+  /** Notes that stay empty although a text of theirs is kept here, and no AI emptied them. */
+  empty?: string[];
   /** Cut moves only: notes with a link that could not be made to follow. */
   unrepaired?: string[];
 };
 /** `cut`: no receipt says that this move was finished, the note was only found at its new path. `over`: see `reconcile`. */
-type StepEnd = Pick<StepRecord, "state" | "reasonCode" | "setting" | "blockingPath" | "exact" | "reformatted" | "planRef" | "unrepaired" | "changed"> & { cut?: boolean; over?: boolean };
+type StepEnd = Pick<StepRecord, "state" | "reasonCode" | "setting" | "blockingPath" | "exact" | "reformatted" | "planRef" | "unrepaired" | "changed" | "empty"> & { cut?: boolean; over?: boolean };
 type Prepared = { operation: UndoOperation; exact?: boolean; reformatted?: boolean; fills?: boolean; unrepaired?: string[]; changed?: boolean };
 type MoveStep = Extract<Step, { type: "move" }>;
 class TakenOver extends Error {}
@@ -93,6 +95,7 @@ const MOVED_AWAY = "The note of the step marked undo_note_missing is not where t
 const GONE = "The note to put in the trash is no longer at its path: it went to the trash, or someone renamed or deleted it. This cannot be told apart, so the step is not marked done. Nothing more can be done here: look in the trash and ask the person.";
 const GIVEN_THEN_GONE = "Obsidian was asked to give this note back, and it is not at its path: someone may have renamed it since. Ask the person. Calling obsidian_undo_apply again with the same arguments creates it once more.";
 const FILLED = "The notes in emptyNotesFilled were empty, and their text was put back: Obsidian can leave a note empty when it is closed while it writes. Tell the person, who may have emptied one on purpose.";
+const LEFT_EMPTY = "The notes in notesLeftEmpty are empty now: Obsidian was closed while it wrote them, or the person emptied them. Nothing tells which, so they are left empty. Tell the person. This server still keeps their earlier text: preview the undo of that move again (obsidian_undo_plan, new idempotencyKey). If its warning empty_notes_get_text_back names them, applying it puts the text back, and takes the move back too. If not, the person can look in File recovery in Obsidian.";
 const LEFT_BEHIND = "The notes in linksNotRepaired may have a link that no longer leads where it did: Obsidian was closed while it repaired them, and nothing says for certain which note the link meant, or someone renamed or deleted the note meanwhile. They are left as they are. Tell the person, who can check these links.";
 const UNDO_GIVES_BACK = "Undoing these moves (obsidian_undo_plan with this planRef as changeRef) gives every note its exact text back.";
 /** An earlier call of this run may have written. */
@@ -140,20 +143,21 @@ export class UndoRunner implements StepRunner {
     for (const { step, state: done, exact } of steps) if (done === "done" && "operationId" in step && step.type !== "trash") texts.set(step.path, exact !== false);
     const stopped = run.kind === "undo" && state !== "done" ? steps.find((record) => ["refused", "uncertain"].includes(record.state)) : undefined;
     const away = stopped?.reasonCode === "undo_note_missing" && ["move", "trash", "recreate"].includes(stopped.step.type), changedNote = stopped?.state === "refused" && stopped.reasonCode === "undo_note_changed";
-    const changed = steps.filter((record) => record.state === "done" && record.changed).map(({ step }) => (step as { path: string }).path);
+    const changed = steps.filter((record) => record.state === "done" && record.changed && !record.empty).map(({ step }) => (step as { path: string }).path);
     // Under the name the note has once the moves that followed are made.
     const nowAt = (path: string, index: number) => steps.slice(index + 1).reduce((at, { step, state: done }) => step.type === "move" && done === "done" && step.from === at ? step.to : at, path);
     const filled = [...new Set(steps.flatMap((record) => record.step.type === "move" || record.state === "done" ? record.filled ?? [] : []))], unrepaired = [...new Set(steps.flatMap((record, index) => (record.unrepaired ?? []).map((path) => nowAt(path, index))))].filter((path) => texts.get(path) !== true);
+    const empty = [...new Set(steps.flatMap((record, index) => (record.empty ?? []).map((path) => nowAt(path, index))))].filter((path) => texts.get(path) !== true);
     const guidance = [...(missing ? [permissionMessage(missing, true)] : unannounced ? [unannouncedGuidance(steps.some((record) => record.state === "done"))]
-      : changedNote ? [noteChangedGuidance(steps.some((record) => record.state === "done"))] : away ? [stopped.step.type === "move" ? MOVED_AWAY : stopped.step.type === "trash" ? GONE : GIVEN_THEN_GONE] : []), ...(changed.length ? [CHANGED] : []), ...(filled.length ? [FILLED] : []), ...(unrepaired.length ? [LEFT_BEHIND, ...(run.kind === "moves" ? [UNDO_GIVES_BACK] : [])] : [])];
+      : changedNote ? [noteChangedGuidance(steps.some((record) => record.state === "done"))] : away ? [stopped.step.type === "move" ? MOVED_AWAY : stopped.step.type === "trash" ? GONE : GIVEN_THEN_GONE] : []), ...(changed.length ? [CHANGED] : []), ...(filled.length ? [FILLED] : []), ...(empty.length ? [LEFT_EMPTY] : []), ...(unrepaired.length ? [LEFT_BEHIND] : []), ...(run.kind === "moves" && (unrepaired.length || empty.length) ? [UNDO_GIVES_BACK] : [])];
     return {
       contractVersion: UNDO_CONTRACT_VERSION, planRef: RUN_PREFIXES[run.kind] + run.runId, state, ...(run.changeRef ? { changeRef: run.changeRef } : {}),
       steps: steps.map(({ step, state: stepState, reasonCode, setting, blockingPath, planRef }, index) => ({ index, action: step.type,
         path: step.type === "move" ? step.from : step.path, ...(step.type === "move" ? { newPath: step.to } : {}), state: stepState,
         ...(reasonCode ? { reasonCode } : {}), ...(missing && setting ? { setting } : {}), ...(blockingPath && !this.denied(blockingPath) ? { blockingPath } : {}), ...(planRef ? { planRef } : {}) })),
       exactNotes: [...texts].filter(([path, exact]) => exact && !reformatted.includes(path)).length,
-      linksRepairedOnly: [...texts].filter(([path, exact]) => !exact && !unrepaired.includes(path) && !changed.includes(path)).map(([path]) => path),
-      ...(filled.length ? { emptyNotesFilled: filled } : {}), ...(unrepaired.length ? { linksNotRepaired: unrepaired } : {}),
+      linksRepairedOnly: [...texts].filter(([path, exact]) => !exact && !unrepaired.includes(path) && !changed.includes(path) && !empty.includes(path)).map(([path]) => path),
+      ...(filled.length ? { emptyNotesFilled: filled } : {}), ...(empty.length ? { notesLeftEmpty: empty } : {}), ...(unrepaired.length ? { linksNotRepaired: unrepaired } : {}),
       ...(changed.length ? { changedSince: changed } : {}),
       ...(reformatted.length ? { headersReformatted: reformatted } : {}),
       ...(guidance.length ? { guidance: guidance.join(" ") } : {}),
@@ -229,7 +233,7 @@ export class UndoRunner implements StepRunner {
         const unfinished = end.state === "done" && record.step.type === "move" ? [...(record.earlier ?? []), ...(cut ? [end.planRef!] : [])] : [];
         if (unfinished.length) {
           // Obsidian was closed during this move and will not go on by itself. Until its links follow, the step is not done.
-          Object.assign(record, { unrepaired: undefined, cut: true });
+          Object.assign(record, { unrepaired: undefined, empty: undefined, cut: true });
           let mended: "done" | "later" | StepEnd = "done";
           for (const planRef of unfinished) if (mended === "done")
             mended = await runTrace.run({ runId, index }, () => this.finishCutMove(runId, index, steps, record, record.step as MoveStep, planRef, started + budgetMs, execution));
@@ -247,7 +251,7 @@ export class UndoRunner implements StepRunner {
       state = "done";
       save(state);
       // Nothing is left of a cut: a note found empty later was emptied by someone.
-      if (!steps.some((record) => record.unrepaired?.length)) for (const record of steps) if (record.cut) try { this.store().setOutcome(operationOf(record.planRef!), "committed"); } catch { /* A full disk: the run is done all the same. */ }
+      if (!steps.some((record) => record.unrepaired?.length || record.empty?.length)) for (const record of steps) if (record.cut) try { this.store().setOutcome(operationOf(record.planRef!), "committed"); } catch { /* A full disk: the run is done all the same. */ }
       return this.viewOf(this.require(runId));
     } catch (error) {
       let stored: StoredRun | undefined;
@@ -492,7 +496,7 @@ export class UndoRunner implements StepRunner {
   private async finishCutMove(runId: string, index: number, steps: readonly StepRecord[], record: StepRecord, step: MoveStep, planRef: string, until: number, execution: Execution): Promise<"done" | "later" | StepEnd> {
     const operation = operationOf(planRef), seq = this.store().getChange(operation)?.seq ?? 0;
     const given = new Set(steps.flatMap((other) => other.step.type === "restore_text" && !isCanvasPath(other.step.path) ? [other.step.path] : []));
-    const images = this.store().imagePaths(operation).map((image) => image.path), unrepaired = new Set<string>(record.unrepaired);
+    const images = this.store().imagePaths(operation).map((image) => image.path), unrepaired = new Set<string>(record.unrepaired), empty = new Set<string>(record.empty);
     try {
       for (const before of new Set(images.length ? images : [step.from, ...step.affects ?? []])) {
         const path = before === step.from ? step.to : before, kept = this.store().imageText(operation, before);
@@ -506,7 +510,7 @@ export class UndoRunner implements StepRunner {
           const fills = kept !== undefined && !isBlank(kept) && isBlank(now.content) && !this.emptiedByAi(path, seq);
           const { text: next, doubt } = await this.mended(fills ? this.lastText(path, seq) ?? kept : now.content, before, step, steps, kept);
           if (doubt) unrepaired.add(path);
-          if (next === now.content) break;
+          if (next === now.content) { if (this.staysEmpty(next, kept ?? "", path, seq)) empty.add(path); break; }
           const write = this.engine.restoreText({ path, text: next, expectedSha256: now.sha256 }), key = `undo:${runId}:${index}:links:${randomUUID()}`;
           const named = record.filled;
           // Recorded before the write: said even if this server stops just after it.
@@ -517,7 +521,7 @@ export class UndoRunner implements StepRunner {
           if (receipt?.outcome === "committed" || (receipt && !settledWithoutEffect(receipt.outcome) && (await this.engine.read(path))?.content !== now.content)) break;
           record.filled = named;
           // Someone wrote in between: read again. Otherwise the note stays as it is, and is named.
-          if (retry >= CONFLICT_RETRIES || (refusal && reasonOf(refusal) !== CONTENT_CHANGED && reasonOf(refusal) !== "undo_note_changed")) { unrepaired.add(path); break; }
+          if (retry >= CONFLICT_RETRIES || (refusal && reasonOf(refusal) !== CONTENT_CHANGED && reasonOf(refusal) !== "undo_note_changed")) { (fills ? empty : unrepaired).add(path); break; }
           await this.sleep(150 * (retry + 1));
         }
       }
@@ -526,6 +530,7 @@ export class UndoRunner implements StepRunner {
       throw error;
     }
     record.unrepaired = unrepaired.size ? [...unrepaired] : undefined;
+    record.empty = empty.size ? [...empty] : undefined;
     return "done";
   }
   /**
@@ -585,6 +590,12 @@ export class UndoRunner implements StepRunner {
     return isBlank(now) && !isBlank(kept) && (interrupted || (change.kind === "move" && !wentToItsEnd(change))) && !this.emptiedByAi(path, change.seq);
   }
 
+  /** Left empty, while a text of this note is kept here and no AI emptied it: never passed over in silence. */
+  private staysEmpty(now: string, kept: string, path: string, seq: number): boolean {
+    if (!isBlank(now) || this.emptiedByAi(path, isBlank(kept) ? 0 : seq)) return false;
+    return !isBlank(kept) || [...this.store().changes()].some((change) => !isBlank(this.store().imageText(change.operationId, path) ?? ""));
+  }
+
   private async prepare({ step, interrupted, landed }: StepRecord, steps: readonly StepRecord[]): Promise<Prepared | StepEnd> {
     if (step.type === "ensure_folder") return refuse("undo_step_refused", {}, "Folders are not created here.");
     if (step.type === "move") {
@@ -630,7 +641,7 @@ export class UndoRunner implements StepRunner {
         const end = await this.mended(text, step.path === move.to ? move.from : step.path, move, steps, before[0]?.text);
         text = end.text; doubt ||= end.doubt;
       }
-      const end = { exact: false, ...(landed || change.kind !== "move" ? { changed: true } : {}), ...(doubt ? { unrepaired: [step.path] } : {}) };
+      const end = { exact: false, ...(landed || change.kind !== "move" ? { changed: true } : {}), ...(doubt ? { unrepaired: [step.path] } : {}), ...(this.staysEmpty(text, kept, step.path, change.seq) ? { empty: [step.path] } : {}) };
       return text === now.content ? { state: "done", ...end } : { operation: this.engine.restoreText({ path: step.path, text, expectedSha256: now.sha256 }), fills, ...end };
     }
     const text = withCurrentDates(kept, now.content, change.dateKeys);
