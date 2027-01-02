@@ -107,7 +107,11 @@ export class UndoVault {
     if ([...this.notes.keys()].some((note) => note.toLowerCase() === destinationPath.toLowerCase())) refuse(400, "destination_not_free");
     const folders = destinationPath.split("/").slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join("/")).filter((folder) => !this.folders.has(folder));
     if (folders.length && !this.createsFolders) refuse(400, "destination_not_free");
-    return sealNativeMove({ ...(folders.length ? { createsFolders: folders } : {}), bindingFingerprint: sha256(this.binding + "move"), sourcePath, destinationPath, updateLinks: this.updateLinks !== false, notes: this.neighborhood(sourcePath, destinationPath, limit) });
+    const notes = this.neighborhood(sourcePath, destinationPath, limit), known = new Set(notes.map((note) => note.path));
+    const seal = sealNativeMove({ ...(folders.length ? { createsFolders: folders } : {}), bindingFingerprint: sha256(this.binding + "move"), sourcePath, destinationPath, updateLinks: this.updateLinks !== false, notes,
+      attracted: notes.filter((note) => note.path !== sourcePath && !note.references.some((link) => link.targetPath === sourcePath)).map((note) => note.path) });
+    // Beside a seal that keeps no link: every path these notes cite, or that cites them.
+    return seal.notes[0].references || this.hidesLinked ? seal : { ...seal, linked: [...new Set(notes.flatMap((note) => [...note.references.flatMap((link) => link.targetPath ?? []), ...note.backlinks.map((link) => link.sourcePath)]))].filter((path) => !known.has(path)) };
   }
   form(note, source) {
     if (this.linkFormat === "absolute") return bare(note);

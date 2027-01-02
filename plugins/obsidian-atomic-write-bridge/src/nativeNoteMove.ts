@@ -3,6 +3,7 @@ import {
   NATIVE_MOVE_BASE_REFERENCES,
   NATIVE_MOVE_MAX_NEIGHBORS,
   NATIVE_MOVE_MAX_REFERENCES,
+  isShortSeal,
   nativeDigest,
   nativeGraphDigest,
   nativeMovePaths,
@@ -11,6 +12,7 @@ import {
   type NativeMoveApply,
   type NativeMoveObservation,
   type NativeMovePreflight,
+  type NativeMovePreflightAnswer,
   type NativeSemanticNote,
 } from "../../../src/services/nativeNoteMoveContract.js";
 
@@ -125,14 +127,18 @@ export class NativeNoteMoveService {
   }
 
   /** `limit`: how many citing files the caller can follow. A server that names none reads only the seal that keeps every link. */
-  async preflight(source: string, destination: string, limit: number = NATIVE_MOVE_BASE_NEIGHBORS): Promise<NativeMovePreflight> {
+  async preflight(source: string, destination: string, limit: number = NATIVE_MOVE_BASE_NEIGHBORS): Promise<NativeMovePreflightAnswer> {
+    const { plan, linked } = await this.settled(source, destination, limit);
+    return isShortSeal(plan.notes) ? { ...plan, linked } : plan;
+  }
+  private async settled(source: string, destination: string, limit: number): Promise<{ plan: NativeMovePreflight; linked: string[] }> {
     for (const until = Date.now() + SETTLE_WAIT_MS; ;) {
       try { return await this.observe(source, destination, limit); }
       catch (error) { if (!(error instanceof NativeMoveUnsettled) || Date.now() >= until) throw error; }
       await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
     }
   }
-  private async observe(source: string, destination: string, limit: number): Promise<NativeMovePreflight> {
+  private async observe(source: string, destination: string, limit: number): Promise<{ plan: NativeMovePreflight; linked: string[] }> {
     const paths = nativeMovePaths(source, destination);
     if (!this.host.enabled()) throw new Error("native_moves_disabled");
     const updateLinks = this.host.preference();
@@ -152,8 +158,13 @@ export class NativeNoteMoveService {
     const notes = [first];
     for (const path of incoming) notes.push(await this.host.note(path, false, maxReferences));
     this.host.assertSettled(notes.map((note) => note.path));
-    return sealNativeMove({ ...paths, bindingFingerprint: this.host.binding(), updateLinks,
-      ...(createsFolders.length ? { createsFolders } : {}), notes });
+    const cites = new Set(first.backlinks.map((item) => item.sourcePath)), known = new Set(notes.map((note) => note.path)), linked = new Set<string>();
+    for (const note of notes) {
+      for (const { targetPath } of note.references) if (targetPath !== null && !known.has(targetPath)) linked.add(targetPath);
+      for (const { sourcePath } of note.backlinks) if (!known.has(sourcePath)) linked.add(sourcePath);
+    }
+    return { linked: [...linked], plan: sealNativeMove({ ...paths, bindingFingerprint: this.host.binding(), updateLinks,
+      ...(createsFolders.length ? { createsFolders } : {}), attracted: attracted.filter((path) => path !== paths.sourcePath && !cites.has(path)), notes }) };
   }
 
   async apply(request: NativeMoveApply): Promise<NativeMoveObservation> {
@@ -186,7 +197,7 @@ export class NativeNoteMoveService {
     let mayHaveDispatched = false;
     try {
       if (request.bindingFingerprint !== this.host.binding()) throw new NativeMoveBeforeEffectConflict();
-      const plan = await this.preflight(request.sourcePath, request.destinationPath, NATIVE_MOVE_MAX_NEIGHBORS);
+      const { plan } = await this.settled(request.sourcePath, request.destinationPath, NATIVE_MOVE_MAX_NEIGHBORS);
       if (plan.preconditionDigest !== request.preconditionDigest) throw new NativeMoveBeforeEffectConflict();
       const cost = Buffer.byteLength(JSON.stringify(plan), "utf8");
       if (!this.reserve(cost, 0)) throw new Error("native_move_capacity");

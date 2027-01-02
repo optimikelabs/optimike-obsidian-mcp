@@ -80,9 +80,15 @@ export type NativeMovePreflight = {
   /** Folders the move creates, parents first. Absent when the destination folder exists. */
   createsFolders?: string[];
   notes: NativeSealedNote[];
+  /** Short form only: the sealed files that do not cite the moved note, but another one of the name it leaves or takes. */
+  attracted?: string[];
   preconditionDigest: string;
   expectedGraphDigest: string;
 };
+/** What the Bridge sends. `linked`, beside a short seal and outside it: every path its notes cite, or that cites them.
+ * A seal that keeps its links shows them itself. Read to refuse what touches a closed folder, then dropped: never stored, never told. */
+export type NativeMovePreflightAnswer = NativeMovePreflight & { linked?: string[] };
+export const isShortSeal = (notes: readonly NativeSealedNote[]): boolean => !notes.every(keepsLinks);
 /** A link that leads to no note yet. `path` is null for a file of a closed folder; `asked`: the path it asks for, in lower case. */
 export type WaitingLink = { path: string | null; asked: string };
 export type NativeMoveApply = {
@@ -156,7 +162,7 @@ function sealed(input: NativeMoveSealInput, notes: NativeSealedNote[], expectedG
     // Left out when empty: every other seal keeps the bytes of earlier versions.
     ...(input.createsFolders?.length ? { createsFolders: [...input.createsFolders] } : {}),
     notes,
-    ...(notes.every(keepsLinks) ? {} : { expectedGraphDigest }),
+    ...(isShortSeal(notes) ? { ...(input.attracted?.length ? { attracted: [...input.attracted].sort(ordinal) } : {}), expectedGraphDigest } : {}),
   };
   if (Buffer.byteLength(JSON.stringify(canonical), "utf8") > NATIVE_MOVE_MAX_PLAN_BYTES) {
     throw new Error("move_snapshot_byte_limit");
@@ -173,6 +179,7 @@ function assertSealable(input: NativeMoveSealInput, notes: readonly NativeSealed
       !notes.some((note) => note.path === input.sourcePath)) {
     throw new Error("invalid_move_snapshot");
   }
+  if (input.attracted?.some((path) => path === input.sourcePath || !notes.some((note) => note.path === path))) throw new Error("invalid_move_snapshot");
   for (const note of notes) {
     nativeCitingPath(note.path);
     if (!/^[a-f0-9]{64}$/u.test(note.sha256)) throw new Error("invalid_or_unbounded_move_snapshot");
@@ -222,6 +229,7 @@ export function verifyNativeMovePreflight(input: unknown): NativeMovePreflight {
     sourcePath: value.sourcePath, destinationPath: value.destinationPath,
     bindingFingerprint: value.bindingFingerprint, updateLinks: value.updateLinks,
     ...(value.createsFolders === undefined ? {} : { createsFolders: value.createsFolders }),
+    ...(value.attracted === undefined ? {} : { attracted: value.attracted }),
   });
   if (value.preconditionDigest !== verified.preconditionDigest || value.expectedGraphDigest !== verified.expectedGraphDigest) {
     throw new Error("move_preflight_digest_mismatch");

@@ -1,6 +1,6 @@
 import type { ObsidianRestApiService } from "../obsidianRestAPI/service.js";
 import type { AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
-import { isCanvasPath, NATIVE_MOVE_BASE_NEIGHBORS, NATIVE_MOVE_BASE_REFERENCES, NATIVE_MOVE_MAX_REFERENCES, nativeMoveNeighborLimit, type NativeMoveApply } from "../nativeNoteMoveContract.js";
+import { isCanvasPath, NATIVE_MOVE_BASE_NEIGHBORS, NATIVE_MOVE_BASE_REFERENCES, NATIVE_MOVE_MAX_REFERENCES, nativeMoveNeighborLimit, type NativeMoveApply, type NativeMovePreflightAnswer } from "../nativeNoteMoveContract.js";
 import type { NativeNoteMoveBackend } from "./nativeNoteMoveOperationAdapter.js";
 import { requestContextService } from "../../utils/index.js";
 import { assertNoFoldedSibling } from "../noteNameMcp.js";
@@ -35,7 +35,10 @@ export class RestNativeNoteMoveBackend implements NativeNoteMoveBackend {
     // Windows/macOS fold case and Unicode form: refuse a name that would collide with a sibling there.
     if (siblings) assertNoFoldedSibling(destinationPath.slice(slash + 1), siblings);
     // An older Bridge refuses a field it does not know.
-    return this.rest.nativeNoteMovePreflight({ contractVersion: 1, sourcePath, destinationPath, ...(maxNeighbors > NATIVE_MOVE_BASE_NEIGHBORS ? { maxNeighbors } : {}) }, context);
+    const answer = await this.rest.nativeNoteMovePreflight({ contractVersion: 1, sourcePath, destinationPath, ...(maxNeighbors > NATIVE_MOVE_BASE_NEIGHBORS ? { maxNeighbors } : {}) }, context);
+    // The guard of closed folders has read it; it is no part of the plan.
+    if (answer && typeof answer === "object") delete (answer as NativeMovePreflightAnswer).linked;
+    return answer;
   }
   /** An older Bridge cannot tell: nothing is announced then, as before. */
   async waiting(destinationPath: string) {

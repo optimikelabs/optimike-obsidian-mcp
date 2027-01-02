@@ -35,7 +35,13 @@ async function setup(name, env) {
     for (const [note, text] of Object.entries(notes)) vault.set(note, text);
   };
   context.plan = (changeRef, key = randomUUID()) => context.server.call("obsidian_undo_plan", { changeRef, idempotencyKey: key }).then((plan) => Object.assign(plan, { key }));
-  context.apply = (plan) => context.server.call("obsidian_undo_apply", { planRef: plan.planRef, idempotencyKey: plan.key });
+  context.apply = async (plan) => {
+    for (;;) {
+      const view = await context.server.call("obsidian_undo_apply", { planRef: plan.planRef, idempotencyKey: plan.key });
+      // A long undo on a busy machine gives the hand back after twenty seconds: the same call goes on.
+      if (view.state !== "in_progress" || view.nextAction !== "apply") return view;
+    }
+  };
   context.undo = async (changeRef) => {
     const before = vault.effects.length, plan = await context.plan(changeRef);
     assert.equal(plan.isError, false, JSON.stringify(plan));
@@ -1725,17 +1731,45 @@ sections["closed-crowded"] = async () => {
   await t.end();
 };
 
-// A closed index too large to follow reads like any closed note that cites. An open one may hold links to closed notes: they are not its text's business.
+// A closed index too large to follow reads like any closed note that cites. An open one with a link to a closed note is refused too, as a short note is.
 sections["closed-large-index"] = async () => {
   const t = await closedSetup("closed-large-index"), long = (links, other) => `[[A]]\n${`[[${other}]]\n`.repeat(links - 1)}`;
   for (const [links, closed] of [[2001, true], [3, true], [2000, false]]) {
     t.reset({ "Notes/A.md": "a\n", "Notes/c.md": "c\n", "Privé/Journal.md": closed ? long(links, "c") : "intime\n", ...(closed ? {} : { "Notes/Index.md": long(links, "Journal") }) }, ["Notes", "Privé"]);
     await t.close();
-    const before = t.vault.bytes(), view = await t.server.write("obsidian_note_move", { sourcePath: "Notes/A.md", destinationPath: "Notes/B.md" }).catch((error) => error);
-    const plan = closed ? await t.server.call("obsidian_note_move_plan", { sourcePath: "Notes/A.md", destinationPath: "Notes/B.md", idempotencyKey: randomUUID() }) : view;
+    const before = t.vault.bytes(), plan = await t.server.call("obsidian_note_move_plan", { sourcePath: "Notes/A.md", destinationPath: "Notes/B.md", idempotencyKey: randomUUID() });
     t.silent(plan, `${links}`);
-    if (closed) assert.deepEqual([plan.error?.details?.reasonCode, plan.error?.details?.blockingPath, t.vault.bytes()], ["denied_folder", undefined, before], JSON.stringify(plan));
-    else { assert.equal(view.outcome, "committed", JSON.stringify(view)); assert.equal(t.vault.notes.get("Privé/Journal.md"), "intime\n"); }
+    assert.deepEqual([plan.error?.details?.reasonCode, plan.error?.details?.blockingPath, t.vault.bytes()], ["denied_folder", undefined, before], JSON.stringify(plan));
+  }
+  await t.end();
+};
+
+// The rule of closed notes is the same whatever the number of notes: what the plan does not keep is checked before it is given.
+sections["closed-short"] = async () => {
+  const t = await closedSetup("closed-short"), plan = (to) => t.server.call("obsidian_note_move_plan", { sourcePath: "Notes/A.md", destinationPath: to, idempotencyKey: randomUUID() });
+  const notes = (count) => ({ "Notes/A.md": "a\n", ...Object.fromEntries([...Array(count).keys()].map((i) => [`Notes/N${i}.md`, "[[A]]\n"])) });
+  await t.close();
+  for (const count of [15, 16, 17, 40]) {
+    // The name of a closed note, which an open note cites by its name alone: Obsidian would write its whole path there.
+    t.reset({ ...notes(count), "Notes/Curieux.md": "[[Journal]]\n", "Privé/RH/Journal.md": "intime\n" }, ["Notes", "Privé"]);
+    const before = t.vault.bytes(), taken = await plan("Notes/Journal.md");
+    assert.deepEqual([taken.error?.details?.reasonCode, t.vault.bytes()], ["denied_folder", before], `${count}: ${JSON.stringify(taken)}`);
+    assert.doesNotMatch(JSON.stringify(taken), /Priv|intime|RH/u);
+    // A closed note that cites one of them, once or twice, or that one of them cites: never a digest that tells it.
+    const seen = [];
+    for (const [cited, closed] of [["[[A]]\n", "intime\n"], ["[[A]]\n", undefined], ["[[A]]\n", "[[N3]]\n"], ["[[A]]\n", "[[N3]] [[N3]]\n"], ["[[A]] [[Journal]]\n", "intime\n"]]) {
+      t.reset({ ...notes(count), "Notes/N3.md": cited, ...(closed ? { "Privé/Journal.md": closed } : {}) }, ["Notes", "Privé"]);
+      const view = await plan("Notes/B.md");
+      t.silent(view, `${count}`);
+      seen.push(view.error?.details?.reasonCode ?? [view.expectedGraphDigest, view.planDigest, view.beforeProof, view.affectedPaths, view.affectedPathsTotal]);
+    }
+    assert.ok(Array.isArray(seen[0]));
+    assert.deepEqual(seen.slice(1), [seen[0], "denied_folder", "denied_folder", "denied_folder"], `${count}`);
+    // A Bridge that does not give these paths: nothing can be checked, so nothing is planned.
+    t.vault.hidesLinked = true;
+    t.reset(notes(count), ["Notes", "Privé"]);
+    assert.equal((await plan("Notes/B.md")).error?.details?.reasonCode, count > 16 ? "denied_folder" : undefined);
+    t.vault.hidesLinked = false;
   }
   await t.end();
 };

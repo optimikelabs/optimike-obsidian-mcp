@@ -38,6 +38,7 @@ const Snapshot = z.object({
     }).strict()).min(1).max(NATIVE_MOVE_BASE_NEIGHBORS + 1),
     z.array(z.object({ path: z.string().max(1024), sha256: Hash }).strict()).min(1).max(NATIVE_MOVE_MAX_NEIGHBORS + 1),
   ]),
+  attracted: z.array(z.string().max(1024)).max(NATIVE_MOVE_MAX_NEIGHBORS).optional(),
   preconditionDigest: Hash, expectedGraphDigest: Hash,
 }).strict();
 const Observation = z.object({

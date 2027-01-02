@@ -161,6 +161,23 @@ test("a note may hold two thousand links, for a server that asks for it; one mor
     } finally { b.close(); }
   }
 });
+test("beside a plan that keeps no link, every path its notes cite or that cites them is told, outside what is sealed", async () => {
+  const cites = (...targets: string[]) => ({ links: targets, to: Object.fromEntries(targets.map((target) => [target, `${target}.md`])) });
+  const crowd = (count: number) => Object.fromEntries([...Array(count).keys()].map((i) => [`N${i}.md`, cites("Hub")]));
+  for (const count of [15, 16]) {
+    const b = await bridge({ "Hub.md": {}, ...crowd(count), "N3.md": cites("Hub", "Cited"), "Cited.md": {}, "Citing.md": cites("N4"), "Far/Free.md": {}, "Short.md": { links: ["Free"], to: { Free: "Far/Free.md" } }, "Else.md": cites("Cited") });
+    try {
+      const plan = await b.plan("New.md", "Hub.md", { maxNeighbors: 200 });
+      assert.equal("linked" in plan, false, "the links are in the plan");
+      // The name of another note is taken: one more file, which does not cite the moved one.
+      const { linked, ...taken } = await b.plan("Free.md", "Hub.md", { maxNeighbors: 200 });
+      assert.deepEqual([linked?.sort(), taken.attracted], count === 16 ? [["Cited.md", "Citing.md", "Far/Free.md"], ["Short.md"]] : [undefined, undefined]);
+      const { preconditionDigest, bindingFingerprint } = taken;
+      assert.equal((await b.apply({ sourcePath: "Hub.md", destinationPath: "Free.md", preconditionDigest, bindingFingerprint })).outcome, "committed");
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    } finally { b.close(); }
+  }
+});
 test("files that wait for the name are told by their own route, and never stop or enter the move", async () => {
   // More than sixteen of them, one someone types in, an unreadable Canvas, and the repair of links switched off.
   const many = Object.fromEntries([...Array(17).keys()].map((i) => [`W${i}.md`, { links: ["Sheet"] }]));

@@ -2,7 +2,7 @@ import type { AxiosRequestConfig } from "axios";
 import { parse as parseYaml } from "yaml";
 import { deniedFolderRefusal, deniedFolders } from "./deniedFolders.js";
 import { isHiddenVaultPath } from "./hiddenVaultPath.js";
-import type { WaitingLink } from "./nativeNoteMoveContract.js";
+import { isShortSeal, type NativeMovePreflightAnswer, type WaitingLink } from "./nativeNoteMoveContract.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type {
   BaseConfigResponse, BaseSchemaResponse, BasesListResponse,
@@ -132,6 +132,9 @@ async function neighbourhood<T>(request: AxiosRequestConfig, send: Send): Promis
   try {
     const answer = await send<T>(request);
     if (namesDeniedPath(answer, NEIGHBOUR_KEYS)) refuse();
+    const { notes, linked } = answer as Partial<NativeMovePreflightAnswer>;
+    // A seal without its links says beside it where they lead: the same rule whatever the number of notes. Not said, not allowed.
+    if (Array.isArray(notes) && isShortSeal(notes) && !(Array.isArray(linked) && linked.every(path => typeof path === "string" && visible(path)))) refuse();
     return answer;
   } catch (error) {
     // The file in the way of a move is named by the bridge in its refusal.
