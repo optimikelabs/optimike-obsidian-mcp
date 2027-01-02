@@ -56,6 +56,30 @@ export class UndoService {
     refuse("undo_already_undone", { redoRef: planRef, planRef },
       "The undo of this change was started and is not finished. To finish it, call obsidian_undo_apply with this planRef and any idempotencyKey: the steps done are not repeated. To bring the change back instead, undo redoRef.");
   }
+  /**
+   * An undo or a batch called again after something took it back, even by half, would move the notes once more over that.
+   * A run that was taken back and then wholly brought back may go on.
+   */
+  assertNotOvertaken(planRef: string): void {
+    const later = this.takenBackBy(planRef);
+    if (!later) return;
+    const ref = UNDO_PREFIX + later.runId, changeRef = this.store.getRun(planRef.slice(planRef.lastIndexOf(":") + 1))?.changeRef;
+    if (later.state !== "done") refuse("undo_already_undone", { planRef: ref },
+      "This was itself undone since, and that later undo is not finished. Nothing was written now. To finish it, call obsidian_undo_apply with this planRef and any idempotencyKey.");
+    refuse("undo_already_undone", { redoRef: ref, ...(changeRef ? { changeRef } : {}) },
+      `This was itself undone since. Nothing was written now.${changeRef ? " To undo the original change again, call obsidian_undo_plan with this changeRef and a new idempotencyKey." : " To bring it back, undo redoRef."}`);
+  }
+  private takenBackBy(reference: string): StoredRun | undefined {
+    for (const run of this.store.runsOfChange(reference)) {
+      // Begun and not finished, it may have written without an answer: that counts too.
+      if (run.kind !== "undo" || !(this.wrote(run) || this.store.changesOfRun(run.runId).some((change) => change.outcome !== "not_applied"))) continue;
+      const again = this.takenBackBy(UNDO_PREFIX + run.runId);
+      if (!again) return run;
+      // Taken back in its turn: only once that is finished does nothing of it remain.
+      if (again.state !== "done") return again;
+    }
+    return undefined;
+  }
   isUndone(changeRef: string): boolean { return this.undoneBy(changeRef) !== undefined; }
   private wrote(run: StoredRun): boolean {
     return run.state === "done" || this.store.changesOfRun(run.runId).some((change) => change.outcome === "committed");
@@ -105,7 +129,12 @@ export class UndoService {
     return match?.[1] === UNDO_PREFIX ? match[2] : refuse("undo_plan_unavailable");
   }
   view(planRef: string): Promise<RunView> { return this.runner.view(this.runId(planRef)); }
-  apply(planRef: string, key: string): Promise<RunView> { return this.runner.run(this.runId(planRef), key, APPLY_BUDGET_MS); }
+  async apply(planRef: string, key: string): Promise<RunView> {
+    const runId = this.runId(planRef);
+    await this.runner.view(runId); // A reference that no longer exists, or that touches a closed folder, says only that.
+    this.assertNotOvertaken(planRef);
+    return this.runner.run(runId, key, APPLY_BUDGET_MS);
+  }
 
   // --- Preview ----------------------------------------------------------------------------------------------------
 
@@ -127,6 +156,7 @@ export class UndoService {
       for (const change of changes) if (await this.wasApplied(change).catch((error) => this.uncertainStep(error, changeRef, change))) applied.push(change);
       if (applied.length === 0) refuse("undo_not_applied");
       steps = await this.steps(applied, status, warnings);
+      if (steps.length === 0) refuse("undo_text_expired");
     } catch (error) {
       if (isUnavailable(error) && !reasonOf(error)?.startsWith("undo_")) return refuse("undo_requires_obsidian");
       throw error;
@@ -283,7 +313,7 @@ export class UndoService {
       if (change.kind === "move" || (change.kind === "edit" && covered)) continue;
       if (missing) refuse(missing);
       // The cut move had left this note empty, and the undo gave its text back: it is not emptied again.
-      if (change.kind === "edit" && this.runner.redoesCutMove(change) && isBlank(this.store.imageText(change.operationId, path) ?? "")) continue;
+      if (change.kind === "edit" && moves.length && this.runner.redoesCutMove(change) && isBlank(this.store.imageText(change.operationId, path) ?? "")) continue;
       const now = await this.engine.read(path);
       if (change.kind === "delete") {
         this.granted(status, "create", change);

@@ -1090,6 +1090,56 @@ sections.redo = async () => {
   await t.end();
 };
 
+// An undo or a redo left halfway, taken back since, then called again: it says so, and moves nothing.
+sections.overtaken = async () => {
+  const t = await setup("overtaken"), half = async (plan) => {
+    let moves = 0;
+    t.vault.before = (route) => { if (route === "/native-note-move/apply" && ++moves === 2) t.vault.allow.move = false; };
+    const view = await t.apply(plan);
+    t.vault.before = undefined; t.vault.allow.move = true;
+    assert.equal(view.state, "stopped", JSON.stringify(view));
+  };
+  const old = async (plan, redoRef) => { for (const key of [plan.key, "another conversation"]) {
+    const bytes = t.vault.bytes(), effects = t.vault.effects.length, view = await t.server.call("obsidian_undo_apply", { planRef: plan.planRef, idempotencyKey: key });
+    assert.deepEqual([view.error?.details?.reasonCode, view.error?.details?.redoRef, t.vault.effects.length, t.vault.bytes()], ["undo_already_undone", redoRef, effects, bytes], JSON.stringify(view));
+  } };
+  const start = async () => {
+    t.reset({ "A.md": "a\n", "B.md": "b\n", "CA.md": "[[A]]\n", "CB.md": "[[B]]\n" }, ["D"]);
+    const before = t.vault.bytes(), key = randomUUID(), moves = [{ sourcePath: "A.md", destinationPath: "D/A2.md" }, { sourcePath: "B.md", destinationPath: "D/B2.md" }];
+    const { planRef } = await t.server.call("obsidian_note_move_plan", { moves, idempotencyKey: key });
+    assert.equal((await t.server.call("obsidian_note_move_apply", { planRef, idempotencyKey: key })).state, "done");
+    return { before, moved: t.vault.bytes(), undo: await t.plan(planRef) };
+  };
+  const first = await start();
+  await half(first.undo);
+  const redo = await t.undo(first.undo.planRef);
+  assert.deepEqual(t.vault.bytes(), first.moved);
+  await old(first.undo, redo.planRef);
+  // The other way round: a redo left halfway, and undone.
+  const second = await start();
+  await t.apply(second.undo);
+  const again = await t.plan(second.undo.planRef);
+  await half(again);
+  const back = await t.undo(again.planRef);
+  assert.deepEqual(t.vault.bytes(), second.before);
+  await old(again, back.planRef);
+  await t.end();
+};
+// The AI empties a note, this is undone, and the first change ages out: bringing it back is really done, never a "done" that did nothing.
+sections["aged-redo"] = async () => {
+  const t = await setup("aged-redo");
+  t.reset({ "A.md": "texte\n" });
+  const first = await t.server.write("obsidian_note_replace", { path: "A.md", nextContent: "", expectedBeforeSha256: sha256("texte\n") }), undone = await t.undo(first.planRef);
+  await t.server.close();
+  const file = new DatabaseSync(t.server.undoFile), id = first.planRef.slice(first.planRef.lastIndexOf(":") + 1);
+  for (const table of ["images", "changes"]) file.prepare(`DELETE FROM ${table} WHERE operation_id = ?`).run(id);
+  file.close();
+  await t.start();
+  const redone = await t.undo(undone.planRef);
+  assert.deepEqual([redone.steps.length, t.vault.bytes()], [1, { "A.md": "" }]);
+  await t.end();
+};
+
 // --- 7. The server dies around each write of an undo: the same call finishes it, and nothing is written twice ------------
 /** `before`: the request never reaches the vault. `after`: it does, its answer is lost. `late`: it reaches it once another server took over. */
 const cuts = async (when, only) => {

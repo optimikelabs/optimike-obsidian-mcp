@@ -162,6 +162,7 @@ export class NoteMoveBatch {
     for (const step of known.steps) if (step.state !== "done") this.authorize("apply", step.path);
     // Once taken back, finishing the rest would leave the notes in two places.
     this.undo?.assertNotUndone(planRef);
+    this.undo?.assertNotOvertaken(planRef);
     try { return this.worded(await this.known(this.runner.run(runId, key, APPLY_BUDGET_MS))); }
     catch (error) {
       // This call wrote nothing, but an earlier one did: "nothing was written, plan again" would hide the notes already moved.

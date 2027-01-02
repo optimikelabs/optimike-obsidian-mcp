@@ -18,6 +18,8 @@ A preview stays valid for 24 hours. Every step goes through the same governed op
 
 An undo is a change too. To bring the change back (redo), undo the undo: pass its reference as `changeRef` (the `planRef` of the undo, `redoRef` in a refusal, or the `changeRef` of the change of kind `undo` in the list). When Obsidian had closed in the middle of the move you bring back, the links it repairs this time stay: these notes are named in `linksRepairedOnly`, and the preview says `links_repaired_not_exact`.
 
+An undo that was itself undone cannot be called again, even if it was left unfinished: nothing is written, and the refusal (`undo_already_undone`) gives the `changeRef` to preview a new undo.
+
 “Undo that” said twice does not bring the mistake back: once the only change left is an undo, the list answers `ask_person` instead of proposing it. An agent that always takes the first change of the list would go round in circles.
 
 The list marks with `thisConnection` the changes made by the connection that asks. When several changes fit the request, the agent is told to ask the person. A caller whose identity is not verified has no such mark.
