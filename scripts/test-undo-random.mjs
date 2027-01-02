@@ -188,6 +188,8 @@ async function sequence(seed) {
 }
 
 let count = 0, failed = 0;
+// Found by chance, then fixed: two stops, and a person who wrote between them.
+if (!one) for (const seed of [766439]) { try { await sequence(seed); } catch { failed++; } count++; }
 for (let seed = first; seed === first || (!one && Date.now() < until); seed++) { try { await sequence(seed); } catch { failed++; if (!process.argv.includes("--go-on")) break; } count++; }
 server.stop(); await vault.close();
 console.log(`${failed ? "FAIL" : "PASS"} undo random: ${count} sequences from seed ${first}, ${failed} failed`);

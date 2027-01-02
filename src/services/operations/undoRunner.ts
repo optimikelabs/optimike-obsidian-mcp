@@ -51,7 +51,7 @@ type StepRecord = {
 };
 /** `cut`: no receipt says that this move was finished, the note was only found at its new path. */
 type StepEnd = Pick<StepRecord, "state" | "reasonCode" | "setting" | "blockingPath" | "exact" | "reformatted" | "planRef" | "unrepaired"> & { cut?: boolean };
-type Prepared = { operation: UndoOperation; exact?: boolean; reformatted?: boolean; fills?: boolean };
+type Prepared = { operation: UndoOperation; exact?: boolean; reformatted?: boolean; fills?: boolean; unrepaired?: string[] };
 type MoveStep = Extract<Step, { type: "move" }>;
 class TakenOver extends Error {}
 /** One call of `run`: how it records its steps, and the last one it sent to the vault. */
@@ -265,6 +265,7 @@ export class UndoRunner implements StepRunner {
       record.reformatted = prepared.reformatted;
       const end = await this.launch(runId, index, steps, prepared.operation, execution);
       if (end.state === "done" && prepared.exact !== undefined) end.exact = prepared.exact;
+      if (end.state === "done" && prepared.unrepaired) end.unrepaired = prepared.unrepaired;
       if (end.state === "done" && prepared.fills) record.filled = [(record.step as { path: string }).path];
       // The note moved between the reading and the write (a date plugin, an editor): judge the new text again.
       const passing = ["restore_text", "trash"].includes(record.step.type) ? end.reasonCode === "undo_note_changed"
@@ -441,7 +442,7 @@ export class UndoRunner implements StepRunner {
           if (!now) break;
           if (isCanvasPath(path)) { if (now.content === kept && now.content.includes(step.from)) unrepaired.add(path); break; }
           const fills = kept !== undefined && !isBlank(kept) && isBlank(now.content) && !this.emptiedByAi(path, seq);
-          const given = fills ? kept : now.content, text = await this.followed(given, before, step);
+          const given = fills ? this.lastText(path, seq) ?? kept : now.content, text = await this.followed(given, before, step);
           if (text === undefined) unrepaired.add(path);
           const next = text ?? given;
           if (next === now.content) break;
@@ -504,6 +505,19 @@ export class UndoRunner implements StepRunner {
     }
     return false;
   }
+  /**
+   * The text this note had just before the last write made here after `seq`, when nothing says that this write was finished: it
+   * holds what someone wrote since the move, which the text kept by the move does not.
+   */
+  private lastText(path: string, seq: number): string | undefined {
+    for (const change of this.store().changes()) {
+      if (change.seq <= seq) return undefined;
+      if (change.path !== path || change.kind !== "edit" || change.outcome === "not_applied") continue;
+      const text = wentToItsEnd(change) ? undefined : this.store().imageText(change.operationId, path);
+      return text === undefined || isBlank(text) ? undefined : text;
+    }
+    return undefined;
+  }
   /** A note of a move that Obsidian did not finish, or of a write it did not finish, was left empty: its kept text comes back. */
   leftEmpty(now: string, kept: string, path: string, change: StoredChange, interrupted = false): boolean {
     return isBlank(now) && !isBlank(kept) && (interrupted || (change.kind === "move" && !wentToItsEnd(change))) && !this.emptiedByAi(path, change.seq);
@@ -536,7 +550,14 @@ export class UndoRunner implements StepRunner {
     // A citing note moved or deleted since: the move itself is undone, only this text is not given back.
     if (!now) return change.kind === "move" ? { state: "done", exact: false } : { state: "refused", reasonCode: "undo_note_missing" };
     const fills = this.leftEmpty(now.content, kept, step.path, change, interrupted);
-    if (fills) { /* An empty note holds nothing to lose: its text comes back, and the answer says so. */ }
+    // An empty note holds nothing to lose: its text comes back, and the answer says so. What someone wrote in it since the move comes back too.
+    const last = fills ? this.lastText(step.path, change.seq) : undefined;
+    if (last !== undefined && maskedLinksSha256(last) !== maskedLinksSha256(kept)) {
+      let text: string | undefined = last;
+      for (const { step: move } of steps) if (move.type === "move" && text !== undefined) text = await this.followed(text, step.path === move.to ? move.from : step.path, move);
+      return { operation: this.engine.restoreText({ path: step.path, text: text ?? last, expectedSha256: now.sha256 }), exact: false, fills, ...(text === undefined ? { unrepaired: [step.path] } : {}) };
+    }
+    if (fills) { /* The kept text, below. */ }
     else if (change.kind === "move") {
       const cut = !wentToItsEnd(change);
       if (!await this.onlyLinksDiffer(kept, now.content, step.path, change.dateKeys, steps, this.redoesCutMove(change), cut))
