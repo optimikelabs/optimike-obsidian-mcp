@@ -624,6 +624,20 @@ test("without Obsidian too, what a view shows and the rows lack is said", async 
     ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the view is limited to 1, and these rows may not be the ones Obsidian shows."]);
 });
 
+test("without Obsidian, the other files a view shows are announced, never those of an ignored folder", async t => {
+  const root = await vault(t, {
+    "Views.base": `filters: 'file.inFolder("Data")'\nviews:\n  - type: table\n    name: All\n  - type: table\n    name: Short\n    limit: 1\n  - type: table\n    name: Notes\n    filters: 'file.ext == "md"'\n  - type: table\n    name: Open\n    filters: 'status == "open"'\n`,
+    "Data/a.canvas": "{}", "Data/b.md": "---\nstatus: open\n---\n", "Data/c.png": "x", "Data/Ignored/d.png": "x", "Other/e.png": "x",
+    ".obsidian/app.json": JSON.stringify({ userIgnoreFilters: ["Data/Ignored/"] }),
+  });
+  const warnings = async view => (await new HeadlessBaseSelectionService(root).queryBase("Views.base", { view, evaluate: false })).warnings;
+  const said = "Obsidian also shows 2 file(s) that are not notes in this view (Canvas, images, Bases or others). They are not returned or counted here.";
+  assert.deepEqual(await warnings("All"), [said]);
+  assert.deepEqual(await warnings("Short"), [`${said} They can take places in the view limit of 1, so these rows may not be the ones on screen.`]);
+  assert.deepEqual(await warnings("Notes"), []);
+  assert.deepEqual(await warnings("Open"), []);
+});
+
 test("settings exclusions match normalized paths and ambiguous configuration is refused", async t => {
   const root = await vault(t, {
     "Rows.base": 'filters: \'file.inFolder("Data")\'\nproperties:\n  note.score: {}\nviews:\n  - type: table\n    name: Rows\n',

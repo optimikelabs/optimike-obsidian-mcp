@@ -107,7 +107,9 @@ export function fakeBaseQueryHandler(vault, { rows, table = {}, handlerError, re
     const rejection = rejectBase?.(base);
     if (rejection) throw rejection;
     const config = base.views.find((candidate) => candidate.name === view);
-    const entries = rows.filter((row) => matches(base.filters, row) && matches(config.filters, row)).map((row) => Object.assign(new BasesEntry(), {
+    // Like the native handler, it looks at the notes only; the screen looks at every file.
+    const notes = vault.getMarkdownFiles && new Set(vault.getMarkdownFiles().map((note) => note.path));
+    const entries = rows.filter((row) => !notes || notes.has(row.path)).filter((row) => matches(base.filters, row) && matches(config.filters, row)).map((row) => Object.assign(new BasesEntry(), {
       file: { path: row.path },
       getPropertyKeys: () => Object.keys(row.values ?? {}).filter((name) => name.startsWith("note.")).map((name) => name.slice("note.".length)),
       getValue: (id) => id.startsWith("formula.") ? asValue(evaluateExpression(base.formulas[id.slice("formula.".length)], row, table)) : asValue(row.values?.[id]),

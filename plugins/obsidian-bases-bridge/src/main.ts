@@ -40,7 +40,7 @@ import {
   BaseQueryFilterError,
   compileBaseQueryFilter,
 } from "../../../src/services/baseQueryFilter.js";
-import { addedViewColumns, noteColumnValue } from "../../../src/services/baseViewColumns.js";
+import { addedViewColumns, noteColumnValue, otherFilesShown } from "../../../src/services/baseViewColumns.js";
 import {
   BASE_ATOMIC_CONTRACT_VERSION,
   BASE_ATOMIC_REST_PREFIX,
@@ -1755,6 +1755,7 @@ export default class BasesBridgePlugin extends Plugin {
       }
       groups = engine.groups;
       hiddenSort = engine.hiddenSort;
+      addWarnings(otherFilesShown(engine.otherFiles, view?.limit, true));
       const shown: unknown = (rawViews[viewIndex] as { order?: unknown } | undefined)?.order;
       const shows = (column: string) => Array.isArray(shown) && shown.includes(column);
       const groupOf = new Map(groups?.list.flatMap(({ paths }, index) => paths.map((rowPath) => [rowPath, index] as const)));

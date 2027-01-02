@@ -201,6 +201,10 @@ absent et l’ordre reste celui de la liste. C’est aussi le cas au-delà de 2 
 groupes, et au-delà de 1 000 notes pour un groupe ou un tri caché qui lit
 `file.backlinks` : Obsidian ne répondrait plus pendant plusieurs secondes.
 
+La réponse ne contient que des notes. Si l’écran montre aussi des Canvas, des
+images ou d’autres fichiers dans la vue, `warnings` donne leur nombre. Comme à
+l’écran, ils prennent leur place dans la limite de la vue.
+
 Le Bridge 1.3.5 rend aussi les colonnes `file.*` que la vue affiche au-delà du
 nom, du chemin, du dossier, de l’extension, de la taille et des dates :
 `file.tags`, `file.links`, `file.backlinks`, `file.embeds`, `file.properties`,

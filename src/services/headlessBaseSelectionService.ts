@@ -5,6 +5,7 @@ import { config } from "../config/index.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { BaseQueryFilterError, compileBaseQueryFilter } from "./baseQueryFilter.js";
 import { noteColumnValue } from "./baseViewColumns.js";
+import { otherFilesShown } from "./baseViewColumns.js";
 import { baseViewGaps } from "./baseViewGaps.js";
 import { compileBaseExclusions, readBaseExclusionSettings } from "./headlessBaseExclusions.js";
 import { compileHeadlessBaseSelection, requiresDesktop } from "./headlessBaseSelectionCompiler.js";
@@ -349,6 +350,11 @@ export class HeadlessBaseSelectionService {
       } catch { unreadable++; }
     }
     if (unreadable) warnings.push(`Without Obsidian, the columns of the view could not be read in ${unreadable} note(s) of this page.`);
+    // A closed folder is not in `entries` at all: nothing of it is counted.
+    const others = [...entries.values()].filter(entry => entry.colonFileParent === undefined && !entry.excluded &&
+      path.posix.extname(entry.identity).toLowerCase() !== ".md" && selection.matches(entry.diskPath) && !isIgnored(entry.identity) &&
+      selection.matchesProperties(entry.identity, { read: () => undefined, has: () => false }));
+    warnings.push(...otherFilesShown(others.length, viewLimit, false));
     warnings.push(...baseViewGaps(selection.view, pageRows, { ordered: sort.length > 0, grouped: false, sorted: false }));
 
     const after = await reader.readBase(definition.diskPath);

@@ -84,6 +84,7 @@ async function queryRoute({
   Object.assign(vault, {
     read: async (file) => (file.path === BASE_PATH ? baseText : ""),
     getFiles: () => [...files.values()],
+    getMarkdownFiles: () => [...files.values()].filter((file) => file.extension === "md"),
     getFileByPath: (path) => files.get(path) ?? null,
     getAbstractFileByPath: (path) => files.get(path) ?? null,
     on: () => ({}),
@@ -279,6 +280,26 @@ test("a view that would block Obsidian for seconds keeps its plain list", async 
       assert.equal("viewSort" in await ask(many(size, "note.other"), sort(property), count), given, `${property} ${size}`);
     }
   }
+});
+
+test("files that are not notes, which the screen shows, are announced and take their places", async () => {
+  const notes = ["Notes/a.canvas", "Notes/b.md", "Notes/c.png", "Notes/d.md", "Notes/e.md"];
+  const values = { "Notes/b.md": { "note.state": "open" }, "Notes/d.md": { "note.state": "closed" } };
+  const ask = async (view, request = {}) => (await (await queryRoute({ notes, values, baseText: JSON.stringify({ views: [{ type: "table", name: "V", order: ["file.name"], ...view }] }) }))(request)).payload;
+  const names = ({ rows }) => rows.map(({ file }) => file.name).join("");
+  const said = "Obsidian also shows 2 file(s) that are not notes in this view (Canvas, images, Bases or others). They are not returned or counted here.";
+  const all = await ask({});
+  assert.deepEqual([names(all), all.total, all.warnings], ["bde", 3, [said]]);
+  // On screen the limit keeps a, b and c: one note.
+  const limited = await ask({ limit: 3 });
+  assert.deepEqual([names(limited), limited.total, limited.warnings], ["b", 1, [`${said} They take places in the view limit of 3.`]]);
+  const groups = await ask({ groupBy: { property: "state", direction: "ASC" } });
+  assert.deepEqual([shape(groups), groups.warnings], ["d:closed b:open e:null", [said]]);
+  assert.deepEqual(plain(groups.groups.list), [{ key: "closed", rows: 1 }, { key: "open", rows: 1 }, { key: null, rows: 1 }]);
+  const empty = await ask({ limit: 1 });
+  assert.deepEqual([empty.total, empty.warnings.length], [0, 1], "a view that shows none of its notes is not simply empty");
+  const filtered = await ask({ filters: 'file.path.endsWith(".md")' });
+  assert.deepEqual([names(filtered), filtered.warnings], ["bde", []]);
 });
 
 test("nothing changes for a view without groups, nor when Obsidian does not give its groups", async () => {

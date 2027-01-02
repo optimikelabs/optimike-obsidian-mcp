@@ -139,6 +139,28 @@ export async function withOneShotCachedRead(vault, path, text, call) {
   }
 }
 
+/**
+ * The handler looks at `getMarkdownFiles()` only, when a view on screen looks at every file. Gives it every file
+ * during its call, so that the sort, the limit and the groups are those of the screen; the caller then keeps the
+ * notes. The handler waits once, for the intercepted read: nothing else of Obsidian runs meanwhile but promises
+ * already settled.
+ */
+async function withAllFiles(vault, call) {
+  const original = vault.getMarkdownFiles;
+  if (typeof original !== "function" || typeof vault.getFiles !== "function") return call();
+  const hadOwn = Object.hasOwn(vault, "getMarkdownFiles");
+  const everyFile = () => vault.getFiles();
+  vault.getMarkdownFiles = everyFile;
+  try {
+    return await call();
+  } finally {
+    if (vault.getMarkdownFiles === everyFile) {
+      if (hadOwn) vault.getMarkdownFiles = original;
+      else delete vault.getMarkdownFiles;
+    }
+  }
+}
+
 function clonePlain(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -339,9 +361,10 @@ function classifyHandlerFailure(error) {
 async function runProbeQuery(engine, path, candidateText, viewName) {
   let output;
   try {
-    output = await withOneShotCachedRead(engine.vault, path, candidateText, () =>
+    const call = () => withOneShotCachedRead(engine.vault, path, candidateText, () =>
       engine.handler({ path, view: viewName, format: "json" }),
     );
+    output = await (engine.allFiles ? withAllFiles(engine.vault, call) : call());
   } catch (error) {
     throw new EngineUnavailable(classifyHandlerFailure(error));
   }
@@ -615,9 +638,11 @@ function prepareQuery(deps, path, text) {
  * selected. `viewIndex` is the index of the view in `views`; a negative or
  * missing index means no view (global filters only, no limit).
  *
- * Returns { available: true, formulas: string[], paths: string[], cell, groups?, hiddenSort? } or
+ * Returns { available: true, formulas: string[], paths: string[], otherFiles, cell, groups?, hiddenSort? } or
  * { available: false, reason }. `groups` is there when the view has groups and
  * Obsidian gives them: { order, list: [{ key: string | null, paths }] }.
+ * `paths` holds the notes of the view, in the order and within the limit of the
+ * screen; `otherFiles` is the number of other files the screen shows with them.
  * `hiddenSort: true` says that the view sorts by a property it does not show,
  * and that the rows follow it.
  * `cell(index, column)` reads a `file.*` column of one row, and only then makes
@@ -641,12 +666,15 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
         }
       };
       const { rows, result } = await withViewResult(deps.BasesQueryResult, probe.viewName, beforeSort, () =>
-        runVerifiedProbe(engine, path, deps.stringifyYaml, probe));
+        runVerifiedProbe({ ...engine, allFiles: true }, path, deps.stringifyYaml, probe));
+      const shown = rows.map((row) => String(row.path ?? ""));
+      const notes = shown.flatMap((file, index) => (/\.md$/iu.test(file) ? [index] : []));
       return {
         available: true,
         formulas: names,
-        paths: rows.map((row) => String(row.path ?? "")),
-        cell: (index, column) => (result ? cellText(result.data[index], column) : undefined),
+        paths: notes.map((index) => shown[index]),
+        otherFiles: shown.length - notes.length,
+        cell: (index, column) => (result ? cellText(result.data[notes[index]], column) : undefined),
         groups: screenGroups(result, baseView?.type, formulas),
         hiddenSort: result ? hiddenSort : undefined,
       };
