@@ -266,7 +266,7 @@ export function buildProbeCandidate(
   }
   if (baseView && Array.isArray(baseView.sort)) {
     // The handler applies a stored sort only when its property is in the view's
-    // order; `followHiddenSort` covers the others. Keep exactly those columns alongside the canaries. Give them
+    // order; `followScreenSort` covers the others. Keep exactly those columns alongside the canaries. Give them
     // private JSON labels so a column label cannot replace "path" or a canary.
     const normalizeColumn = (property) => property === "file" ? "file.file" :
       /^(?:file|note|formula)\./u.test(property) ? property : "note." + property;
@@ -607,19 +607,19 @@ function readBacklinks(app, entries) {
 }
 
 /**
- * The handler sorts only by the columns of a view; its screen also sorts by a property no column shows. Adds to what
- * this view may sort by the properties its screen knows: the file ones, the formulas, and those a note of the view
- * has, under the name Obsidian keeps for them. Any other is skipped on screen too.
+ * The handler sorts by the columns of a view, and by them only. Its screen sorts by the properties it knows, shown or
+ * not: the file ones, the formulas, and those a note of the view has, under the name Obsidian keeps for them. It skips
+ * any other, even a shown column. This gives the sort of the view the properties its screen knows.
  * Returns true when the view has such a sort and it is now followed, false when Obsidian does not allow it.
  */
-function followHiddenSort(app, result, entries, formulas) {
+function followScreenSort(app, result, entries, formulas) {
   const sorted = result.config.getSort().map(({ property }) => property);
   const hidden = sorted.filter((property) => !result.allProperties.includes(property));
   if (hidden.some((property) => tooManyBacklinks(property, entries.length, formulas))) return false;
   if (sorted.some((property) => backlinksRead(property, formulas))) readBacklinks(app, entries);
-  if (hidden.length === 0) return undefined;
+  const followed = hidden.length > 0 ? true : undefined;
   const fileProperties = entries[0]?.constructor.FILE_PROPERTIES ?? [];
-  if (entries.length > 0 && fileProperties.length === 0) return false;
+  if (entries.length > 0 && fileProperties.length === 0) return followed && false;
   const known = (property) => {
     const dot = property.indexOf("."), name = property.slice(dot + 1);
     if (property.startsWith("file.")) return fileProperties.includes(property);
@@ -627,8 +627,9 @@ function followHiddenSort(app, result, entries, formulas) {
     return app.metadataTypeManager.getPropertyInfo(name).name === name &&
       entries.some((entry) => entry.getPropertyKeys().some((key) => key.toLowerCase() === name.toLowerCase()));
   };
-  result.allProperties = [...result.allProperties, ...hidden.filter(known)];
-  return true;
+  const shown = result.allProperties.filter((property) => !sorted.includes(property));
+  result.allProperties = [...shown, ...[...new Set(sorted)].filter(known)];
+  return followed;
 }
 
 /** The first items of a list of Obsidian, in its text, and how many it has; undefined for any other value. */
@@ -757,7 +758,7 @@ export function selectBaseViewRowsWithEngine(deps, { path, text, viewIndex }) {
       let hiddenSort;
       const beforeSort = (view, entries) => {
         try {
-          hiddenSort = followHiddenSort(deps.app, view, entries, formulas);
+          hiddenSort = followScreenSort(deps.app, view, entries, formulas);
         } catch {
           hiddenSort = false;
         }

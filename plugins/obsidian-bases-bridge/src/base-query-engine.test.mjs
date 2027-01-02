@@ -267,6 +267,23 @@ test("a view sorted by a property it does not show keeps the order and the rows 
   assert.equal(BasesQueryResult.prototype.applySort.name, "applySort", "the class of Obsidian is given back");
 });
 
+test("a sort on a shown column the screen does not know is skipped, as on screen", async () => {
+  // By name: Abel, Basile, Milo. By path: Milo, Abel, Basile.
+  const values = { "A/Milo.md": { "note.rank": 1, "note.empty": null }, "B/Abel.md": { "note.rank": 2 }, "Basile.md": { "note.rank": 3 } };
+  const ask = async (property, more = {}, direction = "DESC") => {
+    const view = { type: "table", name: "V", order: ["file.name", property], sort: [{ property, direction }], ...more };
+    const { rows, viewSort, warnings } = (await (await queryRoute({ notes: Object.keys(values), values, baseText: JSON.stringify({ formulas: { same: "rank" }, views: [view] }) }))({ evaluate: false })).payload;
+    return [rows.map(({ file }) => file.name).join(" "), viewSort, warnings.length];
+  };
+  for (const property of ["never", "note.never", "Rank", "note.Rank", "file.properties", "formula.gone"]) {
+    assert.deepEqual(await ask(property), ["Abel Basile Milo", undefined, 0], property);
+  }
+  assert.deepEqual(await ask("note.Rank", { limit: 2 }), ["Abel Basile", undefined, 0], "the limit keeps the notes of the screen");
+  assert.equal((await ask("rank"))[0], "Basile Abel Milo");
+  assert.equal((await ask("empty"))[0], "Milo Abel Basile", "a key without a value is known: every note ties");
+  assert.equal((await ask("never", { order: ["never"], sort: [{ property: "never", direction: "ASC" }, { property: "rank", direction: "DESC" }] }))[0], "Basile Abel Milo", "the next sort then decides");
+});
+
 test("the links of the vault are read once for the backlinks of a page, a group or a sort", async () => {
   const notes = Array.from({ length: 40 }, (_, index) => `Notes/n${String(index).padStart(2, "0")}.md`);
   // Each note links to the first one and to the next.

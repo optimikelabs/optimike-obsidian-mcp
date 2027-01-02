@@ -61,9 +61,10 @@ export class BasesQueryResult {
     this.applyLimit(entries);
     this.data = entries;
   }
-  /** Like Obsidian, a sort on a property missing from `allProperties` is skipped. */
+  /** Like Obsidian, a sort on a property missing from `allProperties` is skipped; without any left, by name. */
   applySort(entries) {
     const sort = this.config.sort.filter(({ property }) => this.allProperties.includes(property));
+    if (sort.length === 0) entries.sort((a, b) => a.file.path.split("/").pop().localeCompare(b.file.path.split("/").pop()));
     entries.sort((a, b) => {
       for (const { property, direction } of sort) {
         const [x, y] = [a.getValue(property), b.getValue(property)];
