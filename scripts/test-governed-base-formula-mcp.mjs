@@ -94,6 +94,7 @@ const viewsBase = [
     sort: [{ property: "note.rank", direction: "ASC" }, { property: "note.status", direction: "DESC" }, { property: "formula.x", direction: "ASC" }] },
   { type: "table", name: "Sort hidden, limit", sort: [{ property: "rank", direction: "DESC" }], limit: 2 },
   { type: "table", name: "Sort hidden, file", sort: [{ property: "file.backlinks", direction: "DESC" }] },
+  { type: "table", name: "Group skipped", groupBy: { property: "rank", direction: "desc" } },
   { type: "table", name: "File columns", order: ["file", "file.name", "file.size", "file.tags", "file.links", "note.absent"] },
 ];
 const viewsYaml = JSON.stringify({ views: viewsBase });
@@ -105,6 +106,7 @@ const viewRows = {
   "Sort hidden": [viewRow("A", { "file.name": "A", rank: 2 })],
   "Sort hidden, limit": [viewRow("A", {}), viewRow("B", {})],
   "Sort hidden, file": [viewRow("A", {})],
+  "Group skipped": [viewRow("A", { rank: 2 })],
   "File columns": [viewRow("A", { "file.name": "A", "file.size": 12 }), viewRow("B", { "file.name": "B", "file.size": 0 })],
 };
 const viewWarnings = {
@@ -115,6 +117,7 @@ const viewWarnings = {
   "Sort hidden": ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the .base file names it, and `sort` takes it."],
   "Sort hidden, limit": ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the view is limited to 2, and these rows may not be the ones Obsidian shows."],
   "Sort hidden, file": ["Obsidian sorts this view by a property that no column shows. That sort is not applied here: the .base file names it."],
+  "Group skipped": [],
   "File columns": ["Obsidian shows this view with columns that are not returned here: file.tags, file.links."],
 };
 const server = http.createServer((req, res) => {

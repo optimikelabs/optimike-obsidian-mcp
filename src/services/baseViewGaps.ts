@@ -19,6 +19,8 @@ export function queriedView(base: unknown, name?: string): View | undefined {
 /** A view sorted inside its groups comes back as one list, and the group may be a property no column shows. */
 function missingGroups({ groupBy }: View, rows: Rows): string | undefined {
   if (!record(groupBy) || typeof groupBy.property !== "string" || !groupBy.property) return undefined;
+  // Obsidian shows no groups when the direction is written otherwise.
+  if (!["ASC", "DESC", undefined].includes(groupBy.direction as string | undefined)) return undefined;
   const name = groupBy.property, bare = name.replace(/^(?:note|formula)\./u, "");
   const key = [name, bare, `note.${bare}`].find((candidate) => rows.some(({ props }) => props[candidate] !== undefined));
   const order = String(groupBy.direction ?? "ASC");
