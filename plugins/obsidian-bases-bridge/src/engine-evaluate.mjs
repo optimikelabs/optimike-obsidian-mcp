@@ -33,7 +33,7 @@ export const ENGINE_VALUE_CHUNK_ROWS = 100;
 export const ENGINE_MAX_FORMULA_FILTER_ROWS = 1000;
 /**
  * Obsidian compares each new group with all those already made. On 9,000 notes, 9,000 groups took 2.5 s, during
- * which it does not answer; 2,000 take about 0.1 s. Past it, the rows come without their groups.
+ * which it does not answer; 2,000 take about 0.15 s. Past it, the rows come without their groups.
  */
 export const ENGINE_MAX_GROUPS = 2000;
 /** `file.backlinks` reads the links of the whole vault for each note: past this number, no group or hidden sort on it. */

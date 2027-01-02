@@ -409,6 +409,8 @@ for counting, timestamp fallbacks and hash limits.
   `list`, the groups in order as `{ key, rows, before? }`. `rows` counts the
   whole answer, `before` the rows of that group on earlier pages. Past 50
   groups, `list` holds only those of the page, each with its `position`.
+  The rows are Markdown notes only: the images, Canvas and other files that
+  Obsidian also shows in a view without a filter on them are not returned.
   The view limit applies before grouping, as on screen. A request `filter`
   narrows the groups; a request `sort` orders all the rows and `warnings` says
   that they leave the groups. An older Bridge and the headless modes return one
