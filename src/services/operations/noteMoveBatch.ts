@@ -5,7 +5,7 @@ import { asNoteNameMcpError } from "../noteNameMcp.js";
 import { isPublicReasonCode } from "../../utils/internal/errorHandler.js";
 import { noteNameFoldKey } from "../noteNameRules.js";
 import { assertWriteAllowed } from "../writePolicy.js";
-import { NamesTaken } from "./namesTaken.js";
+import { NamesTaken, sameNamePaths } from "./namesTaken.js";
 import type { NativeNoteMoveBackend } from "./nativeNoteMoveOperationAdapter.js";
 import { MOVE_BATCH_PREFIX, type RunView, type Step } from "./undoContract.js";
 import { isUnavailable, reasonOf } from "./undoEngine.js";
@@ -115,11 +115,12 @@ export class NoteMoveBatch {
       const view = this.runner.viewOf(known), asked = order.map((index) => moves[index]);
       if (refused.size || view.steps.length !== asked.length || view.steps.some((step, at) => step.path !== asked[at].sourcePath || step.newPath !== asked[at].destinationPath))
         refuseUndo("undo_key_mismatch");
-      return { ...this.worded(view), foldersToCreate: [], affectedPaths: unique((JSON.parse(known.steps) as { step: Step }[]).flatMap(({ step }) => step.type === "move" ? [...step.affects ?? [], step.to] : [])) };
+      const sealed = (JSON.parse(known.steps) as { step: Step }[]).map(({ step }) => step);
+      return { ...this.worded(view), foldersToCreate: [], affectedPaths: unique(sealed.flatMap((step) => step.type === "move" ? [...step.affects ?? [], step.to] : [])), ...sameNamePaths(sealed) };
     }
 
     const sources = new Set(moves.map((move) => fold(move.sourcePath)));
-    const folders: string[] = [], affected = new Map<number, string[]>(), seals = new Map<number, string>(), names = new NamesTaken();
+    const folders: string[] = [], affected = new Map<number, Awaited<ReturnType<NamesTaken["affectedBy"]>>>(), seals = new Map<number, string>(), names = new NamesTaken();
     for (const index of order) {
       if (refused.has(index)) continue;
       const { sourcePath, destinationPath } = moves[index];
@@ -148,8 +149,11 @@ export class NoteMoveBatch {
     }
     if (refused.size) throw new MoveBatchRefusal([...refused.values()].sort((a, b) => a.index - b.index));
 
-    const steps = order.map((index): Step => ({ type: "move", from: moves[index].sourcePath, to: moves[index].destinationPath, maskedSha256: seals.get(index)!, affects: affected.get(index)! }));
-    return { ...this.worded(this.runner.seal("moves", key, steps)), foldersToCreate: unique(folders), affectedPaths: unique(order.flatMap((index) => [...affected.get(index)!, moves[index].destinationPath])),
+    const steps = order.map((index): Step => {
+      const { paths, others } = affected.get(index)!;
+      return { type: "move", from: moves[index].sourcePath, to: moves[index].destinationPath, maskedSha256: seals.get(index)!, affects: paths, ...(others.length ? { others } : {}) };
+    });
+    return { ...this.worded(this.runner.seal("moves", key, steps)), foldersToCreate: unique(folders), affectedPaths: unique(order.flatMap((index) => [...affected.get(index)!.paths, moves[index].destinationPath])), ...sameNamePaths(steps),
       ...(this.undo ? names.warnings(true) : {}) };
   }
 

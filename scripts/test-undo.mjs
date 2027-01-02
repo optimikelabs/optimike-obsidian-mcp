@@ -935,6 +935,34 @@ sections.crowded = async () => {
   await t.end();
 };
 
+// The lists that say what is not as the person expects are never cut.
+sections["whole-lists"] = async () => {
+  const t = await setup("whole-lists"), many = (count, name, text) => Object.fromEntries([...Array(count).keys()].map((i) => [`${name}${i}.md`, text]));
+  t.reset({ "Hub.md": "hub\n", ...many(200, "N", "[[Hub]]\n") }, ["D"]);
+  const moved = await t.server.write("obsidian_note_move", { sourcePath: "Hub.md", destinationPath: "D/Autre.md" }), changed = [...Array(60).keys()].map((i) => `N${i + 100}.md`);
+  for (const note of changed) t.vault.set(note, `${t.vault.notes.get(note)}écrit\n`);
+  const back = await t.undo(moved.planRef), seen = await t.server.call("obsidian_undo_status", { planRef: back.planRef });
+  for (const view of [back, seen]) assert.deepEqual([[...view.linksRepairedOnly].sort(), view.linksRepairedOnlyTotal, view.exactNotes], [changed, undefined, 141]);
+  // Notes that cite another note of the name taken: written again although they do not cite the moved one.
+  for (const [cites, others] of [[10, 5], [15, 5], [20, 30]]) for (const group of [false, true]) {
+    t.reset({ "A.md": "a\n", "B.md": "b\n", "E/Nom.md": "autre\n", ...many(cites + (group ? 40 : 0), "C", "[[A]]\n"), ...many(others, "Z", "[[Nom]]\n") }, ["D", "E"]);
+    const before = t.vault.bytes(), idempotencyKey = randomUUID(), one = { sourcePath: "A.md", destinationPath: "D/Nom.md" };
+    const input = { ...(group ? { moves: [one, { sourcePath: "B.md", destinationPath: "D/B2.md" }] } : one), idempotencyKey };
+    const plan = await t.server.call("obsidian_note_move_plan", input);
+    assert.equal(plan.isError, false, JSON.stringify(plan));
+    assert.deepEqual((await t.server.call("obsidian_note_move_plan", input)).sameNamePaths, plan.sameNamePaths, "the same plan again");
+    const named = () => [...plan.affectedPaths, ...plan.sameNamePaths ?? []], expected = Object.keys(many(others, "Z")).sort();
+    assert.deepEqual([...plan.sameNamePaths ?? []].sort(), plan.affectedPathsTotal ? expected : [], `${cites} ${others} ${group}`);
+    await t.server.call("obsidian_note_move_apply", { planRef: plan.planRef, idempotencyKey });
+    assert.deepEqual([...t.vault.notes].filter(([note, text]) => note.startsWith("Z") && text !== before[note] && !named().includes(note)), []);
+    const preview = await t.plan(plan.planRef);
+    if (preview.affectedPathsTotal) assert.deepEqual([...preview.sameNamePaths].sort(), expected);
+    assert.equal((await t.apply(preview)).state, "done");
+    assert.deepEqual(t.vault.bytes(), before);
+  }
+  await t.end();
+};
+
 // A move cut halfway, taken back, then made again: no link may come back broken. A note the cut left empty gets its text back.
 sections["move-halfway-redo"] = async () => {
   const t = await setup("move-halfway-redo"), texts = { "Hub.md": "hub [[Hub]]\n", "Attend.md": "[[Autre]]\n", ...Object.fromEntries([...Array(8).keys()].map((i) => [`N${i}.md`, i % 2 ? `${i} [[Hub]]\n` : `---\n# gardé\nlié:   "[[Hub]]"\n---\n${i} [[Hub|x]]\n`])) };

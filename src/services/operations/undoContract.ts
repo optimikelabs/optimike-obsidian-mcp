@@ -88,7 +88,9 @@ export type Step =
    * by the earlier steps leave it unchanged, an edit by a person does not. */
   | { type: "move"; from: string; to: string; maskedSha256: string;
       /** Every file this move was announced to touch. The files of all the steps are the only ones a step may rewrite. */
-      affects?: string[] }
+      affects?: string[];
+      /** Files written again that do not cite this note, but another one of the name it leaves or takes. The preview names them all. */
+      others?: string[] }
   | { type: "trash"; path: string; operationId: string }
   | { type: "recreate"; path: string; operationId: string }
   | { type: "ensure_folder"; path: string };

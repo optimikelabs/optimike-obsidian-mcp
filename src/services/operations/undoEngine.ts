@@ -41,7 +41,7 @@ export interface UndoEngine {
   proveAbsent(planRef: string): Promise<boolean>;
   /** Read-only checks of Obsidian itself. Throw its refusal. */
   /** `paths`: the note and every file whose links Obsidian would look at or rewrite. `free` stands for `to` while a note of the group holds it. */
-  checkMove(from: string, free: string, to: string, names: NamesTaken): Promise<{ paths: string[] }>;
+  checkMove(from: string, free: string, to: string, names: NamesTaken): Promise<{ paths: string[]; others: string[] }>;
   checkRecreate(path: string): Promise<void>;
   checkTrash(path: string): Promise<{ backlinks: string[] }>;
   /** The note each link path leads to from `source`; `undefined` when this Bridge cannot tell. */

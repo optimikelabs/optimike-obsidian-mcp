@@ -4,7 +4,7 @@ import { noteNameFoldKey } from "../noteNameRules.js";
 import { isWriteSwitchRefusalCode } from "../writeSwitchRefusals.js";
 import { assertNoTemplateCodeCopied } from "../deniedFolders.js";
 import { maskedLinksSha256 } from "./linkForms.js";
-import { NamesTaken } from "./namesTaken.js";
+import { NamesTaken, sameNamePaths } from "./namesTaken.js";
 import { MOVE_BATCH_PREFIX, RUN_PREFIXES, UNDO_CONTRACT_VERSION, UNDO_PREFIX, type RunView, type Step, type UndoReasonCode } from "./undoContract.js";
 import { isUnavailable, reasonOf, type UndoEngine } from "./undoEngine.js";
 import { EARLIER_CHANGES_LOST, type UndoRecorder } from "./undoRecorder.js";
@@ -139,7 +139,7 @@ export class UndoService {
   private preview(view: RunView, warnings: UndoWarning[], createdAt: number) {
     const run = this.store.getRun(this.runId(view.planRef)) ?? refuse("undo_plan_unavailable");
     // Not only the notes whose text is given back: also those Obsidian rewrites because they link to a moved note.
-    return { ...view, warnings, affectedPaths: unique(this.runner.pathsOf(run)),
+    return { ...view, warnings, affectedPaths: unique(this.runner.pathsOf(run)), ...sameNamePaths((JSON.parse(run.steps) as { step: Step }[]).map(({ step }) => step)),
       expiresAt: new Date(createdAt + RUN_PLAN_LIFETIME_MS).toISOString(), nextAction: view.nextAction === "apply" ? "obsidian_undo_apply" : view.nextAction };
   }
 
@@ -258,8 +258,16 @@ export class UndoService {
         if (repaired !== "exact") warnings.push({ code: repaired ? "links_repaired_not_exact" : "content_changed_since_move", paths: [from] });
       }
       created.push(...await this.engine.createdFolders(change.changeRef!));
-      const affects = await this.checkMove(from, to, held, names);
-      steps.push({ type: "move", from, to, maskedSha256: maskedSha256!, affects });
+      const { paths: affects, others: sameName } = await this.checkMove(from, to, held, names);
+      steps.push({ type: "move", from, to, maskedSha256: maskedSha256!, affects, ...(sameName.length ? { others: sameName } : {}) });
+    }
+    // Given back although they do not cite the moved note: the move had written them again because of its name.
+    // After a cut move it says nothing: a note whose link was not repaired does not cite it either.
+    if (moves.length && moves.every((move) => move.outcome === "committed")) {
+      const planned = steps.flatMap((step) => step.type === "move" ? [step] : []);
+      const cited = new Set(planned.flatMap(({ from, to, affects, others }) => [from, to, ...(affects ?? []).filter((path) => !others?.includes(path))]));
+      const others = unique([...planned.flatMap((step) => step.others ?? []), ...[...texts.keys()].filter((path) => !cited.has(path))]);
+      if (others.length) planned[0].others = others;
     }
     if (created.length) warnings.push({ code: "created_folders_stay", paths: unique(created) });
     if (moves.length) { this.granted(status, "edit", { ...moves[0], kind: "move" }); steps.push(...texts.values()); }
@@ -297,8 +305,8 @@ export class UndoService {
   }
 
   /** Every file Obsidian would touch for this move. A closed one among them refuses the undo, without its name. */
-  private async checkMove(from: string, to: string, held: boolean, names: NamesTaken): Promise<string[]> {
-    try { return (await askForHeldPath(held, to, (free) => this.engine.checkMove(from, free, to, names))).paths; }
+  private async checkMove(from: string, to: string, held: boolean, names: NamesTaken): Promise<{ paths: string[]; others: string[] }> {
+    try { return await askForHeldPath(held, to, (free) => this.engine.checkMove(from, free, to, names)); }
     catch (error) {
       if (reasonOf(error) === "note_name_case_collision") refuse("undo_path_taken", { path: to });
       // The path itself was read free just before: what is left is its folder.

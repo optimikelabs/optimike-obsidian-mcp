@@ -13,7 +13,7 @@ import {
   type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
 import { effectFenceEpoch } from "./obsidianNoteReplaceOperationAdapter.js";
-import { NamesTaken, neighborLimit, type MoveWarning } from "./namesTaken.js";
+import { NamesTaken, neighborLimit, sameNameNotes, type MoveWarning } from "./namesTaken.js";
 import { CONTENT_CHANGED, undoCaptureRefusal, type UndoCapture } from "./undoRecorder.js";
 
 const KIND = "obsidian.note.move";
@@ -159,8 +159,9 @@ export class NativeNoteMoveOperationAdapter {
     return this.planned(row);
   }
   /** What the plan shows: its receipt, and whether the move could be taken back. Without an answer about that, nothing is said. */
-  private async planned(row: ObsidianNoteReplacePlan): Promise<ReturnType<NativeNoteMoveOperationAdapter["receipt"]> & { warnings?: MoveWarning[] }> {
-    const receipt = this.receipt(row), sealed = this.sealed(row), names = new NamesTaken();
+  private async planned(row: ObsidianNoteReplacePlan): Promise<ReturnType<NativeNoteMoveOperationAdapter["receipt"]> & { sameNamePaths?: string[]; warnings?: MoveWarning[] }> {
+    const sealed = this.sealed(row), others = sameNameNotes(sealed), names = new NamesTaken();
+    const receipt = { ...this.receipt(row), ...(row.status === "planned" && others.length ? { sameNamePaths: others } : {}) };
     if (!this.undo?.enabled || row.status !== "planned") return receipt;
     try { await names.affectedBy(this.backend, sealed, sealed.destinationPath); } catch { return receipt; }
     return { ...receipt, ...names.warnings() };

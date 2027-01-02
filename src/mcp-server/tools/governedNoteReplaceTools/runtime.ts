@@ -1420,7 +1420,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
       },
       checkMove: async (from, free, to, names) => {
         assertWriteAllowed({ operation: "obsidian_note_move_plan", action: "plan", target: from, targetType: "filePath", destructive: true });
-        try { return { paths: await names.affectedBy(moves, verifyNativeMovePreflight(await moves.preflight(from, free)), to) }; }
+        try { return await names.affectedBy(moves, verifyNativeMovePreflight(await moves.preflight(from, free)), to); }
         catch (error) {
           const refusal = nativeMoveBridgeRefusal(error);
           const blockingPath = (error as { details?: { blockingPath?: unknown } }).details?.blockingPath;

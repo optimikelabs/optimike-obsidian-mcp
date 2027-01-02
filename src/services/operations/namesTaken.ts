@@ -1,7 +1,8 @@
-import { NATIVE_MOVE_BASE_NEIGHBORS, type NativeMovePreflight, type WaitingLink } from "../nativeNoteMoveContract.js";
+import { isShortSeal, NATIVE_MOVE_BASE_NEIGHBORS, type NativeMovePreflight, type WaitingLink } from "../nativeNoteMoveContract.js";
 import { McpError } from "../../types-global/errors.js";
 import { deniedFolderRefusal } from "../deniedFolders.js";
 import { NATIVE_MOVE_REFUSALS } from "../nativeNoteMoveRefusals.js";
+import type { Step } from "./undoContract.js";
 import type { NativeNoteMoveBackend } from "./nativeNoteMoveOperationAdapter.js";
 
 const refuse = ([code, reasonCode, hint]: (typeof NATIVE_MOVE_REFUSALS)[keyof typeof NATIVE_MOVE_REFUSALS], blockingPath?: string): never => {
@@ -17,6 +18,16 @@ export type MoveWarning = { code: "undo_will_be_refused"; reasonCode: "move_neig
  */
 const tooManyToUndo = (sealed: NativeMovePreflight, waiting: readonly WaitingLink[], limit: number) =>
   new Set([...sealed.notes, ...waiting].flatMap(({ path }) => path === null ? [] : [path])).size > limit + 1;
+
+/** The sealed files that do not cite the moved note: Obsidian writes them again because of its name. Nobody expects them in the list. */
+export const sameNameNotes = (sealed: NativeMovePreflight): string[] => isShortSeal(sealed.notes) ? sealed.attracted ?? []
+  : sealed.notes.filter((note) => note.path !== sealed.sourcePath && !note.references?.some(({ targetPath }) => targetPath === sealed.sourcePath)).map((note) => note.path);
+
+/** For the preview of a group. Given beside `affectedPaths` when that list is cut (shortAnswer.ts). */
+export function sameNamePaths(steps: readonly Step[]): { sameNamePaths?: string[] } {
+  const paths = new Set(steps.flatMap((step) => step.type === "move" ? step.others ?? [] : []));
+  return paths.size ? { sameNamePaths: [...paths] } : {};
+}
 
 /**
  * The names the moves of one group take, in their order. The vault of the preview cannot show it: a link that leads nowhere
@@ -34,8 +45,11 @@ export class NamesTaken {
       message: `Once moved, ${paths.length > 1 ? "each of these notes" : "this note"} cannot be taken back with obsidian_undo_plan${batch ? ", and neither can the whole batch" : ""}: more than ${this.limit} notes will link to it, with those whose link already asks for the new name. Tell the person before applying this plan, or choose another name.` }] } : {};
   }
 
-  /** Every file this move rewrites once the earlier ones are done. Refused here when the move would be refused then. */
-  async affectedBy(backend: Pick<NativeNoteMoveBackend, "waiting" | "cannotFollow" | "maxNeighbors">, sealed: NativeMovePreflight, destination: string): Promise<string[]> {
+  /**
+   * Every file this move rewrites once the earlier ones are done; `others`, those that do not cite the moved note but another
+   * one of the name it leaves or takes. Refused here when the move would be refused then.
+   */
+  async affectedBy(backend: Pick<NativeNoteMoveBackend, "waiting" | "cannotFollow" | "maxNeighbors">, sealed: NativeMovePreflight, destination: string): Promise<{ paths: string[]; others: string[] }> {
     const links = await backend.waiting?.(destination) ?? [], paths = sealed.notes.map((note) => note.path);
     this.limit = await neighborLimit(backend);
     // A link that spells the whole path of the note it leads to keeps it, whatever comes next.
@@ -52,6 +66,6 @@ export class NamesTaken {
       const reason = await backend.cannotFollow?.(path);
       if (reason) refuse(NATIVE_MOVE_REFUSALS[reason], path);
     }
-    return all;
+    return { paths: all, others: [...new Set([...sameNameNotes(sealed), ...again as string[]])] };
   }
 }
