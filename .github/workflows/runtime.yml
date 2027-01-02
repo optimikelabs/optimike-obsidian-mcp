@@ -529,6 +529,7 @@ jobs:
       - run: npm run build
       - run: node scripts/test-undo-capture.mjs
       - run: node scripts/test-undo.mjs
+      - run: node scripts/test-undo-random.mjs
       - run: node scripts/test-note-move-batch.mjs
 
   # Closed folders and the installer start many servers too: the closed folders alone were cut at 300 s by

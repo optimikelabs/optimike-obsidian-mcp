@@ -296,7 +296,7 @@
     "test:cycle:package": "npm run test:cycle && npm run test:package",
     "test:base-rows": "npm run build && node scripts/test-base-rows-selection-m5.mjs && node scripts/test-base-rows-patch-m5.mjs",
     "maintenance:foreign-journals": "node scripts/list-foreign-journals.mjs",
-    "test:undo": "npm run build && node scripts/test-undo-capture.mjs && node scripts/test-undo.mjs",
+    "test:undo": "npm run build && node scripts/test-undo-capture.mjs && node scripts/test-undo.mjs && node scripts/test-undo-random.mjs",
     "test:audit-suite": "npm run build && node scripts/test-inline-tags.mjs && node scripts/test-journal-hygiene.mjs && node scripts/test-wal-maintenance.mjs && node scripts/test-operon-recovery-policy.mjs && node scripts/test-proxy-mutation-failure.mjs && node scripts/test-note-delete.mjs",
     "test:standard-needs-consent": "npm run build && node scripts/test-standard-needs-consent.mjs",
     "test:note-move-batch": "npm run build && node scripts/test-note-move-batch.mjs",

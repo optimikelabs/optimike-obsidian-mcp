@@ -1,0 +1,194 @@
+// Moves, undos, redos, calls again and old references drawn at random, with Obsidian or the server stopped at any moment.
+// node scripts/test-undo-random.mjs [--seed <n>] [--seconds <n>] [--one]   A failure prints its seed and everything it did.
+import { UndoVault } from "./test-support/undo-vault.mjs";
+import { isolatedStateDirectory } from "./test-support/isolated-state.mjs";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+
+const option = (name, other) => { const at = process.argv.indexOf(`--${name}`); return at < 0 ? other : Number(process.argv[at + 1]); };
+const first = option("seed", Date.now() % 1e6), until = Date.now() + option("seconds", 40) * 1000, one = process.argv.includes("--one");
+const draw = (seed) => () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const MOVE = "/native-note-move/apply", CAS = "/notes/cas", vault = await new UndoVault().listen();
+const journal = `${isolatedStateDirectory}/undo-random.sqlite`, undoFile = journal.replace(".sqlite", "-undo.sqlite");
+Object.assign(process.env, { OBSIDIAN_API_KEY: "fixture-key", OBSIDIAN_BASE_URL: vault.url, OBSIDIAN_VERIFY_SSL: "false", OBSIDIAN_ENABLE_CACHE: "false", OBSIDIAN_RUNTIME_MODE: "live",
+  MCP_WRITE_MODE: "full", MCP_TOOL_PROFILE: "full", MCP_LOG_LEVEL: "error", MCP_OBSIDIAN_NOTE_REPLACE_JOURNAL_PATH: journal });
+const { ObsidianRestApiService } = await import("../dist/services/obsidianRestAPI/service.js");
+const { createGovernedNoteReplaceRuntime } = await import("../dist/mcp-server/tools/governedNoteReplaceTools/runtime.js");
+const { NoteMoveBatch } = await import("../dist/services/operations/noteMoveBatch.js");
+process.setMaxListeners(0);
+// Nothing here survives the process: no write waits for the disk.
+const exec = DatabaseSync.prototype.exec;
+DatabaseSync.prototype.exec = function (sql) { if (/^\s*BEGIN/iu.test(sql)) exec.call(this, "PRAGMA synchronous = OFF"); return exec.call(this, sql); };
+/**
+ * What is behind the tools, in this process: starting a real server takes seconds, and thousands of stops are wanted here.
+ * Stopped, it loses its files at once: it can neither record nor send anything any more.
+ */
+function start() {
+  const runtime = createGovernedNoteReplaceRuntime(new ObsidianRestApiService()), { undo, nativeMove: one, moveBatch: batch } = runtime;
+  const tools = {
+    obsidian_undo_plan: (args) => undo.plan(args.changeRef, args.idempotencyKey), obsidian_undo_apply: (args) => undo.apply(args.planRef, args.idempotencyKey),
+    obsidian_note_move_plan: ({ moves, ...args }) => moves ? batch.plan(moves, args.idempotencyKey) : one.plan(args),
+    obsidian_note_move_apply: (args) => (NoteMoveBatch.owns(args.planRef) ? batch : one).apply(args.planRef, args.idempotencyKey),
+    obsidian_note_move_status: (args) => NoteMoveBatch.owns(args.planRef) ? batch.status(args.planRef) : one.status(args.planRef),
+  };
+  return { stop: () => runtime.close(), async call(tool, args) {
+    try { return { ...await tools[tool](args) }; } catch (error) {
+      if (!error.details && !error.reasonCode) throw error;
+      return { isError: true, error: { message: error.message, details: { reasonCode: error.reasonCode, ...error.details } } };
+    } } };
+}
+let dead = () => {}, killed = false, server = start();
+
+async function sequence(seed) {
+  const random = draw(seed), chance = (p) => random() < p, pick = (list) => list[Math.floor(random() * list.length)], log = [], ops = [];
+  const typed = [], emptied = new Map(), told = new Set();
+  let uncertainStart = false;
+  vault.notes.clear(); vault.effects = []; vault.before = vault.after = undefined; vault.closed = false; vault.folders = new Set(["", "D", "E"]);
+  vault.linkFormat = pick(["shortest", "shortest", "shortest", "absolute", "relative"]);
+  const homonym = chance(0.3), links = ["[[Hub]]", "[[Hub|lui]]", "[[Base]]", "[[Hub#Titre]] et [[Base]]", "[[Absent]]", "[[Autre]]", ...(homonym ? ["[[E/Nom]]"] : [])];
+  vault.set("Hub.md", `id:Hub\n${chance(0.5) ? "[[Hub]] [[Base]]\n" : ""}`); vault.set("Base.md", "id:Base\n[[Hub]]\n");
+  if (homonym) vault.set("E/Nom.md", "id:Nom\n");
+  for (let i = 0; i < 6; i++) vault.set(`${pick(["", "", "D/", "E/"])}N${i}.md`, `${chance(0.3) ? `---\n# gardé\nlié:   "${pick(["[[Hub]]", "[[Base]]"])}"\n---\n` : ""}id:N${i}\r\n${[1, 2].map(() => pick(links)).join(" ")}\n`);
+  const at = (id) => [...vault.notes].find(([, text]) => new RegExp(`id:${id}\\b`, "u").test(text))?.[0];
+  const ids = [...vault.notes.values()].map((text) => /id:(\w+)/u.exec(text)[1]), home = new Map();
+  const idOf = (note) => note === null ? null : /id:(\w+)/u.exec(vault.notes.get(note) ?? "")?.[1] ?? home.get(note) ?? null;
+  const spot = () => { for (const note of vault.notes.keys()) { const id = /id:(\w+)/u.exec(vault.notes.get(note))?.[1]; if (id) home.set(note, id); } };
+  spot();
+  const meant = new Map(ids.map((id) => [id, vault.links(at(id)).map((link) => idOf(link.to))]));
+  const waits = new Map(ids.map((id) => [id, vault.links(at(id)).map((link) => link.target)]));
+  const say = (...words) => log.push(words.map((word) => typeof word === "string" ? word : JSON.stringify(word)).join(" "));
+  const wrong = () => { const found = []; for (const id of ids) { const note = at(id); if (!note) continue;
+    vault.links(note).forEach((link, i) => { if (meant.get(id)[i] && idOf(link.to) !== meant.get(id)[i]) found.push(`${note}: [[${link.target}]] meant ${meant.get(id)[i]}, leads to ${link.to}`); }); } return found; };
+
+  /** Obsidian or the server stops at the nth write of the next call. */
+  const arm = () => {
+    if (!chance(0.45)) return;
+    const who = pick(["obsidian", "obsidian", "server", "both"]), when = pick(["before", "during", "during", "after"]), nth = pick([1, 1, 1, 2, 3, 5]); let seen = 0, prior;
+    say("   stop of", who, when, "write", String(nth));
+    const stop = async () => { vault.before = vault.after = undefined; if (who !== "server") { vault.restart(); vault.closed = true; } if (who !== "obsidian") { server.stop(); dead(); } return "drop"; };
+    vault.before = async (route) => { if (![MOVE, CAS].includes(route) || ++seen !== nth) return; prior = new Map(vault.notes); if (when === "before") return stop(); };
+    vault.after = async (route, body) => { if (![MOVE, CAS].includes(route) || seen !== nth) return;
+      // The server alone stops: Obsidian goes to the end of what it does.
+      if (when === "during" && who !== "server") {
+        if (route === CAS) { if (chance(0.5)) vault.notes.set(body.path, ""); else if (chance(0.5)) vault.notes.set(body.path, prior.get(body.path)); }
+        else for (const [note, text] of vault.notes) { const old = prior.get(note === body.destinationPath ? body.sourcePath : note); if (old === text) continue; if (chance(0.5)) vault.notes.set(note, old); else if (chance(0.15)) vault.notes.set(note, ""); }
+        say("   left", Object.fromEntries([...vault.notes].filter(([note, text]) => text !== prior.get(note))));
+      }
+      return stop(); };
+  };
+  const call = async (tool, args, cut = false) => {
+    if (cut) arm();
+    const began = Date.now();
+    let view; try { view = await Promise.race([server.call(tool, args), new Promise((_, fail) => { dead = () => { killed = true; fail(new Error("server stopped")); }; })]); } catch (error) { view = { isError: true, lost: String(error).slice(0, 80) }; }
+    vault.before = vault.after = undefined; vault.closed = false;
+    const took = Date.now() - began;
+    if (killed) { killed = false; // What the dead server held is free after thirty seconds: no need to wait for them here.
+      for (const [file, sql] of [[undoFile, "UPDATE runs SET lease_until = 0"], [journal, "UPDATE obsidian_note_replace_runtime_leases SET expires_at = '2000-01-01T00:00:00.000Z'"]]) { const db = new DatabaseSync(file); try { db.exec(sql); } finally { db.close(); } }
+      server = start(); }
+    if (process.env.TEMPS) console.log(tool, took, Date.now() - began, view.lost ?? view.state ?? view.outcome ?? view.phase ?? view.error?.details?.reasonCode);
+    say(tool.replace("obsidian_", ""), args.changeRef?.slice(-6) ?? args.planRef?.slice(-6) ?? args, "→", view.lost ?? view.error?.details?.reasonCode ?? view.state ?? view.outcome ?? view.phase, view.error?.details?.planRef?.slice(-6) ?? "",
+      view.steps?.filter((step) => step.reasonCode).map((step) => `${step.path} ${step.state} ${step.reasonCode}`) ?? "", ...["linksRepairedOnly", "emptyNotesFilled", "linksNotRepaired"].flatMap((list) => view[list]?.length ? [list, view[list]] : []));
+    return view;
+  };
+  /** What a `done` promises. */
+  const check = (op, view) => {
+    const named = new Set([...view.linksRepairedOnly ?? [], ...view.linksNotRepaired ?? [], ...view.headersReformatted ?? [], ...view.emptyNotesFilled ?? []]);
+    for (const note of view.emptyNotesFilled ?? []) { told.add(note); emptied.delete(idOf(note)); }
+    spot();
+    const broken = wrong().filter((line) => !view.linksNotRepaired?.includes(line.split(": ")[0]));
+    assert.deepEqual(broken, [], "a link no longer leads where it led");
+    for (const [note, text] of vault.notes) if (text === "") assert.ok(emptied.has(home.get(note)), `${note} is empty and nobody emptied it`);
+    for (const { id, words } of typed) if (id !== "emptied") assert.ok([...vault.notes.values()].some((text) => text.includes(words)), `lost: ${words}`);
+    if (op.kind !== "undo") return;
+    const wanted = op.of.before, mine = (note) => typed.some((item) => item.id === idOf(note)) || emptied.has(home.get(note)) || told.has(note);
+    assert.deepEqual([...vault.notes.keys()].sort(), Object.keys(wanted).sort(), "every note is back at its path");
+    const differ = Object.keys(wanted).filter((note) => vault.notes.get(note) !== wanted[note]);
+    assert.deepEqual(differ.filter((note) => !named.has(note) && !mine(note)), [], "a note differs and is not named");
+    // A relative link of a note that moved is written again as Obsidian writes it. Obsidian writes a whole header again to repair a link there: the undo only says it when nothing proves who did it.
+    if (!op.of.half) assert.deepEqual(differ.filter((note) => !mine(note) && !wanted[note].startsWith("---") && !(vault.linkFormat === "relative" && /^id:(Hub|Base)/u.test(wanted[note]))), [], "to the byte");
+  };
+  const tool = (op) => op.kind === "undo" ? "obsidian_undo_apply" : "obsidian_note_move_apply";
+  const run = async (op, key = op.key, cut = true) => {
+    const view = await call(tool(op), { planRef: op.ref, idempotencyKey: key }, cut);
+    op.begun = true; op.state = view.state === "done" || view.outcome === "committed" ? "done" : op.kind === "move" && ["conflict", "rejected"].includes(view.outcome) ? "refused" : "open";
+    if (op.state === "done") check(op, view);
+    return view;
+  };
+  const plan = async (kind, args, of) => {
+    const key = randomUUID(), view = await call(kind === "undo" ? "obsidian_undo_plan" : "obsidian_note_move_plan", { ...args, idempotencyKey: key });
+    if (view.isError) return view;
+    const op = { from: args.sourcePath, to: args.destinationPath, kind, ref: view.planRef, key, of, before: vault.bytes(), half: wrong().length > 0 || [...vault.notes.values()].includes("") };
+    ops.push(op);
+    return op;
+  };
+  const person = (turn) => {
+    const id = pick(chance(0.2) ? ids : ids.filter((id) => /^N/u.test(id))), note = at(id);
+    if (!note) return;
+    spot();
+    if (chance(0.3)) { vault.notes.set(note, ""); emptied.set(id, note); for (const item of typed) if (item.id === id) item.id = "emptied"; say("person empties", note); }
+    else { const words = `écrit ${turn}-${typed.length}`; vault.notes.set(note, `${vault.notes.get(note)}${words}\n`); typed.push({ id, words }); say("person writes in", note); }
+  };
+  /** An old reference, called again: whatever it answers, nothing moves. */
+  const callOld = async (among) => {
+    const old = pick(among), before = vault.bytes(), view = await call(tool(old), { planRef: old.ref, idempotencyKey: chance(0.5) ? old.key : randomUUID() });
+    assert.deepEqual(vault.bytes(), before, `an old reference moved something: ${view.state}`);
+  };
+  /** An operation that was stopped always has a way out, and the answers say which. */
+  const settle = async (op) => {
+    for (let turn = 0; turn < 12 && op.state !== "done"; turn++) {
+      if (chance(0.25)) person(`arrêt ${turn}`);
+      // Also while the last one is not finished: what it takes back must not go on.
+      if (op.begun && ops.at(-1) === op && ops.length > 1 && chance(0.2)) await callOld(op.kind === "undo" ? ops.slice(0, -1) : ops.slice(0, -1).filter((old) => old.state === "done"));
+      if (op.kind === "move" && op.begun) {
+        const view = await call("obsidian_note_move_status", { planRef: op.ref });
+        if (view.outcome === "committed") { op.state = "done"; spot(); return; }
+        const back = await plan("undo", { changeRef: op.ref }, op);
+        // Nothing moved: nothing to take back, the same move can be asked again.
+        if (back.error && (back.error.details.reasonCode === "undo_not_applied" || (op.from && vault.notes.has(op.from) && !vault.notes.has(op.to)))) { op.state = "refused"; ops.splice(ops.indexOf(op), 1); return; }
+        assert.equal(back.error, undefined, "a move that was cut can be taken back");
+        op.state = "done"; op = back; continue;
+      }
+      const view = await run(op, op.kind === "undo" && chance(0.5) ? randomUUID() : op.key, turn < 2);
+      // The person changed the note that has to move: what was done is taken back instead.
+      if (op.state !== "done" && view.steps?.some((step) => step.state === "refused" && ["undo_note_changed", "move_note_changed"].includes(step.reasonCode))) {
+        const back = await plan("undo", { changeRef: op.ref }, { before: op.before, half: true });
+        if (back.error?.details.reasonCode === "undo_not_applied") { op.state = "refused"; ops.splice(ops.indexOf(op), 1); return; }
+        assert.equal(back.error, undefined, "what was done can be taken back");
+        op.state = "done"; op = back;
+      }
+    }
+    assert.equal(op.state, "done", "no way out");
+  };
+  const live = () => ops.filter((op) => op.state === "done").at(-1);
+  try {
+    for (let turn = 0; turn < 9; turn++) {
+      const last = ops.at(-1), what = random();
+      if (last && last.state !== "done") {
+        if (last.kind === "undo" && last.begun && chance(0.25)) { const back = await plan("undo", { changeRef: last.ref }, last); if (!back.error) { back.of = { before: last.before, half: true }; await run(back); if (back.state !== "done") await settle(back); continue; } }
+        await settle(last); continue;
+      }
+            if (what < 0.17) person(turn);
+      else if (what < 0.32 && ops.length > 2) {
+        await callOld(ops.slice(0, -1));
+      } else if (what < 0.7 && live() && !live().gone) {
+        const of = live(), op = await plan("undo", { changeRef: of.ref }, of);
+        if (op.error) { assert.ok(typed.length + emptied.size > 0 || op.error.details.reasonCode === "undo_already_undone", `refused: ${JSON.stringify(op.error)}`); of.gone = true; continue; }
+        await run(op); if (op.state !== "done") await settle(op);
+      } else if (at("Hub") && at("Base")) {
+        const free = ["Hub.md", "D/Autre.md", "D/Hub.md", "E/Loin.md", "Nom.md"].filter((to) => !vault.notes.has(to)), to = pick(free), base = pick(["D/Base.md", "Base 2.md", "Base.md"].filter((path) => !vault.notes.has(path)));
+        const moves = [{ sourcePath: at("Hub"), destinationPath: to }, { sourcePath: at("Base"), destinationPath: base }], batch = chance(0.45);
+        const op = await plan(batch ? "moves" : "move", batch ? { moves } : moves[0]);
+        if (op.error) { assert.match(op.error.details.reasonCode, /case_collision|batch_refused/u); continue; }
+        await run(op); if (op.state !== "done") await settle(op);
+      }
+    }
+  } catch (error) { console.error(`\nFAIL seed ${seed}\n${log.join("\n")}\n`, vault.bytes(), String(error.stack).slice(0, 1800)); throw error; }
+  return ops.length;
+}
+
+let count = 0, failed = 0;
+for (let seed = first; seed === first || (!one && Date.now() < until); seed++) { try { await sequence(seed); } catch { failed++; if (!process.argv.includes("--go-on")) break; } count++; }
+server.stop(); await vault.close();
+console.log(`${failed ? "FAIL" : "PASS"} undo random: ${count} sequences from seed ${first}, ${failed} failed`);
+process.exit(failed ? 1 : 0);

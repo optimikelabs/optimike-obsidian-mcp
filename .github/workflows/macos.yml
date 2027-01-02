@@ -55,6 +55,8 @@ jobs:
       - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'undo-and-moves' }}
         run: node scripts/test-undo.mjs
       - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'undo-and-moves' }}
+        run: node scripts/test-undo-random.mjs
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'undo-and-moves' }}
         run: node scripts/test-note-move-batch.mjs
       - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'stdio-and-stop' }}
         run: node --test scripts/test-server-stop.mjs
