@@ -100,9 +100,13 @@ async function sequence(seed) {
     const named = new Set([...view.linksRepairedOnly ?? [], ...view.linksNotRepaired ?? [], ...view.headersReformatted ?? [], ...view.emptyNotesFilled ?? [], ...view.changedSince ?? []]);
     for (const note of view.emptyNotesFilled ?? []) { told.add(note); emptied.delete(idOf(note)); }
     spot();
-    const broken = wrong().filter((line) => !view.linksNotRepaired?.includes(line.split(": ")[0]));
+    // An empty note no longer says who it is: it is followed from path to path.
+    for (const [from, to] of [[op.from, op.to], ...(view.steps ?? []).filter((step) => step.newPath).map((step) => [step.path, step.newPath])]) if (from && vault.notes.get(to) === "" && home.has(from)) home.set(to, home.get(from));
+    // What was already dead before the change that is undone comes back as it was.
+    const dead = new Set((op.of?.wrong ?? []).map((line) => line.split(", leads")[0]));
+    const broken = wrong().filter((line) => !view.linksNotRepaired?.includes(line.split(": ")[0]) && !dead.has(line.split(", leads")[0]));
     assert.deepEqual(broken, [], "a link no longer leads where it led");
-    for (const [note, text] of vault.notes) if (text === "") assert.ok(emptied.has(home.get(note)), `${note} is empty and nobody emptied it`);
+    for (const [note, text] of vault.notes) if (text === "") assert.ok(emptied.has(home.get(note)) || op.of?.before[note] === "", `${note} is empty and nobody emptied it`);
     for (const { id, words } of typed) if (id !== "emptied") assert.ok([...vault.notes.values()].some((text) => text.includes(words)), `lost: ${words}`);
     if (op.kind !== "undo") return;
     const wanted = op.of.before, mine = (note) => typed.some((item) => item.id === idOf(note)) || emptied.has(home.get(note)) || told.has(note) || gone.has(home.get(note));
@@ -113,7 +117,7 @@ async function sequence(seed) {
     assert.deepEqual(differ.filter((note) => !named.has(note) && !mine(note)), [], "a note differs and is not named");
     // A relative link of a note that moved is written again as Obsidian writes it. Obsidian writes a whole header again to repair a link there: the undo only says it when nothing proves who did it.
     // Links cannot be judged while the note they lead to is away.
-    if (!op.of.half && !op.loose) assert.deepEqual(differ.filter((note) => !mine(note) && !wanted[note].startsWith("---") && !(vault.linkFormat === "relative" && /^id:(Hub|Base)/u.test(wanted[note]))), [], "to the byte");
+    if (!op.of.half && !op.loose) assert.deepEqual(differ.filter((note) => !mine(note) && !view.linksNotRepaired?.includes(note) && !wanted[note].startsWith("---") && !(vault.linkFormat === "relative" && /^id:(Hub|Base)/u.test(wanted[note]))), [], "to the byte");
   };
   const tool = (op) => op.kind === "undo" ? "obsidian_undo_apply" : "obsidian_note_move_apply";
   const run = async (op, key = op.key, cut = true) => {
@@ -125,7 +129,7 @@ async function sequence(seed) {
   const plan = async (kind, args, of) => {
     const key = randomUUID(), view = await call(kind === "undo" ? "obsidian_undo_plan" : "obsidian_note_move_plan", { ...args, idempotencyKey: key });
     if (view.isError) return view;
-    const op = { from: args.sourcePath, to: args.destinationPath, kind, ref: view.planRef, key, of, before: vault.bytes(), half: wrong().length > 0 || [...vault.notes.values()].includes("") };
+    const op = { from: args.sourcePath, to: args.destinationPath, kind, ref: view.planRef, key, of, before: vault.bytes(), wrong: wrong(), half: wrong().length > 0 || [...vault.notes.values()].includes("") };
     ops.push(op);
     return op;
   };
@@ -174,7 +178,7 @@ async function sequence(seed) {
       // The person changed the note that has to move: what was done is taken back instead.
       if (op.state !== "done" && (turn > 7 || view.steps?.some((step) => step.state === "refused" && ["undo_note_changed", "move_note_changed"].includes(step.reasonCode)))) {
         if (away) bring();
-        const back = await plan("undo", { changeRef: op.ref }, { before: op.before, half: true });
+        const back = await plan("undo", { changeRef: op.ref }, { before: op.before, wrong: op.wrong, half: true });
         if (back.error?.details.reasonCode === "undo_not_applied") { op.state = "refused"; ops.splice(ops.indexOf(op), 1); return; }
         assert.equal(back.error, undefined, "what was done can be taken back");
         op.state = "done"; op = back;
@@ -187,7 +191,7 @@ async function sequence(seed) {
     for (let turn = 0; turn < 9; turn++) {
       const last = ops.at(-1), what = random();
       if (last && last.state !== "done") {
-        if (last.kind === "undo" && last.begun && chance(0.25)) { const back = await plan("undo", { changeRef: last.ref }, last); if (!back.error) { back.of = { before: last.before, half: true }; await run(back); if (back.state !== "done") await settle(back); continue; } }
+        if (last.kind === "undo" && last.begun && chance(0.25)) { const back = await plan("undo", { changeRef: last.ref }, last); if (!back.error) { back.of = { before: last.before, wrong: last.wrong, half: true }; await run(back); if (back.state !== "done") await settle(back); continue; } }
         await settle(last); continue;
       }
             if (what < 0.17) person(turn);
@@ -210,8 +214,8 @@ async function sequence(seed) {
 }
 
 let count = 0, failed = 0;
-// Found by chance, then fixed: two stops, and a person who wrote between them.
-if (!one) for (const seed of [766439, 600005]) { try { await sequence(seed); } catch { failed++; } count++; }
+// Found by chance, then fixed: two stops, and a person who wrote or moved a note between them.
+if (!one) for (const seed of [766439, 600005, 1000169, 2000185]) { try { await sequence(seed); } catch { failed++; } count++; }
 for (let seed = first; seed === first || (!one && (long ? Date.now() < until : seed < first + 30)); seed++) { try { await sequence(seed); } catch { failed++; if (!process.argv.includes("--go-on")) break; } count++; }
 server.stop(); await vault.close();
 console.log(`${failed ? "FAIL" : "PASS"} undo random: ${count} sequences from seed ${first}, ${failed} failed`);
