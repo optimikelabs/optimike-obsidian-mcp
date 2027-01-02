@@ -935,6 +935,33 @@ sections.crowded = async () => {
   await t.end();
 };
 
+// A move cut halfway, taken back, then made again: no link may come back broken. A note the cut left empty gets its text back.
+sections["move-halfway-redo"] = async () => {
+  const t = await setup("move-halfway-redo"), texts = { "Hub.md": "hub [[Hub]]\n", "Attend.md": "[[Autre]]\n", ...Object.fromEntries([...Array(8).keys()].map((i) => [`N${i}.md`, i % 2 ? `${i} [[Hub]]\n` : `---\n# gardé\nlié:   "[[Hub]]"\n---\n${i} [[Hub|x]]\n`])) };
+  for (const group of [false, true]) {
+    t.reset({ ...texts, "B.md": "b\n" }, ["D"]);
+    const before = t.vault.bytes(), idempotencyKey = randomUUID(), one = { sourcePath: "Hub.md", destinationPath: "D/Autre.md" };
+    const plan = await t.server.call("obsidian_note_move_plan", { ...(group ? { moves: [one, { sourcePath: "B.md", destinationPath: "D/B2.md" }] } : one), idempotencyKey });
+    t.vault.after = (route) => { if (!route.endsWith("/native-note-move/apply")) return undefined; t.vault.after = undefined; for (let i = 3; i < 8; i++) t.vault.notes.set(`N${i}.md`, i === 5 ? "" : texts[`N${i}.md`]); t.vault.restart(); return "drop"; };
+    await t.server.call("obsidian_note_move_apply", { planRef: plan.planRef, idempotencyKey });
+    if (group) assert.equal((await t.server.call("obsidian_note_move_apply", { planRef: plan.planRef, idempotencyKey })).state, "done");
+    const back = await t.undo(plan.planRef);
+    assert.deepEqual([t.vault.bytes(), back.linksRepairedOnly], [before, []], `group ${group}`);
+    const again = await t.undo(back.planRef), lost = () => [...t.vault.notes.keys()].filter((note) => t.vault.links(note).some((link) => !link.to));
+    assert.deepEqual([again.state, t.vault.notes.has("D/Autre.md"), lost()], ["done", true, []], `group ${group}: ${JSON.stringify(again).slice(0, 500)}`);
+    const differ = Object.keys(texts).filter((note) => t.vault.notes.has(note) && !["[[Autre]]", "[[Autre|x]]"].some((link) => t.vault.notes.get(note).includes(link)));
+    assert.deepEqual(differ, []);
+    await t.undo(again.planRef);
+    assert.deepEqual(t.vault.bytes(), before, `group ${group}: taken back once more`);
+  }
+  // Emptied by the person after a move that went to its end: theirs.
+  t.reset(texts, ["D"]);
+  const moved = await t.server.write("obsidian_note_move", { sourcePath: "Hub.md", destinationPath: "D/Autre.md" });
+  t.vault.set("N5.md", "");
+  assert.deepEqual([(await t.undo(moved.planRef)).linksRepairedOnly, t.vault.notes.get("N5.md")], [["N5.md"], ""]);
+  await t.end();
+};
+
 // An index of thousands of links among the few notes that cite the moved one, or moved itself.
 sections["large-index"] = async () => {
   const t = await setup("large-index"), index = (links) => `# Index\r\n[[Hub]]\n${"- [[c]] fin\n".repeat(links - 1)}`;

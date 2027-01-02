@@ -13,7 +13,7 @@ import { isUnavailable, reasonOf, type UndoEngine, type UndoOperation, type Undo
 import { capability, grantOf, isServerModeRefusal, permissionMessage, SERVER_SETTING, settingName } from "./undoPermission.js";
 import { refuseUndo as refuse } from "./undoRefusal.js";
 import { CONTENT_CHANGED } from "./undoRecorder.js";
-import { textSha256, type StoredRun, type UndoStore } from "./undoStore.js";
+import { textSha256, type StoredChange, type StoredRun, type UndoStore } from "./undoStore.js";
 import { withCurrentDates, withoutDates } from "./undoText.js";
 
 /** How long a run stays with a server that died while executing it. */
@@ -424,11 +424,24 @@ export class UndoRunner implements StepRunner {
     // A citing note moved or deleted since: the move itself is undone, only this text is not given back.
     if (!now) return change.kind === "move" ? { state: "done", exact: false } : { state: "refused", reasonCode: "undo_note_missing" };
     if (change.kind === "move") {
-      if (!await this.onlyLinksDiffer(kept, now.content, step.path, change.dateKeys, steps)) return { state: "done", exact: false };
+      // Obsidian was closed while it wrote this note: nobody emptied it, and its text is the kept one.
+      const cutShort = !wentToItsEnd(change) && isBlank(now.content) && !isBlank(kept);
+      if (!cutShort && !await this.onlyLinksDiffer(kept, now.content, step.path, change.dateKeys, steps, this.redoesCutMove(change))) return { state: "done", exact: false };
     } else if (!unchangedSince(now.content, change)) return { state: "refused", reasonCode: "undo_note_changed" };
     const text = withCurrentDates(kept, now.content, change.dateKeys);
     if (text === now.content) return { state: "done", exact: true };
     return { operation: this.engine.restoreText({ path: step.path, text, expectedSha256: now.sha256 }), exact: true, ...(await this.reformats(step.path, text)) };
+  }
+  /**
+   * This move takes back the undo of a move that Obsidian did not finish. The texts kept then still held links to the old
+   * name, which lead nowhere again once the note has moved: those Obsidian has just repaired stay instead.
+   */
+  redoesCutMove(change: StoredChange): boolean {
+    const undo = change.runId === null ? undefined : this.store().getRun(change.runId);
+    if (undo?.kind !== "undo" || !undo.changeRef) return false;
+    const id = undo.changeRef.slice(undo.changeRef.lastIndexOf(":") + 1), one = this.store().getChange(id) ?? this.store().getChange(undo.changeRef);
+    const undone = one ? [one] : this.store().changesOfRun(id);
+    return undone.length === 0 || undone.some((item) => item.kind === "move" && item.outcome !== "not_applied" && !wentToItsEnd(item));
   }
   private async reformats(path: string, text: string): Promise<{ reformatted?: true }> {
     return (await this.engine.pluginForms(path, text)).length ? { reformatted: true } : {};
@@ -437,10 +450,10 @@ export class UndoRunner implements StepRunner {
   /**
    * The kept text may replace the current one only if every difference is another spelling of a link to a moved note,
    * of a link to another note of the same name (Obsidian writes it again when the name becomes shared or unique),
-   * of a link that led nowhere until a moved note took the name it asks for,
+   * of a link that led nowhere until a moved note took the name it asks for (unless a cut move left it so),
    * or what Obsidian loses (comments, spacing, CRLF) when it writes a header again to repair a link there.
    */
-  private async onlyLinksDiffer(kept: string, now: string, path: string, dateKeys: readonly string[], steps: readonly StepRecord[]): Promise<boolean> {
+  private async onlyLinksDiffer(kept: string, now: string, path: string, dateKeys: readonly string[], steps: readonly StepRecord[], keepRepaired: boolean): Promise<boolean> {
     const current = withoutDates(now, dateKeys), moves = steps.flatMap(({ step }) => step.type === "move" ? [step] : []);
     let pairs = linkSpellingPairs(withoutDates(kept, dateKeys), current);
     if (!pairs) for (const form of await this.rewrittenForms(kept)) {
@@ -460,7 +473,7 @@ export class UndoRunner implements StepRunner {
       const [before, after] = [pair.kept, pair.now].map((target) => targets?.[spellings.indexOf(linkPath(target))]);
       return !!before && before === after && names.includes(bareName(before));
     };
-    const ledNowhere = (pair: LinkPair) => targets?.[spellings.indexOf(linkPath(pair.kept))] === null &&
+    const ledNowhere = (pair: LinkPair) => !keepRepaired && targets?.[spellings.indexOf(linkPath(pair.kept))] === null &&
       moves.some((step) => asksFor(pair.kept, step.from, path) && leadsTo(pair.now, step.to));
     return pairs.every((pair) => sameHomonym(pair) || ledNowhere(pair) || moved.some((note) => leadsTo(pair.kept, note) && leadsTo(pair.now, note)));
   }
@@ -484,6 +497,10 @@ export class UndoRunner implements StepRunner {
 /** The note as it is now is one of the forms the seal allows. */
 export const sameSeal = (now: string | undefined, seal: string) => now !== undefined && seal.split(" ").includes(now.split(" ")[0]);
 
+/** Obsidian said that this move was finished. Without that, it may have been closed while it repaired the links. */
+const wentToItsEnd = (change: StoredChange) => change.outcome === "committed";
+/** What a stop of Obsidian or of the machine leaves of a file it was writing. */
+export const isBlank = (text: string) => /^\0*$/u.test(text);
 const bareName = (path: string) => path.slice(path.lastIndexOf("/") + 1).toLowerCase();
 
 /** The note is still what the write left, the dates of a plugin apart. */

@@ -10,7 +10,7 @@ import { isUnavailable, reasonOf, type UndoEngine } from "./undoEngine.js";
 import { EARLIER_CHANGES_LOST, type UndoRecorder } from "./undoRecorder.js";
 import { capability, isServerModeRefusal, permissionMessage, settingName, type Grant } from "./undoPermission.js";
 import { refuseUndo as refuse, type UndoFacts } from "./undoRefusal.js";
-import { RUN_PLAN_LIFETIME_MS, unchangedSince, UndoRunner } from "./undoRunner.js";
+import { isBlank, RUN_PLAN_LIFETIME_MS, unchangedSince, UndoRunner } from "./undoRunner.js";
 import type { StoredChange, StoredRun, UndoStore } from "./undoStore.js";
 import { withoutDates } from "./undoText.js";
 
@@ -251,6 +251,7 @@ export class UndoService {
       const held = moves.slice(0, index).some((earlier) => noteNameFoldKey(earlier.newPath!) === noteNameFoldKey(to));
       if (taken && !held) refuse("undo_path_taken", { path: to });
       const kept = this.store.imageText(change.operationId, to);
+      if (this.runner.redoesCutMove(change)) warnings.push({ code: "links_repaired_not_exact" });
       if (kept === undefined) warnings.push({ code: "links_repaired_not_exact" });
       else if (maskedLinksSha256(withoutDates(kept, change.dateKeys)) !== maskedSha256!.split(" ")[0]) {
         const repaired = await this.runner.headerRepaired(kept, from, change.dateKeys, moves.map((move) => ({ from: move.newPath!, to: move.path! })));
@@ -269,6 +270,8 @@ export class UndoService {
       const covered = texts.has(path) || movedHere(path, change);
       if (change.kind === "move" || (change.kind === "edit" && covered)) continue;
       if (missing) refuse(missing);
+      // The cut move had left this note empty, and the undo gave its text back: it is not emptied again.
+      if (change.kind === "edit" && this.runner.redoesCutMove(change) && isBlank(this.store.imageText(change.operationId, path) ?? "")) continue;
       const now = await this.engine.read(path);
       if (change.kind === "delete") {
         this.granted(status, "create", change);

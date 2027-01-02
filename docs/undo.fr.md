@@ -16,7 +16,7 @@ L’aperçu donne dans `affectedPaths` chaque note que l’annulation déplace o
 
 Un aperçu reste valable 24 heures. Chaque étape passe par les mêmes opérations gouvernées qu’une écriture ordinaire, avec les mêmes contrôles et les mêmes reçus.
 
-Une annulation est aussi un changement. Pour rétablir ce qui a été annulé, annuler l’annulation : donner sa référence comme `changeRef` (le `planRef` de l’annulation, `redoRef` dans un refus, ou le `changeRef` du changement de sorte `undo` dans la liste).
+Une annulation est aussi un changement. Pour rétablir ce qui a été annulé, annuler l’annulation : donner sa référence comme `changeRef` (le `planRef` de l’annulation, `redoRef` dans un refus, ou le `changeRef` du changement de sorte `undo` dans la liste). Quand Obsidian s’était fermé au milieu du déplacement que vous rétablissez, les liens qu’il répare cette fois restent : ces notes sont nommées dans `linksRepairedOnly`, et l’aperçu dit `links_repaired_not_exact`.
 
 « Annule » dit deux fois ne ramène pas l’erreur : quand le seul changement restant est une annulation, la liste répond `ask_person` au lieu de la proposer. Un agent qui prend toujours le premier changement de la liste tournerait en rond.
 
@@ -48,7 +48,7 @@ Un aperçu refusé n’écrit rien.
 | `undo_text_expired` | L’ancien texte a été effacé (âge ou taille). |
 | `undo_note_too_large` | La note supprimée dépassait 2 Mio : son texte n’a pas été gardé. |
 | `undo_not_recorded` | L’outil n’est pas couvert, ou le changement date d’avant cette fonction. |
-| `undo_origin_uncertain` | On ne sait pas si le changement a été écrit. Lire d’abord son propre état. Un déplacement qu’Obsidian faisait quand il s’est fermé s’annule si la note est à son nouveau chemin, inchangée. |
+| `undo_origin_uncertain` | On ne sait pas si le changement a été écrit. Lire d’abord son propre état. Un déplacement qu’Obsidian faisait quand il s’est fermé s’annule si la note est à son nouveau chemin, inchangée ; une note que cet arrêt a laissée vide retrouve son texte. |
 | `undo_already_undone` | Déjà annulé, en tout ou en partie. `redoRef` permet de le rétablir. |
 | `undo_requires_obsidian` | Obsidian ne répond pas. La liste marche quand même. |
 | `undo_bridge_update_required` | Rendre une note supprimée demande un Atomic Write Bridge plus récent. |

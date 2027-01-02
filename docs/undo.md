@@ -16,7 +16,7 @@ The preview lists in `affectedPaths` every note the undo moves or writes, and ev
 
 A preview stays valid for 24 hours. Every step goes through the same governed operations as an ordinary write, with the same checks and the same receipts.
 
-An undo is a change too. To bring the change back (redo), undo the undo: pass its reference as `changeRef` (the `planRef` of the undo, `redoRef` in a refusal, or the `changeRef` of the change of kind `undo` in the list).
+An undo is a change too. To bring the change back (redo), undo the undo: pass its reference as `changeRef` (the `planRef` of the undo, `redoRef` in a refusal, or the `changeRef` of the change of kind `undo` in the list). When Obsidian had closed in the middle of the move you bring back, the links it repairs this time stay: these notes are named in `linksRepairedOnly`, and the preview says `links_repaired_not_exact`.
 
 “Undo that” said twice does not bring the mistake back: once the only change left is an undo, the list answers `ask_person` instead of proposing it. An agent that always takes the first change of the list would go round in circles.
 
@@ -48,7 +48,7 @@ A refused preview writes nothing.
 | `undo_text_expired` | The previous text was erased (age or size limit). |
 | `undo_note_too_large` | The deleted note was over 2 MiB: its text was not kept. |
 | `undo_not_recorded` | The tool is not covered, or the change predates this feature. |
-| `undo_origin_uncertain` | It is not known whether the change was written. Read its own status first. A move that Obsidian was making when it closed can be undone if the note is at its new path, unchanged. |
+| `undo_origin_uncertain` | It is not known whether the change was written. Read its own status first. A move that Obsidian was making when it closed can be undone if the note is at its new path, unchanged; a note that this stop left empty gets its text back. |
 | `undo_already_undone` | Already undone, wholly or in part. `redoRef` brings it back. |
 | `undo_requires_obsidian` | Obsidian does not answer. The list still works. |
 | `undo_bridge_update_required` | Giving a deleted note back needs a newer Atomic Write Bridge. |
