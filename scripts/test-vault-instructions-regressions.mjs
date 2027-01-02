@@ -113,6 +113,7 @@ const { installMcpToolPublicErrorBoundary } = await import("../dist/mcp-server/t
 const { registerObsidianReadNoteTool } = await import("../dist/mcp-server/tools/obsidianReadNoteTool/index.js");
 const { McpError, BaseErrorCode } = await import("../dist/types-global/errors.js");
 const gate = await import("../dist/mcp-server/vaultInstructionsGate.js");
+const { shortAnswer, withAffectedPaths } = await import("../dist/mcp-server/shortAnswer.js");
 const core = await import("../dist/services/vaultInstructions.js");
 const { VaultInstructionsSealJournal } = await import("../dist/services/vaultInstructionsSeal.js");
 const { ObsidianRestApiService } = await import("../dist/services/obsidianRestAPI/service.js");
@@ -205,7 +206,7 @@ function makeRuntime(root, overrides = {}) {
 const counts = new Map();
 const bump = (name) => counts.set(name, (counts.get(name) ?? 0) + 1);
 const count = (name) => counts.get(name) ?? 0;
-const receipt = (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }], isError: false });
+const receipt = (value) => withAffectedPaths({ content: [{ type: "text", text: JSON.stringify(shortAnswer(value)) }], isError: false }, value);
 const moveReceipt = { affectedPaths: undefined };
 
 function registerFakeTools(server) {
@@ -403,6 +404,22 @@ await check("P1-3 a move whose backlink lives under an unread Secret/AGENTS.md i
   const changed = await s.connection.call("obsidian_note_move_apply", { planRef: "move:mv1", idempotencyKey: "mv1" });
   assert.equal(reason(changed.json), "vault_instructions_changed_since_plan", "the seal covers the rewritten note");
   assert.equal(count("obsidian_note_move_apply"), before);
+  moveReceipt.affectedPaths = undefined;
+  await s.close();
+});
+
+await check("a move that many notes cite needs the instructions of all of them, also of those its short answer does not name", async () => {
+  const s = await session({ "AGENTS.md": RULES, "Public/A.md": "a\n", "Secret/AGENTS.md": SECRET, "Secret/Index.md": "[[Public/A]]\n" });
+  moveReceipt.affectedPaths = [...Array.from({ length: 199 }, (_, i) => `Public/N${i}.md`), "Public/A.md", "Secret/Index.md"];
+  await s.connection.read("AGENTS.md");
+  const plan = { sourcePath: "Public/A.md", destinationPath: "Public/B.md", idempotencyKey: "many" };
+  const refused = await s.connection.call("obsidian_note_move_plan", plan);
+  assert.equal(reason(refused.json), "vault_instructions_unread");
+  assert.ok(states(refused.json).some(([filePath, state]) => filePath === "Secret/AGENTS.md" && state === "unread"));
+  await s.connection.read("Secret/AGENTS.md");
+  const planned = (await s.connection.call("obsidian_note_move_plan", plan)).json;
+  assert.deepEqual([planned.vaultInstructions.sealed, planned.affectedPaths.length, planned.affectedPathsTotal, planned.vaultInstructions.targets.length], [true, 10, 201, 10]);
+  assert.ok(planned.vaultInstructions.targetsTotal >= 201);
   moveReceipt.affectedPaths = undefined;
   await s.close();
 });

@@ -11,6 +11,7 @@ import {
   READ_ONLY_TOOL_ANNOTATIONS,
 } from "../../toolAnnotations.js";
 import { mcpSchema } from "../../mcpSchema.js";
+import { shortAnswer, withAffectedPaths } from "../../shortAnswer.js";
 import { NOTE_NAME_RULES_DESCRIPTION } from "../../../services/noteNameRules.js";
 
 const vaultPath = z.string().min(1).max(1024);
@@ -42,12 +43,13 @@ const Apply = z
 const Status = z.object({ planRef: z.string().min(1).max(128) }).strict();
 async function run(toolName: string, operation: () => Promise<unknown>) {
   try {
-    return {
+    const answer = await operation();
+    return withAffectedPaths({
       isError: false,
       content: [
-        { type: "text" as const, text: JSON.stringify(await operation()) },
+        { type: "text" as const, text: JSON.stringify(shortAnswer(answer)) },
       ],
-    };
+    }, answer);
   } catch (error) {
     const payload = publicMcpToolErrorPayload(error, {
       operation: toolName,

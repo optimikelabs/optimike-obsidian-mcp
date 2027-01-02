@@ -5,6 +5,7 @@ import { UndoRefusal } from "../../../services/operations/undoRefusal.js";
 import type { UndoService } from "../../../services/operations/undoService.js";
 import { publicMcpToolErrorPayload } from "../../../utils/internal/errorHandler.js";
 import { mcpSchema } from "../../mcpSchema.js";
+import { shortAnswer, withAffectedPaths } from "../../shortAnswer.js";
 import { GOVERNED_MUTATION_TOOL_ANNOTATIONS, GOVERNED_PLAN_TOOL_ANNOTATIONS, READ_ONLY_TOOL_ANNOTATIONS } from "../../toolAnnotations.js";
 
 const reference = z.string().min(1).max(128);
@@ -15,7 +16,8 @@ const Status = z.object({ planRef: reference.optional(), path: z.string().max(10
 
 async function run(toolName: string, operation: () => unknown) {
   try {
-    return { isError: false, content: [{ type: "text" as const, text: JSON.stringify(await operation()) }] };
+    const answer = await operation();
+    return withAffectedPaths({ isError: false, content: [{ type: "text" as const, text: JSON.stringify(shortAnswer(answer)) }] }, answer);
   } catch (error) {
     const payload = publicMcpToolErrorPayload(error, { operation: toolName, toolName, params: {} });
     // These sentences and references are this server's own: they say which change, setting or folder is concerned.

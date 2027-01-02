@@ -31,6 +31,7 @@ import {
   type VaultInstructionsMode,
 } from "../services/vaultInstructionsNames.js";
 import type { VaultInstructionsSealJournal } from "../services/vaultInstructionsSeal.js";
+import { affectedPathsOf, shortList } from "./shortAnswer.js";
 import {
   activeHttpRequestId,
   activeHttpVaultInstructionsHints,
@@ -596,7 +597,7 @@ function report(
     ...(fields.changedSincePlan ? { changedSincePlan: true } : {}),
     ...(fields.sealed !== undefined ? { sealed: fields.sealed } : {}),
     ...(fields.files ? { files: fields.files } : {}),
-    ...(fields.targets ? { targets: fields.targets } : {}),
+    ...(fields.targets ? shortList("targets", fields.targets) : {}),
     ...(actions.length > 0 ? { nextActions: actions } : {}),
     ...(fields.message ? { message: fields.message } : {}),
   };
@@ -835,10 +836,9 @@ async function resolveTargets(
  */
 function planRevealedTargets(
   family: string,
-  receipt: Record<string, any> | undefined,
+  affected: unknown,
 ): VaultInstructionsTarget[] | "indeterminate" {
   if (family !== "obsidian_note_move" && family !== "obsidian_undo") return [];
-  const affected = receipt?.affectedPaths;
   if (!Array.isArray(affected)) return "indeterminate";
   const targets: VaultInstructionsTarget[] = [];
   for (const entry of affected) {
@@ -964,7 +964,7 @@ async function gateWrite(
   if (role.kind === "plan" && result?.isError !== true && targetResolved) {
     const receipt = parsedResult(result);
     // A plan may reveal more notes it will write (a move rewrites links).
-    const revealed = planRevealedTargets(role.family, receipt);
+    const revealed = planRevealedTargets(role.family, affectedPathsOf(result) ?? receipt?.affectedPaths);
     if (revealed === "indeterminate") {
       if (mode === "enforce") {
         return refusal(

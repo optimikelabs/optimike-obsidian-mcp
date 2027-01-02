@@ -862,26 +862,33 @@ sections.waiting = async () => {
   await t.end();
 };
 
-// --- A note that many others cite: moved and taken back to the byte ------------------------
+// --- A note that many others cite: moved and taken back to the byte, with answers that stay short ------------------------
 sections.crowded = async () => {
   const t = await setup("crowded");
   const crowd = (count, link = "[[Hub]]") => Object.fromEntries([...Array(count).keys()].map((i) => [`N${String(i).padStart(3, "0")}.md`,
     i % 9 ? `${i} ${link} et ${link}\r\nfin` : `---\n# gardé\nlié:   "${link}" # aussi\nnuméro: 007\n---\n${i}\n`]));
+  const size = (answer) => Buffer.byteLength(JSON.stringify(answer));
   const plan = (to) => { const idempotencyKey = randomUUID(); return t.server.call("obsidian_note_move_plan", { sourcePath: "Hub.md", destinationPath: to, idempotencyKey }).then((view) => Object.assign(view, { idempotencyKey })); };
   for (const [count, to] of [[16, "D/Hub.md"], [17, "Autre.md"], [200, "D/Nouveau.md"]]) {
     t.reset({ "Hub.md": "hub\n", ...crowd(count) }, ["D"]);
     const before = t.vault.bytes(), planned = await plan(to);
     assert.equal(planned.isError, false, JSON.stringify(planned));
-    assert.equal(planned.affectedPaths.length, count + 1);
+    assert.deepEqual([planned.affectedPaths.length, planned.affectedPathsTotal], count > 16 ? [10, count + 1] : [count + 1, undefined], `${count}`);
     assert.equal(planned.warnings, undefined);
     const moved = await t.server.call("obsidian_note_move_apply", { planRef: planned.planRef, idempotencyKey: planned.idempotencyKey });
     assert.equal(moved.outcome, "committed", JSON.stringify(moved));
     const after = t.vault.bytes(), status = await t.server.call("obsidian_note_move_status", { planRef: planned.planRef });
     assert.equal(status.graph_postflight, "verified");
+    for (const answer of [planned, moved, status]) assert.ok(size(answer) < 2500, `${count}: ${size(answer)}`);
     const preview = await t.plan(planned.planRef), back = await t.apply(preview);
     assert.deepEqual([back.state, back.exactNotes, back.linksRepairedOnly, back.nextAction], ["done", count + 1, [], "none"], JSON.stringify(back).slice(0, 600));
     assert.deepEqual(t.vault.bytes(), before, `${count}: to the byte`);
-    assert.equal(back.steps.length, count + 2);
+    if (count === 200) {
+      assert.deepEqual([preview.affectedPaths.length, preview.affectedPathsTotal, preview.steps.map((step) => [step.index, step.action]), preview.stepsTotal, preview.stepsDone], [10, 202, [[0, "move"]], 202, 0]);
+      assert.deepEqual([back.steps.map((step) => step.state), back.stepsTotal, back.stepsDone], [["done"], 202, 202]);
+      const seen = await t.server.call("obsidian_undo_status", { planRef: preview.planRef });
+      for (const answer of [preview, back, seen]) assert.ok(size(answer) < 2500, String(size(answer)));
+    } else assert.equal(back.steps.length, count + 2);
     if (count !== 17) continue;
     await t.undo(back.planRef);
     assert.deepEqual(t.vault.bytes(), after, `${count}: the undo undone`);
